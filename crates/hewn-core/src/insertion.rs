@@ -1,0 +1,539 @@
+//! Pure insertion-safety policy. Runtime adapters capture the destination before capture and
+//! recheck it at commit; this module decides whether direct paste is allowed or the transcript
+//! must fall back to the clipboard for a manual paste.
+
+use serde::{Deserialize, Serialize};
+
+/// Identity of the original destination captured at shortcut press.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetRef {
+    pub app_id: String,
+    pub pid: i32,
+    pub app_name: Option<String>,
+    /// Opaque token identifying the focused UI element when Accessibility exposes it.
+    pub element_token: Option<String>,
+    /// Selected/caret range `(location, length)` when Accessibility exposes it.
+    pub selected_range: Option<(i64, i64)>,
+    /// True when the focused element reports a secure-text role/subrole.
+    pub secure: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FocusChange {
+    /// Same app, same focused element and same caret range as at capture start.
+    Same,
+    /// Same app and element, but the caret/selection moved.
+    CaretMoved,
+    /// A different app or element is focused now.
+    TargetChanged,
+    /// Focus could not be verified (Accessibility unavailable or element unknown).
+    Unknown,
+}
+
+/// Compare the re-checked destination with the original captured target.
+pub fn compare_focus(before: &TargetRef, now: &TargetRef) -> FocusChange {
+    if before.app_id != now.app_id || before.pid != now.pid {
+        return FocusChange::TargetChanged;
+    }
+    match (&before.element_token, &now.element_token) {
+        (Some(a), Some(b)) if a == b => {
+            if let (Some(ra), Some(rb)) = (before.selected_range, now.selected_range) {
+                if ra != rb {
+                    return FocusChange::CaretMoved;
+                }
+            }
+            if before.secure != now.secure {
+                return FocusChange::TargetChanged;
+            }
+            FocusChange::Same
+        }
+        (Some(_), Some(_)) => FocusChange::TargetChanged,
+        // Without an element token we cannot prove the same field is focused.
+        _ => FocusChange::Unknown,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FallbackReason {
+    NoTargetCaptured,
+    AccessibilityNotGranted,
+    DirectPasteUnsupported,
+    TargetChanged,
+    CaretMoved,
+    FocusUnknown,
+    SecureField,
+    ClipboardUnavailable,
+    ClipboardOwnershipLost,
+    FieldVerificationUnavailable,
+    PasteNotObservable,
+    SessionInvalidated,
+}
+
+impl FallbackReason {
+    pub fn message(self) -> &'static str {
+        match self {
+            FallbackReason::NoTargetCaptured => {
+                "No destination field was captured when dictation started."
+            }
+            FallbackReason::AccessibilityNotGranted => {
+                "Accessibility access is not granted, so Hewn cannot verify or paste into the destination."
+            }
+            FallbackReason::DirectPasteUnsupported => {
+                "Direct paste is not supported on this platform build."
+            }
+            FallbackReason::TargetChanged => {
+                "The destination changed during dictation, so Hewn did not paste into the new target."
+            }
+            FallbackReason::CaretMoved => {
+                "The cursor moved during dictation, so Hewn did not paste at a different position."
+            }
+            FallbackReason::FocusUnknown => {
+                "Hewn could not re-verify the original field, so it did not paste."
+            }
+            FallbackReason::SecureField => {
+                "The focused field is a secure field, so Hewn did not paste into it."
+            }
+            FallbackReason::ClipboardUnavailable => {
+                "The clipboard is unavailable, so the transcript is only shown on screen."
+            }
+            FallbackReason::ClipboardOwnershipLost => {
+                "Another app changed the clipboard before Hewn could paste, so Hewn did not paste."
+            }
+            FallbackReason::FieldVerificationUnavailable => {
+                "Hewn could not read the field's text and cursor position before pasting, so it copied the transcript instead of pasting unverified."
+            }
+            FallbackReason::PasteNotObservable => {
+                "Pasting would not change the field's text, so Hewn could not confirm that a paste landed and copied the transcript instead."
+            }
+            FallbackReason::SessionInvalidated => {
+                "This dictation session is no longer current."
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InsertionPlan {
+    /// Paste once into the verified original field. The transcript remains on the clipboard
+    /// afterwards: Hewn does not automatically restore the previous clipboard because
+    /// NSPasteboard has no ownership-conditioned replace primitive (a check-then-clear restore
+    /// would race another app's newer clipboard write).
+    DirectPaste,
+    /// Copy the transcript to the clipboard and tell the user to paste manually.
+    ClipboardCopy {
+        reason: FallbackReason,
+        manual_paste_required: bool,
+    },
+    /// Neither direct paste nor clipboard is available; show the transcript for manual copying.
+    ManualOnly {
+        reason: FallbackReason,
+        manual_paste_required: bool,
+    },
+}
+
+impl InsertionPlan {
+    pub fn direct_paste(&self) -> bool {
+        matches!(self, InsertionPlan::DirectPaste)
+    }
+
+    pub fn copied_to_clipboard(&self) -> bool {
+        matches!(
+            self,
+            InsertionPlan::DirectPaste | InsertionPlan::ClipboardCopy { .. }
+        )
+    }
+
+    pub fn fallback_reason(&self) -> Option<FallbackReason> {
+        match self {
+            InsertionPlan::DirectPaste => None,
+            InsertionPlan::ClipboardCopy { reason, .. } | InsertionPlan::ManualOnly { reason, .. } => {
+                Some(*reason)
+            }
+        }
+    }
+}
+
+/// Atomic claim result for delivering a dictation exactly once. Callers check and set their
+/// in-progress flag under the same lock (or atomic) so concurrent Insert requests cannot both
+/// dispatch a paste. Once claimed, the claim is never released: an uncertain dispatch must not
+/// be retried automatically.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimError {
+    AlreadyDelivered,
+    InProgress,
+    Cancelled,
+}
+
+impl ClaimError {
+    pub fn message(self) -> &'static str {
+        match self {
+            ClaimError::AlreadyDelivered => "This dictation was already delivered. Hewn never inserts the same dictation twice.",
+            ClaimError::InProgress => "This dictation is already being delivered. Hewn will not dispatch it twice.",
+            ClaimError::Cancelled => "This dictation was cancelled and cannot be delivered.",
+        }
+    }
+}
+
+/// Decide whether a delivery may be claimed. The in-progress flag must be set by the caller in
+/// the same critical section that observes `Ok(())`; it must not be cleared afterwards.
+pub fn try_claim_delivery(committed: bool, in_progress: bool, cancelled: bool) -> Result<(), ClaimError> {
+    if committed {
+        return Err(ClaimError::AlreadyDelivered);
+    }
+    if in_progress {
+        return Err(ClaimError::InProgress);
+    }
+    if cancelled {
+        return Err(ClaimError::Cancelled);
+    }
+    Ok(())
+}
+
+/// Clipboard fields for an insertion receipt. Kept as a pure helper so receipt claims cannot
+/// drift from what actually happened to the clipboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReceiptClipboardFlags {
+    pub copied_to_clipboard: bool,
+    pub clipboard_restored: Option<bool>,
+    pub manual_paste_required: bool,
+}
+
+/// Flags after a paste was confirmed in the target field. `transcript_on_clipboard` is the
+/// verified actual clipboard state after the paste. Hewn never automatically restores the
+/// previous clipboard (there is no ownership-conditioned replace primitive for NSPasteboard),
+/// so `clipboard_restored` is always `None` here and a confirmed paste never needs a manual
+/// paste; `copied_to_clipboard` reports only whether the transcript is actually on the clipboard.
+pub fn confirmed_paste_clipboard_flags(transcript_on_clipboard: bool) -> ReceiptClipboardFlags {
+    ReceiptClipboardFlags {
+        copied_to_clipboard: transcript_on_clipboard,
+        clipboard_restored: None,
+        manual_paste_required: false,
+    }
+}
+
+/// Flags after a paste was dispatched but its result could not be confirmed. No restore is
+/// attempted; the transcript is only reported as copied when Hewn still owns it on the
+/// clipboard (if another app replaced the clipboard, its new contents are preserved).
+pub fn unconfirmed_paste_clipboard_flags(transcript_on_clipboard: bool) -> ReceiptClipboardFlags {
+    ReceiptClipboardFlags {
+        copied_to_clipboard: transcript_on_clipboard,
+        clipboard_restored: None,
+        manual_paste_required: true,
+    }
+}
+
+/// Compute the full field text expected after pasting `text` over the current selection.
+/// Accessibility `AXSelectedTextRange` locations/lengths are UTF-16 code-unit offsets (the same
+/// units as NSRange), so slicing uses `encode_utf16` rather than chars or UTF-8 bytes.
+/// Returns `None` when the range is invalid/misaligned with the baseline text; callers must treat
+/// that as "paste cannot be confirmed" and keep the transcript on the clipboard.
+pub fn expected_text_after_paste(
+    baseline: &str,
+    selected_range: (i64, i64),
+    text: &str,
+) -> Option<String> {
+    if selected_range.0 < 0 || selected_range.1 < 0 {
+        return None;
+    }
+    let location = usize::try_from(selected_range.0).ok()?;
+    let length = usize::try_from(selected_range.1).ok()?;
+    let mut units: Vec<u16> = baseline.encode_utf16().collect();
+    let end = location.checked_add(length)?;
+    if end > units.len() {
+        return None;
+    }
+    let replacement: Vec<u16> = text.encode_utf16().collect();
+    units.splice(location..end, replacement);
+    String::from_utf16(&units).ok()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InsertionContext {
+    pub target_captured: bool,
+    pub accessibility_trusted: bool,
+    pub direct_paste_supported: bool,
+    pub clipboard_available: bool,
+    pub focus_change: FocusChange,
+    pub secure_field_now: bool,
+    pub session_current: bool,
+}
+
+/// Decide how completed rendered text may be delivered. This is the only place the policy lives
+/// so the runtime adapter and tests make identical decisions.
+pub fn plan_insertion(ctx: InsertionContext) -> InsertionPlan {
+    if !ctx.session_current {
+        return InsertionPlan::ManualOnly {
+            reason: FallbackReason::SessionInvalidated,
+            manual_paste_required: true,
+        };
+    }
+    if !ctx.clipboard_available {
+        return InsertionPlan::ManualOnly {
+            reason: FallbackReason::ClipboardUnavailable,
+            manual_paste_required: true,
+        };
+    }
+    let fallback = |reason: FallbackReason| InsertionPlan::ClipboardCopy {
+        reason,
+        manual_paste_required: true,
+    };
+    if !ctx.target_captured {
+        return fallback(FallbackReason::NoTargetCaptured);
+    }
+    if ctx.secure_field_now {
+        return fallback(FallbackReason::SecureField);
+    }
+    if !ctx.accessibility_trusted {
+        return fallback(FallbackReason::AccessibilityNotGranted);
+    }
+    if !ctx.direct_paste_supported {
+        return fallback(FallbackReason::DirectPasteUnsupported);
+    }
+    match ctx.focus_change {
+        FocusChange::Same => InsertionPlan::DirectPaste,
+        FocusChange::TargetChanged => fallback(FallbackReason::TargetChanged),
+        FocusChange::CaretMoved => fallback(FallbackReason::CaretMoved),
+        FocusChange::Unknown => fallback(FallbackReason::FocusUnknown),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target() -> TargetRef {
+        TargetRef {
+            app_id: "com.apple.TextEdit".into(),
+            pid: 1234,
+            app_name: Some("TextEdit".into()),
+            element_token: Some("ax-element-1".into()),
+            selected_range: Some((42, 0)),
+            secure: false,
+        }
+    }
+
+    fn ctx() -> InsertionContext {
+        InsertionContext {
+            target_captured: true,
+            accessibility_trusted: true,
+            direct_paste_supported: true,
+            clipboard_available: true,
+            focus_change: FocusChange::Same,
+            secure_field_now: false,
+            session_current: true,
+        }
+    }
+
+    #[test]
+    fn verified_same_target_pastes_once_and_keeps_transcript_on_clipboard() {
+        let plan = plan_insertion(ctx());
+        assert_eq!(plan, InsertionPlan::DirectPaste);
+        assert!(plan.direct_paste());
+        assert!(plan.copied_to_clipboard());
+        assert!(plan.fallback_reason().is_none());
+    }
+
+    #[test]
+    fn target_change_never_pastes_into_new_target() {
+        // Different app.
+        let before = target();
+        let mut now = target();
+        now.app_id = "com.apple.Notes".into();
+        now.pid = 999;
+        assert_eq!(compare_focus(&before, &now), FocusChange::TargetChanged);
+        let mut c = ctx();
+        c.focus_change = compare_focus(&before, &now);
+        let plan = plan_insertion(c);
+        assert!(!plan.direct_paste());
+        assert!(plan.copied_to_clipboard());
+        assert_eq!(plan.fallback_reason(), Some(FallbackReason::TargetChanged));
+        match plan {
+            InsertionPlan::ClipboardCopy { manual_paste_required, .. } => assert!(manual_paste_required),
+            other => panic!("unexpected {other:?}"),
+        }
+
+        // Same app, different field.
+        let mut other_field = target();
+        other_field.element_token = Some("ax-element-2".into());
+        assert_eq!(compare_focus(&before, &other_field), FocusChange::TargetChanged);
+
+        // Same app, same field, caret moved.
+        let mut moved = target();
+        moved.selected_range = Some((43, 0));
+        assert_eq!(compare_focus(&before, &moved), FocusChange::CaretMoved);
+        let mut c = ctx();
+        c.focus_change = FocusChange::CaretMoved;
+        assert_eq!(plan_insertion(c).fallback_reason(), Some(FallbackReason::CaretMoved));
+    }
+
+    #[test]
+    fn missing_element_identity_is_unknown_not_assumed_same() {
+        let mut before = target();
+        before.element_token = None;
+        let mut now = target();
+        now.element_token = None;
+        assert_eq!(compare_focus(&before, &now), FocusChange::Unknown);
+        let mut c = ctx();
+        c.focus_change = FocusChange::Unknown;
+        let plan = plan_insertion(c);
+        assert!(!plan.direct_paste());
+        assert_eq!(plan.fallback_reason(), Some(FallbackReason::FocusUnknown));
+    }
+
+    #[test]
+    fn unavailable_permissions_and_secure_fields_fall_back_to_clipboard() {
+        let mut c = ctx();
+        c.accessibility_trusted = false;
+        let plan = plan_insertion(c);
+        assert_eq!(plan.fallback_reason(), Some(FallbackReason::AccessibilityNotGranted));
+        assert!(plan.copied_to_clipboard());
+
+        let mut c = ctx();
+        c.target_captured = false;
+        assert_eq!(plan_insertion(c).fallback_reason(), Some(FallbackReason::NoTargetCaptured));
+
+        let mut c = ctx();
+        c.secure_field_now = true;
+        assert_eq!(plan_insertion(c).fallback_reason(), Some(FallbackReason::SecureField));
+
+        let mut c = ctx();
+        c.direct_paste_supported = false;
+        assert_eq!(plan_insertion(c).fallback_reason(), Some(FallbackReason::DirectPasteUnsupported));
+
+        let mut c = ctx();
+        c.clipboard_available = false;
+        let plan = plan_insertion(c);
+        assert!(matches!(plan, InsertionPlan::ManualOnly { .. }));
+        assert!(!plan.copied_to_clipboard());
+    }
+
+    #[test]
+    fn stale_session_is_never_delivered() {
+        let mut c = ctx();
+        c.session_current = false;
+        let plan = plan_insertion(c);
+        assert!(matches!(plan, InsertionPlan::ManualOnly { reason: FallbackReason::SessionInvalidated, .. }));
+        assert!(!plan.direct_paste());
+    }
+
+    #[test]
+    fn expected_text_after_paste_uses_utf16_selection_units() {
+        // Plain ASCII insertion in the middle.
+        assert_eq!(
+            expected_text_after_paste("Hello world", (5, 0), ", dear").as_deref(),
+            Some("Hello, dear world")
+        );
+        // Selection replacement.
+        assert_eq!(
+            expected_text_after_paste("Hello old friend", (6, 3), "new").as_deref(),
+            Some("Hello new friend")
+        );
+        // Non-BMP emoji and Devanagari are measured in UTF-16 code units, like AX ranges.
+        let baseline = "🙂 नमस्ते world";
+        let units: Vec<u16> = baseline.encode_utf16().collect();
+        let deva_end = 3 + "नमस्ते".encode_utf16().count();
+        assert_eq!(deva_end, 9);
+        assert_eq!(
+            expected_text_after_paste(baseline, (deva_end as i64, 0), " dost").as_deref(),
+            Some("🙂 नमस्ते dost world")
+        );
+        // A range inside a surrogate pair is invalid and must not be guessed.
+        assert_eq!(expected_text_after_paste("🙂 ok", (1, 0), "x"), None);
+        // Out-of-bounds or negative ranges are rejected.
+        assert_eq!(expected_text_after_paste("short", (99, 0), "x"), None);
+        assert_eq!(expected_text_after_paste("short", (2, 99), "x"), None);
+        assert_eq!(expected_text_after_paste("short", (-1, 0), "x"), None);
+        // Insertion at the very end of the field is valid.
+        assert_eq!(expected_text_after_paste("end", (3, 0), "!").as_deref(), Some("end!"));
+    }
+
+    #[test]
+    fn paste_receipt_flags_report_actual_clipboard_without_restore_claims() {
+        // Confirmed paste while Hewn still owns the clipboard: the transcript remains there and
+        // no automatic restore is claimed; a confirmed insertion never needs a manual paste.
+        let kept = confirmed_paste_clipboard_flags(true);
+        assert!(kept.copied_to_clipboard);
+        assert_eq!(kept.clipboard_restored, None);
+        assert!(!kept.manual_paste_required);
+
+        // Another app changed the clipboard after the paste: the transcript is not claimed as
+        // copied and no restore is claimed.
+        let replaced = confirmed_paste_clipboard_flags(false);
+        assert!(!replaced.copied_to_clipboard);
+        assert_eq!(replaced.clipboard_restored, None);
+        assert!(!replaced.manual_paste_required);
+
+        // Unconfirmed paste never claims a restore; transcript ownership is reported truthfully.
+        let kept = unconfirmed_paste_clipboard_flags(true);
+        assert!(kept.copied_to_clipboard);
+        assert_eq!(kept.clipboard_restored, None);
+        assert!(kept.manual_paste_required);
+        let replaced = unconfirmed_paste_clipboard_flags(false);
+        assert!(!replaced.copied_to_clipboard);
+        assert_eq!(replaced.clipboard_restored, None);
+        assert!(replaced.manual_paste_required);
+    }
+
+    #[test]
+    fn expected_text_after_paste_detects_noop_paste_that_must_not_count_as_success() {
+        // Inserting nothing leaves the baseline unchanged; callers must not treat that as an
+        // observable paste (confirmation would trivially match the pre-paste text).
+        assert_eq!(expected_text_after_paste("same", (4, 0), ""), Some("same".into()));
+        assert_eq!(expected_text_after_paste("same", (0, 4), ""), Some(String::new()));
+        // Any real insertion/replacement differs from the baseline.
+        assert_ne!(expected_text_after_paste("same", (4, 0), "x"), Some("same".into()));
+    }
+
+    #[test]
+    fn delivery_claim_allows_exactly_one_dispatch_even_under_concurrent_attempts() {
+        use std::sync::{Arc, Barrier, Mutex};
+        #[derive(Default)]
+        struct Gate {
+            committed: bool,
+            claimed: bool,
+            cancelled: bool,
+        }
+        let gate = Arc::new(Mutex::new(Gate::default()));
+        let barrier = Arc::new(Barrier::new(16));
+        let mut handles = Vec::new();
+        for _ in 0..16 {
+            let gate = gate.clone();
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                let mut g = gate.lock().unwrap();
+                match try_claim_delivery(g.committed, g.claimed, g.cancelled) {
+                    Ok(()) => {
+                        g.claimed = true; // same critical section as the check
+                        true
+                    }
+                    Err(ClaimError::InProgress) => false,
+                    Err(other) => panic!("unexpected claim error: {other:?}"),
+                }
+            }));
+        }
+        let winners = handles.into_iter().map(|h| h.join().unwrap()).filter(|won| *won).count();
+        assert_eq!(winners, 1, "exactly one concurrent request may claim dispatch");
+
+        // Even if the one dispatch is not confirmed delivered, the claim is not released:
+        // a retry must not paste twice automatically.
+        {
+            let g = gate.lock().unwrap();
+            assert_eq!(try_claim_delivery(g.committed, g.claimed, g.cancelled), Err(ClaimError::InProgress));
+        }
+        {
+            let mut g = gate.lock().unwrap();
+            g.committed = true;
+            assert_eq!(try_claim_delivery(g.committed, g.claimed, g.cancelled), Err(ClaimError::AlreadyDelivered));
+        }
+        let cancelled_gate = Gate { committed: false, claimed: false, cancelled: true };
+        assert_eq!(
+            try_claim_delivery(cancelled_gate.committed, cancelled_gate.claimed, cancelled_gate.cancelled),
+            Err(ClaimError::Cancelled)
+        );
+    }
+}

@@ -1,0 +1,38 @@
+// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "HewnApp",
+    platforms: [
+        .macOS(.v13)
+    ],
+    products: [
+        .executable(name: "Hewn", targets: ["HewnApp"])
+    ],
+    targets: [
+        .systemLibrary(
+            name: "HewnFFI",
+            path: "Sources/HewnFFI"
+        ),
+        .executableTarget(
+            name: "HewnApp",
+            dependencies: ["HewnFFI"],
+            path: "Sources/HewnApp",
+            linkerSettings: [
+                .unsafeFlags([
+                    "-L", "../../target/release",
+                    "-lhewn_ffi"
+                ]),
+                .linkedFramework("AppKit"),
+                .linkedFramework("SwiftUI"),
+                .linkedFramework("AVFoundation"),
+                .linkedFramework("ApplicationServices"),
+                .linkedFramework("CoreGraphics"),
+                .linkedFramework("Security"),
+                .linkedFramework("SystemConfiguration"),
+                .linkedFramework("UniformTypeIdentifiers"),
+                .linkedLibrary("iconv")
+            ]
+        )
+    ]
+)

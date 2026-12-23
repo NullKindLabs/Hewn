@@ -1,0 +1,167 @@
+name: release
+
+# Tag-driven release contract modeled on Keyriven: build per-OS artifacts from a version tag,
+# aggregate them, verify the expected asset list and SHA-256 checksums, and publish only when
+# every required job passed. No pull-request job receives release credentials.
+#
+# Status at the macOS preview checkpoint: only the macOS job is implemented. The Windows and
+# Linux jobs fail fast until their worker-bundling/packaging scripts and platform adapters exist,
+# so an incomplete release cannot be published accidentally. No release has been published yet.
+# Model weights are never release assets; they are explicit in-app downloads from the signed catalog.
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Validate tag
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Derive version from tag
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          version="${tag#v}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Tag $tag does not produce a supported SemVer version" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$version" == *-* ]]; then echo "prerelease=true" >> "$GITHUB_OUTPUT"; else echo "prerelease=false" >> "$GITHUB_OUTPUT"; fi
+
+  build-macos:
+    name: macOS Apple silicon (app + DMG)
+    needs: prepare
+    runs-on: macos-14
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install worker build dependencies (static cmake build)
+        run: brew install cmake
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Rust tests
+        run: cargo test --workspace
+
+      - name: Desktop/native unit tests (macOS adapter, capture buffer, delivery claim)
+        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib
+
+      - name: Release-contract tests
+        run: npm run test:ui
+
+      - name: Build self-contained static workers (whisper.cpp + llama.cpp)
+        run: ./scripts/bundle-workers.sh
+
+      - name: Build ad-hoc alpha app and DMG
+        working-directory: apps/desktop
+        run: npx tauri build --bundles app,dmg
+
+      - name: Assemble macOS alpha assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="apps/desktop/src-tauri/target/release/bundle"
+          mkdir -p dist
+          cp "$base/dmg/Hewn_${VERSION}_aarch64.dmg" dist/
+          ditto -c -k --keepParent "$base/macos/Hewn.app" "dist/Hewn_${VERSION}_aarch64.app.zip"
+          ls -lh dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-assets
+          path: dist/*
+          if-no-files-found: error
+
+  build-windows:
+    name: Windows x64 portable ZIP
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require Windows packaging scripts (not implemented in macOS preview milestone)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "scripts/bundle-worker.ps1")) {
+            Write-Error "Windows portable packaging and worker bundling are not implemented yet; refusing to upload an incomplete release asset."
+            exit 1
+          }
+      # Planned once implemented: npm ci, cargo test --workspace, bundle llama.cpp + whisper.cpp
+      # workers, tauri build, portable ZIP with WebView2 check, artifact upload.
+
+  build-linux:
+    name: Linux x86_64 AppImage + deb
+    needs: prepare
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require Linux packaging scripts (not implemented in macOS preview milestone)
+        run: |
+          if [ ! -f scripts/bundle-worker-linux.sh ]; then
+            echo "Linux packaging and worker bundling are not implemented yet; refusing to upload an incomplete release asset." >&2
+            exit 1
+          fi
+      # Planned once implemented: install Tauri Linux deps, npm ci, cargo test --workspace, bundle
+      # workers, tauri build --bundles appimage,deb, artifact upload.
+
+  publish:
+    name: Verify assets and publish
+    needs: [prepare, build-macos, build-windows, build-linux]
+    if: ${{ needs.build-macos.result == 'success' && needs.build-windows.result == 'success' && needs.build-linux.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+
+      - name: Verify expected asset list and SHA-256 checksums
+        run: node scripts/verify-release.mjs --dir release --version "$VERSION" --write-checksums
+      - name: Re-verify including the written SHA256SUMS.txt
+        run: node scripts/verify-release.mjs --dir release --version "$VERSION"
+
+      - name: Publish GitHub Release only after verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          prerelease_flag=""
+          if [ "$PRERELEASE" = "true" ]; then prerelease_flag="--prerelease"; fi
+          gh release create "$GITHUB_REF_NAME" release/* \
+            --verify-tag \
+            --title "Hewn $VERSION" \
+            --notes "Alpha preview build. Model weights are not bundled; Hewn downloads only approved static assets after an explicit user action. See docs/VERIFICATION.md and docs/RELEASE.md." \
+            $prerelease_flag

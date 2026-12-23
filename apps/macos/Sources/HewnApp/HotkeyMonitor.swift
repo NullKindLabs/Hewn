@@ -1,0 +1,187 @@
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import Foundation
+
+/// Global hold-Option (⌥) monitor using a listen-only CGEventTap.
+/// - Hold either Option key alone to start dictation; release to transcribe and deliver.
+/// - Pressing any other key while Option is held (e.g. ⌥C) cancels the pending dictation
+///   so macOS shortcuts keep working untouched.
+/// - Pressing Escape while recording or transcribing cancels the active session.
+final class HotkeyMonitor: @unchecked Sendable {
+    var onOptionDown: (@Sendable () -> Void)?
+    var onOptionUp: (@Sendable () -> Void)?
+    var onOptionComboCancel: (@Sendable () -> Void)?
+    var onEscapeCancel: (@Sendable () -> Void)?
+    var isSessionActive: (@Sendable () -> Bool)?
+
+    private var eventTap: CFMachPort?
+    private var runLoopSource: CFRunLoopSource?
+    private var thread: Thread?
+    private var runLoop: CFRunLoop?
+    private let stateLock = NSLock()
+    private var optionHeld = false
+    private var optionCancelledByCombo = false
+    private var isRunning = false
+
+    func start() -> Bool {
+        stateLock.lock()
+        if isRunning {
+            stateLock.unlock()
+            return true
+        }
+        stateLock.unlock()
+
+        guard CGPreflightListenEventAccess() else {
+            return false
+        }
+
+        let mask: CGEventMask =
+            (1 << CGEventType.flagsChanged.rawValue) |
+            (1 << CGEventType.keyDown.rawValue) |
+            (1 << CGEventType.tapDisabledByTimeout.rawValue) |
+            (1 << CGEventType.tapDisabledByUserInput.rawValue)
+
+        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .listenOnly,
+            eventsOfInterest: mask,
+            callback: { _, type, event, userInfo -> Unmanaged<CGEvent>? in
+                guard let userInfo else { return Unmanaged.passUnretained(event) }
+                let monitor = Unmanaged<HotkeyMonitor>.fromOpaque(userInfo).takeUnretainedValue()
+                monitor.handle(type: type, event: event)
+                return Unmanaged.passUnretained(event)
+            },
+            userInfo: refcon
+        ) else {
+            return false
+        }
+
+        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+        stateLock.lock()
+        eventTap = tap
+        runLoopSource = source
+        isRunning = true
+        stateLock.unlock()
+
+        let t = Thread { [weak self] in
+            guard let self else { return }
+            let rl = CFRunLoopGetCurrent()
+            self.stateLock.lock()
+            self.runLoop = rl
+            let src = self.runLoopSource
+            let activeTap = self.eventTap
+            self.stateLock.unlock()
+            if let src {
+                CFRunLoopAddSource(rl, src, .commonModes)
+            }
+            if let activeTap {
+                CGEvent.tapEnable(tap: activeTap, enable: true)
+            }
+            CFRunLoopRun()
+        }
+        t.name = "dev.nullkind.hewn.hotkey"
+        t.qualityOfService = .userInteractive
+        thread = t
+        t.start()
+        return true
+    }
+
+    func stop() {
+        stateLock.lock()
+        let tap = eventTap
+        let src = runLoopSource
+        let rl = runLoop
+        eventTap = nil
+        runLoopSource = nil
+        runLoop = nil
+        isRunning = false
+        optionHeld = false
+        optionCancelledByCombo = false
+        stateLock.unlock()
+
+        if let tap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+        }
+        if let rl, let src {
+            CFRunLoopRemoveSource(rl, src, .commonModes)
+            CFRunLoopStop(rl)
+        }
+        thread = nil
+    }
+
+    deinit {
+        stop()
+    }
+
+    private func handle(type: CGEventType, event: CGEvent) {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            stateLock.lock()
+            let tap = eventTap
+            stateLock.unlock()
+            if let tap {
+                CGEvent.tapEnable(tap: tap, enable: true)
+            }
+            return
+        }
+
+        let flags = event.flags
+        let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+
+        if type == .flagsChanged {
+            let isOption = flags.contains(.maskAlternate)
+            let hasOtherMods =
+                flags.contains(.maskCommand) ||
+                flags.contains(.maskControl) ||
+                flags.contains(.maskShift)
+
+            var action: (() -> Void)?
+            stateLock.lock()
+            if isOption && !hasOtherMods && !optionHeld {
+                optionHeld = true
+                optionCancelledByCombo = false
+                let cb = onOptionDown
+                action = { cb?() }
+            } else if isOption && hasOtherMods && optionHeld && !optionCancelledByCombo {
+                optionCancelledByCombo = true
+                let cb = onOptionComboCancel
+                action = { cb?() }
+            } else if !isOption && optionHeld {
+                let wasCancelled = optionCancelledByCombo
+                optionHeld = false
+                optionCancelledByCombo = false
+                if !wasCancelled {
+                    let cb = onOptionUp
+                    action = { cb?() }
+                }
+            }
+            stateLock.unlock()
+            action?()
+            return
+        }
+
+        if type == .keyDown {
+            // Escape key (keyCode 53) cancels active dictation/transcription.
+            if keyCode == 53 && (isSessionActive?() == true) {
+                onEscapeCancel?()
+                return
+            }
+            // Any other key pressed while Option is held cancels pending hold-Option dictation.
+            let isModifierOnlyKey = keyCode == 58 || keyCode == 61 // left/right Option
+            if !isModifierOnlyKey {
+                var shouldCancel = false
+                stateLock.lock()
+                if optionHeld && !optionCancelledByCombo {
+                    optionCancelledByCombo = true
+                    shouldCancel = true
+                }
+                stateLock.unlock()
+                if shouldCancel {
+                    onOptionComboCancel?()
+                }
+            }
+        }
+    }
+}

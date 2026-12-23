@@ -1,0 +1,1333 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import type { ToastMessage } from "../App";
+import { errorMessage, invoke, isTauriRuntime } from "../lib/bridge";
+import { formatBytes, formatPercent, formatTime, languageLabel } from "../lib/format";
+import { applyTheme } from "../lib/theme";
+import type {
+  AppOverride,
+  AppSettings,
+  Bootstrap,
+  GlobalPreferences,
+  ModelKind,
+  PreferenceOverride,
+  RenderResult,
+  ScriptPreference,
+  SettingsSection,
+  SpokenLanguage,
+  ThemePreference,
+} from "../lib/types";
+
+interface SettingsProps {
+  boot: Bootstrap;
+  section: SettingsSection;
+  onSection: (section: SettingsSection) => void;
+  onBootChange: (patch: Partial<Bootstrap>) => void;
+  onRefreshModels: () => Promise<void>;
+  onRefreshBootstrap: () => Promise<Bootstrap>;
+  onToast: (toast: ToastMessage) => void;
+}
+
+const HI_EXAMPLE = "भाई कल meeting है, please join at 5 PM.";
+const KN_EXAMPLE = "ನಾಳೆ meeting ಇದೆ, please join.";
+
+const NAV: Array<{ id: SettingsSection; label: string; hint: string }> = [
+  { id: "dictation", label: "Dictation", hint: "Shortcut & delivery" },
+  { id: "languages", label: "Languages", hint: "Spoken & written" },
+  { id: "models", label: "Local models", hint: "Weights & workers" },
+  { id: "appearance", label: "Appearance", hint: "Light, dark, system" },
+  { id: "privacy", label: "Privacy", hint: "Local boundary & history" },
+];
+
+function Toggle({
+  checked,
+  onChange,
+  disabled,
+  label,
+  id,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  disabled?: boolean;
+  label: string;
+  id: string;
+}) {
+  return (
+    <label className={`switch ${disabled ? "is-disabled" : ""}`} htmlFor={id}>
+      <input id={id} type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+      <span className="switch-track" aria-hidden="true">
+        <span className="switch-thumb" />
+      </span>
+      <span className="switch-text">{label}</span>
+    </label>
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Dictation
+// ---------------------------------------------------------------------------------------------
+
+function DictationSection({ boot, onBootChange, onToast }: Pick<SettingsProps, "boot" | "onBootChange" | "onToast">) {
+  const [saving, setSaving] = useState(false);
+  const [enablingShortcut, setEnablingShortcut] = useState(false);
+  const installed = boot.models.installed;
+  const rewriteModel = installed.find((m) => m.kind === "rewrite");
+  const rewriteWorker = boot.models.workers.llamaAvailable;
+  const canRewrite = Boolean(rewriteModel) && rewriteWorker;
+  const settings = boot.settings;
+
+  async function enableShortcut() {
+    setEnablingShortcut(true);
+    try {
+      const registered = await invoke<boolean>("enable_option_shortcut");
+      onBootChange({ shortcut: { ...boot.shortcut, registered } });
+      if (!registered) {
+        await invoke("open_privacy_pane", { pane: "inputMonitoring" });
+        onToast({ headline: "Allow Input Monitoring", detail: "Enable Hewn in System Settings, then return and click Enable Option shortcut again. If macOS asks you to quit and reopen Hewn, do that first.", tone: "info" });
+      }
+    } catch (err) {
+      onToast({ headline: "Could not enable the shortcut", detail: errorMessage(err), tone: "error" });
+    } finally {
+      setEnablingShortcut(false);
+    }
+  }
+
+  const setRewrite = async (next: boolean) => {
+    setSaving(true);
+    try {
+      const saved = await invoke<AppSettings>("update_app_settings", { patch: { rewriteEnabled: next } });
+      onBootChange({ settings: saved });
+      onToast({
+        headline: next ? "Local rewrites enabled" : "Dictation only",
+        detail: next
+          ? "Your next dictation opens Review with a local draft. Nothing inserts until you choose Insert."
+          : "Your next clean dictation inserts directly at the cursor with no review step.",
+        tone: "info",
+      });
+    } catch (err) {
+      onToast({ headline: "Could not change this setting", detail: errorMessage(err), tone: "error" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="settings-section">
+      <header className="section-head">
+        <p className="eyebrow">Dictation</p>
+        <h1>One shortcut, then your words at the cursor.</h1>
+        <p className="lede narrow">Hewn stays out of the way by default. Review is only involved when you turn on local rewrites or when the renderer asks for a human check.</p>
+      </header>
+
+      <section className="setting-block" aria-labelledby="shortcut-heading">
+        <h2 id="shortcut-heading">Global shortcut</h2>
+        <div className="shortcut-setting">
+          <div className="keys" aria-label="Option">
+            <kbd className="kbd-wide">⌥ Option</kbd>
+          </div>
+          <div className="shortcut-setting-copy">
+            <strong>{boot.shortcut.registered ? "Hold to talk is active" : "Shortcut is not registered"}</strong>
+            <p>
+              Hold Option on its own, speak, then release. Hewn transcribes locally and pastes once at the cursor with no
+              preview or extra click. While listening, <kbd>Esc</kbd> cancels.
+            </p>
+            {!boot.shortcut.registered && (
+              <button className="button small" onClick={() => void enableShortcut()} disabled={enablingShortcut}>
+                Enable Option shortcut
+              </button>
+            )}
+            <p className="field-hint">
+              Shortcut input mode is fixed to hold-to-talk in this preview build. The tray menu and the Home button also start
+              and stop dictation when you prefer a click.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section className="setting-block" aria-labelledby="rewrite-heading">
+        <div className="setting-row-head">
+          <div>
+            <h2 id="rewrite-heading">Reviewable local rewrites</h2>
+            <p>
+              Off by default. When on, each dictation renders as usual and then a local text model prepares a polished draft
+              in Review. Names, numbers, dates, URLs, identifiers, protected terms and script changes are flagged. The draft
+              is inserted only when you explicitly choose Insert.
+            </p>
+          </div>
+          <Toggle
+            id="toggle-rewrite"
+            checked={settings.rewriteEnabled && canRewrite}
+            disabled={!canRewrite || saving}
+            onChange={(next) => void setRewrite(next)}
+            label={settings.rewriteEnabled && canRewrite ? "On — open Review with a local draft" : "Off — dictation only"}
+          />
+        </div>
+        {!canRewrite && (
+          <div className="inline-note">
+            <strong>{!rewriteModel ? "No local rewrite model is installed." : "The local llama-completion worker is not available."}</strong>{" "}
+            Dictation only works normally. {!rewriteModel ? "Download the optional rewrite model in Local models to enable this." : "Install llama.cpp (llama-completion) or use a packaged build that bundles it."}
+          </div>
+        )}
+        {canRewrite && !settings.rewriteEnabled && (
+          <p className="field-hint">
+            {rewriteModel?.displayName} is installed and ready. Turn this on whenever you want a reviewable draft instead of
+            direct insertion.
+          </p>
+        )}
+      </section>
+
+      <section className="setting-block" aria-labelledby="delivery-heading">
+        <h2 id="delivery-heading">How finished text is delivered</h2>
+        <ol className="policy-list">
+          <li>
+            <strong>Clean render, rewrites off:</strong> Hewn re-checks the frontmost app, the focused field and the cursor
+            position captured when you pressed the shortcut. Only if all still match does it paste once with <kbd>⌘</kbd><kbd>V</kbd>.
+          </li>
+          <li>
+            <strong>Clipboard care:</strong> auto-paste replaces your clipboard with the transcript. After a verified
+            paste the transcript stays on your clipboard — Hewn does not automatically restore your previous clipboard. If
+            another app changed the clipboard, Hewn leaves the newer contents alone.
+          </li>
+          <li>
+            <strong>Target changed, cursor moved, secure field, or Accessibility unavailable:</strong> Hewn never pastes into a
+            new target. It copies the transcript to the clipboard and shows a clear <kbd>⌘</kbd><kbd>V</kbd> prompt.
+          </li>
+          <li>
+            <strong>Renderer warning or failure:</strong> the original recognition text is retained. You decide explicitly in
+            Review; nothing is auto-inserted.
+          </li>
+          <li>
+            <strong>Rewrites on:</strong> Review always opens, and Insert is always an explicit click or <kbd>⌘</kbd><kbd>↩</kbd>.
+            A dictation is delivered at most once.
+          </li>
+        </ol>
+      </section>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Languages
+// ---------------------------------------------------------------------------------------------
+
+const SPOKEN_OPTIONS: Array<{ value: SpokenLanguage; label: string; native?: string }> = [
+  { value: "auto", label: "Auto" },
+  { value: "en", label: "English" },
+  { value: "es", label: "Spanish", native: "Español" },
+  { value: "fr", label: "French", native: "Français" },
+  { value: "hi", label: "Hindi", native: "हिन्दी" },
+  { value: "kn", label: "Kannada", native: "ಕನ್ನಡ" },
+];
+
+function spokenHelp(code: SpokenLanguage): string {
+  switch (code) {
+    case "auto":
+      return "The recognizer detects the language on this Mac. English words are always allowed. If it reports a language outside the five supported ones, Hewn keeps the text and asks for review instead of substituting English.";
+    case "en":
+      return "Guides recognition toward English. Existing Latin text, accents, emoji and punctuation are preserved.";
+    case "es":
+      return "Guides recognition toward Spanish. Accents and inverted punctuation (¿ ¡ ñ) are preserved exactly.";
+    case "fr":
+      return "Guides recognition toward French. Accents and French punctuation (ç é à œ) are preserved exactly.";
+    case "hi":
+      return "Guides recognition toward Hindi and still allows English words. If native Devanagari is on but the recognizer returns Latin text, Hewn flags it for review and never guesses a conversion.";
+    case "kn":
+      return "Guides recognition toward Kannada and still allows English words. If native Kannada is on but the recognizer returns Latin text, Hewn flags it for review and never guesses a conversion.";
+  }
+}
+
+function LanguagesSection({
+  boot,
+  onBootChange,
+  onToast,
+}: Pick<SettingsProps, "boot" | "onBootChange" | "onToast">) {
+  const prefs = boot.preferences;
+  const [hiRomanized, setHiRomanized] = useState<string>("");
+  const [knRomanized, setKnRomanized] = useState<string>("");
+  const [saving, setSaving] = useState<string | null>(null);
+
+  // Override form state
+  const [ovAppId, setOvAppId] = useState("");
+  const [ovAppName, setOvAppName] = useState("");
+  const [ovSpoken, setOvSpoken] = useState<string>("inherit");
+  const [ovHi, setOvHi] = useState<string>("inherit");
+  const [ovKn, setOvKn] = useState<string>("inherit");
+
+  // Glossary state
+  const [term, setTerm] = useState("");
+  const [termNote, setTermNote] = useState("");
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [transferText, setTransferText] = useState("");
+
+  const savePrefs = useCallback(
+    async (patch: Partial<GlobalPreferences>, key: string) => {
+      setSaving(key);
+      try {
+        const next: GlobalPreferences = { ...prefs, ...patch, schemaVersion: 1 };
+        const saved = await invoke<GlobalPreferences>("set_preferences", { preferences: next });
+        onBootChange({ preferences: saved });
+      } catch (err) {
+        onToast({ headline: "Could not save language preference", detail: errorMessage(err), tone: "error" });
+      } finally {
+        setSaving(null);
+      }
+    },
+    [prefs, onBootChange, onToast],
+  );
+
+  // Live examples always show both scripts side by side, rendered by the real offline renderer.
+  useEffect(() => {
+    let disposed = false;
+    (async () => {
+      try {
+        const hi = await invoke<RenderResult>("render_text", {
+          text: HI_EXAMPLE,
+          overrides: { hiScript: "romanized", knScript: "native" },
+        });
+        const kn = await invoke<RenderResult>("render_text", {
+          text: KN_EXAMPLE,
+          overrides: { hiScript: "native", knScript: "romanized" },
+        });
+        if (disposed) return;
+        setHiRomanized(hi.rendered);
+        setKnRomanized(kn.rendered);
+      } catch {
+        if (!disposed) {
+          setHiRomanized("kya kar rahe ho? · open the Mac app for live examples");
+          setKnRomanized("naale meeting ide · open the Mac app for live examples");
+        }
+      }
+    })();
+    return () => {
+      disposed = true;
+    };
+  }, [boot.glossary]);
+
+  const saveOverride = async () => {
+    const appId = ovAppId.trim();
+    if (!appId) {
+      onToast({ headline: "App identifier needed", detail: "Enter a bundle identifier such as com.apple.TextEdit.", tone: "warn" });
+      return;
+    }
+    const values: PreferenceOverride = {};
+    if (ovSpoken !== "inherit") values.spokenLanguage = ovSpoken as SpokenLanguage;
+    if (ovHi !== "inherit") values.hiScript = ovHi as ScriptPreference;
+    if (ovKn !== "inherit") values.knScript = ovKn as ScriptPreference;
+    if (Object.keys(values).length === 0) {
+      onToast({ headline: "Choose at least one override", detail: "Unset fields inherit the global language preferences.", tone: "warn" });
+      return;
+    }
+    try {
+      const overrides = await invoke<AppOverride[]>("set_app_override_cmd", {
+        appId,
+        appName: ovAppName.trim() || null,
+        values,
+      });
+      onBootChange({ overrides });
+      setOvAppId("");
+      setOvAppName("");
+      setOvSpoken("inherit");
+      setOvHi("inherit");
+      setOvKn("inherit");
+      onToast({ headline: "App override saved", detail: "It applies to the next dictation that starts in this app. Unset fields inherit global values.", tone: "success" });
+    } catch (err) {
+      onToast({ headline: "Could not save override", detail: errorMessage(err), tone: "error" });
+    }
+  };
+
+  const resetOverride = async (appId: string) => {
+    try {
+      const overrides = await invoke<AppOverride[]>("reset_app_override_cmd", { appId });
+      onBootChange({ overrides });
+      onToast({ headline: "Override reset", detail: `${appId} now uses the global language preferences.`, tone: "info" });
+    } catch (err) {
+      onToast({ headline: "Could not reset override", detail: errorMessage(err), tone: "error" });
+    }
+  };
+
+  const editOverride = (o: AppOverride) => {
+    setOvAppId(o.appId);
+    setOvAppName(o.appName ?? "");
+    setOvSpoken(o.spokenLanguage ?? "inherit");
+    setOvHi(o.hiScript ?? "inherit");
+    setOvKn(o.knScript ?? "inherit");
+  };
+
+  const addTerm = async () => {
+    if (!term.trim()) {
+      onToast({ headline: "Enter a glossary term", detail: "Terms are preserved literally by rendering and flagged during rewrites.", tone: "warn" });
+      return;
+    }
+    try {
+      const glossary = await invoke<Bootstrap["glossary"]>("add_glossary_term", { term: term.trim(), note: termNote.trim() || null });
+      onBootChange({ glossary });
+      setTerm("");
+      setTermNote("");
+      onToast({ headline: "Glossary term saved locally", detail: "It is protected from rewriting and transliteration; exports never include transcripts.", tone: "success" });
+    } catch (err) {
+      onToast({ headline: "Could not add term", detail: errorMessage(err), tone: "error" });
+    }
+  };
+
+  const removeTerm = async (value: string) => {
+    try {
+      const glossary = await invoke<Bootstrap["glossary"]>("remove_glossary_term", { term: value });
+      onBootChange({ glossary });
+    } catch (err) {
+      onToast({ headline: "Could not remove term", detail: errorMessage(err), tone: "error" });
+    }
+  };
+
+  const exportGlossary = async () => {
+    try {
+      const json = await invoke<string>("export_glossary");
+      setTransferText(json);
+      setTransferOpen(true);
+    } catch (err) {
+      onToast({ headline: "Could not export glossary", detail: errorMessage(err), tone: "error" });
+    }
+  };
+
+  const importGlossary = async () => {
+    try {
+      const glossary = await invoke<Bootstrap["glossary"]>("import_glossary", { json: transferText });
+      onBootChange({ glossary });
+      setTransferOpen(false);
+      setTransferText("");
+      onToast({ headline: "Glossary imported", detail: "Only schemaVersion and entries are accepted; unknown fields are rejected.", tone: "success" });
+    } catch (err) {
+      onToast({ headline: "Glossary import rejected", detail: errorMessage(err), tone: "error" });
+    }
+  };
+
+  const overrideSummary = (o: AppOverride): string => {
+    const bits: string[] = [];
+    if (o.spokenLanguage) bits.push(`spoken: ${languageLabel(o.spokenLanguage)}`);
+    if (o.hiScript) bits.push(`Hindi: ${o.hiScript === "romanized" ? "Hinglish" : "Devanagari"}`);
+    if (o.knScript) bits.push(`Kannada: ${o.knScript === "romanized" ? "Kanglish" : "Kannada script"}`);
+    return bits.join(" · ");
+  };
+
+  const busy = saving !== null;
+
+  return (
+    <div className="settings-section">
+      <header className="section-head">
+        <p className="eyebrow">Languages</p>
+        <h1>Five spoken languages. Two independent script switches.</h1>
+        <p className="lede narrow">
+          Exactly English, Spanish, French, Hindi and Kannada are offered. Choosing Hinglish or Kanglish changes only how the
+          same local speech model's Hindi or Kannada text is written — never a second model, never a translation.
+        </p>
+      </header>
+
+      <section className="setting-block" aria-labelledby="spoken-heading">
+        <h2 id="spoken-heading">Spoken language</h2>
+        <p>Guides recognition. Auto lets the local recognizer decide; an explicit choice still allows English words inside the other languages.</p>
+        <div className="option-grid" role="radiogroup" aria-labelledby="spoken-heading">
+          {SPOKEN_OPTIONS.map((opt) => {
+            const active = prefs.spokenLanguage === opt.value;
+            return (
+              <button
+                key={opt.value}
+                role="radio"
+                aria-checked={active}
+                className={`option-radio ${active ? "is-active" : ""}`}
+                onClick={() => !active && !busy && void savePrefs({ spokenLanguage: opt.value }, "spoken")}
+                disabled={busy}
+              >
+                <span className="radio-dot" aria-hidden="true" />
+                <span className="option-radio-text">
+                  <strong>{opt.label}</strong>
+                  {opt.native && <span className="option-native">{opt.native}</span>}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        <p className="field-hint">{spokenHelp(prefs.spokenLanguage)}</p>
+      </section>
+
+      <section className="setting-block" aria-labelledby="writing-heading">
+        <h2 id="writing-heading">Writing preferences</h2>
+        <p>Independent switches. Both default to native script. Changing one never changes the other or the spoken language.</p>
+
+        <div className="writing-list">
+          <div className="writing-row">
+            <div className="writing-head">
+              <div>
+                <h3>Hindi <span className="script-tag">Devanagari · हिन्दी</span> <span className="status-chip experimental">Mixed-script experimental</span></h3>
+                <p>Write native Devanagari or conversational Latin spelling (Hinglish). English names and technical terms stay in Latin script either way.</p>
+              </div>
+              <Toggle
+                id="toggle-hi"
+                checked={prefs.hiScript === "romanized"}
+                disabled={busy}
+                onChange={(next) => void savePrefs({ hiScript: next ? "romanized" : "native" }, "hi")}
+                label="Write Hindi in English letters"
+              />
+            </div>
+            <div className="example-pair">
+              <div className={`example-box ${prefs.hiScript === "native" ? "is-current" : ""}`}>
+                <span className="example-label">Native · Devanagari {prefs.hiScript === "native" && <span className="active-tag">Active</span>}</span>
+                <p lang="hi">{HI_EXAMPLE}</p>
+              </div>
+              <div className={`example-box ${prefs.hiScript === "romanized" ? "is-current" : ""}`}>
+                <span className="example-label">Romanized · Hinglish {prefs.hiScript === "romanized" && <span className="active-tag">Active</span>}</span>
+                <p lang="en">{hiRomanized || "Rendering live example…"}</p>
+              </div>
+            </div>
+            <p className="field-hint">Live offline example. Protected values such as <code>PR_42</code> or a URL are never converted.</p>
+          </div>
+
+          <div className="writing-row">
+            <div className="writing-head">
+              <div>
+                <h3>Kannada <span className="script-tag">Kannada script · ಕನ್ನಡ</span> <span className="status-chip experimental">Mixed-script experimental</span></h3>
+                <p>Write native Kannada or conversational Latin spelling (Kanglish). Long vowels and common spoken forms follow a versioned local lexicon.</p>
+              </div>
+              <Toggle
+                id="toggle-kn"
+                checked={prefs.knScript === "romanized"}
+                disabled={busy}
+                onChange={(next) => void savePrefs({ knScript: next ? "romanized" : "native" }, "kn")}
+                label="Write Kannada in English letters"
+              />
+            </div>
+            <div className="example-pair">
+              <div className={`example-box ${prefs.knScript === "native" ? "is-current" : ""}`}>
+                <span className="example-label">Native · Kannada {prefs.knScript === "native" && <span className="active-tag">Active</span>}</span>
+                <p lang="kn">{KN_EXAMPLE}</p>
+              </div>
+              <div className={`example-box ${prefs.knScript === "romanized" ? "is-current" : ""}`}>
+                <span className="example-label">Romanized · Kanglish {prefs.knScript === "romanized" && <span className="active-tag">Active</span>}</span>
+                <p lang="en">{knRomanized || "Rendering live example…"}</p>
+              </div>
+            </div>
+            <p className="field-hint">Live offline example. English words such as “meeting” and “please join” are preserved as written.</p>
+          </div>
+        </div>
+      </section>
+
+      <section className="setting-block" aria-labelledby="overrides-heading">
+        <h2 id="overrides-heading">Per-app overrides</h2>
+        <p>
+          Optional overrides keyed by a stable app identifier. Each field left on “Inherit global” follows the global setting.
+          Hewn resolves this once when dictation starts using the destination app — never the preview window.
+        </p>
+
+        {boot.overrides.length > 0 ? (
+          <ul className="override-list">
+            {boot.overrides.map((o) => (
+              <li key={o.appId}>
+                <div className="override-info">
+                  <strong>{o.appName || o.appId}</strong>
+                  <span className="mono subtle">{o.appId}</span>
+                  <span className="override-values">{overrideSummary(o)}</span>
+                </div>
+                <div className="button-row">
+                  <button className="button small" onClick={() => editOverride(o)}>Edit</button>
+                  <button className="button small quiet" onClick={() => void resetOverride(o.appId)}>Reset to global</button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="field-hint">No per-app overrides yet. Everything uses the global preferences above.</p>
+        )}
+
+        <div className="override-form">
+          <div className="field">
+            <label htmlFor="ov-app-id">App identifier</label>
+            <input id="ov-app-id" className="input" value={ovAppId} onChange={(e) => setOvAppId(e.target.value)} placeholder="com.apple.TextEdit" spellCheck={false} />
+          </div>
+          <div className="field">
+            <label htmlFor="ov-app-name">Display name <span className="optional-inline">optional</span></label>
+            <input id="ov-app-name" className="input" value={ovAppName} onChange={(e) => setOvAppName(e.target.value)} placeholder="TextEdit" />
+          </div>
+          <div className="field">
+            <label htmlFor="ov-spoken">Spoken language</label>
+            <select id="ov-spoken" className="select" value={ovSpoken} onChange={(e) => setOvSpoken(e.target.value)}>
+              <option value="inherit">Inherit global</option>
+              {SPOKEN_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="ov-hi">Hindi output</label>
+            <select id="ov-hi" className="select" value={ovHi} onChange={(e) => setOvHi(e.target.value)}>
+              <option value="inherit">Inherit global</option>
+              <option value="native">Devanagari (native)</option>
+              <option value="romanized">Hinglish (Romanized)</option>
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="ov-kn">Kannada output</label>
+            <select id="ov-kn" className="select" value={ovKn} onChange={(e) => setOvKn(e.target.value)}>
+              <option value="inherit">Inherit global</option>
+              <option value="native">Kannada (native)</option>
+              <option value="romanized">Kanglish (Romanized)</option>
+            </select>
+          </div>
+          <div className="field field-action">
+            <button className="button" onClick={() => void saveOverride()}>Save override</button>
+          </div>
+        </div>
+        <p className="field-hint">Changes apply to the next dictation, not one already in progress or awaiting review.</p>
+      </section>
+
+      <section className="setting-block" aria-labelledby="glossary-heading">
+        <h2 id="glossary-heading">Glossary</h2>
+        <p>
+          Protect names, project words and technical terms so rendering and rewrites leave them intact. Entries live in a
+          separate local file. Exporting shares only terms and notes — never transcripts, audio or history.
+        </p>
+        {boot.glossary.entries.length > 0 ? (
+          <ul className="glossary-list">
+            {boot.glossary.entries.map((entry) => (
+              <li key={entry.term}>
+                <div>
+                  <strong>{entry.term}</strong>
+                  {entry.note && <span className="muted"> — {entry.note}</span>}
+                </div>
+                <button className="text-button" onClick={() => void removeTerm(entry.term)}>Remove</button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="field-hint">No glossary terms yet.</p>
+        )}
+        <div className="glossary-form">
+          <div className="field">
+            <label htmlFor="glossary-term">Term</label>
+            <input id="glossary-term" className="input" value={term} onChange={(e) => setTerm(e.target.value)} placeholder="e.g. PR_42 or Shivaji" />
+          </div>
+          <div className="field">
+            <label htmlFor="glossary-note">Note <span className="optional-inline">optional</span></label>
+            <input id="glossary-note" className="input" value={termNote} onChange={(e) => setTermNote(e.target.value)} placeholder="Project identifier" />
+          </div>
+          <div className="field field-action">
+            <button className="button" onClick={() => void addTerm()}>Add term</button>
+          </div>
+        </div>
+        <div className="button-row">
+          <button className="button small quiet" onClick={() => void exportGlossary()}>Export glossary JSON</button>
+          <button
+            className="button small quiet"
+            onClick={() => {
+              setTransferOpen((v) => !v);
+              setTransferText("");
+            }}
+          >
+            {transferOpen ? "Close import / export" : "Import glossary JSON"}
+          </button>
+        </div>
+        {transferOpen && (
+          <div className="transfer-box">
+            <label className="sr-only" htmlFor="glossary-transfer">Glossary JSON</label>
+            <textarea
+              id="glossary-transfer"
+              className="transfer-textarea"
+              rows={6}
+              value={transferText}
+              onChange={(e) => setTransferText(e.target.value)}
+              placeholder='{"schemaVersion": 1, "entries": [{"term": "Shivaji", "note": "Name"}]}'
+              spellCheck={false}
+            />
+            <p className="field-hint">Paste an exported glossary and choose Import. Files claiming any extra field (for example history) are rejected.</p>
+            <div className="button-row">
+              <button className="button small primary" onClick={() => void importGlossary()} disabled={!transferText.trim()}>Import from JSON</button>
+              <button
+                className="button small"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(transferText).catch(() => undefined);
+                }}
+                disabled={!transferText}
+              >
+                Copy JSON
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Local models
+// ---------------------------------------------------------------------------------------------
+
+function ModelsSection({ boot, onBootChange, onRefreshModels, onToast }: Pick<SettingsProps, "boot" | "onBootChange" | "onRefreshModels" | "onToast">) {
+  const tauri = isTauriRuntime();
+  const models = boot.models;
+  const catalog = models.catalog?.catalog ?? null;
+  const installed = models.installed;
+  const download = boot.download ?? null;
+  const activeDownload = download && !["installed", "failed", "cancelled"].includes(download.phase) ? download : null;
+  const [working, setWorking] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
+
+  const startDownload = async (modelId: string) => {
+    setLocalError(null);
+    if (!tauri) {
+      setLocalError("Model downloads run only in the installed Hewn app. The browser preview never downloads weights.");
+      return;
+    }
+    try {
+      await invoke("start_download", { modelId });
+    } catch (err) {
+      const message = errorMessage(err);
+      setLocalError(message);
+      onToast({ headline: "Download did not start", detail: message, tone: "error" });
+    }
+  };
+
+  const runModelAction = async (action: "remove" | "verify" | "rollback", modelId: string, label: string) => {
+    setLocalError(null);
+    if (!tauri) {
+      setLocalError(`${label} runs only in the installed Hewn app.`);
+      return;
+    }
+    setWorking(`${action}:${modelId}`);
+    try {
+      const command = action === "remove" ? "remove_model_cmd" : action === "verify" ? "verify_model_cmd" : "rollback_model_cmd";
+      const next = await invoke<Bootstrap["models"]>(command, { modelId });
+      onBootChange({ models: next });
+      onToast({
+        headline: action === "remove" ? "Model removed" : action === "verify" ? "Model verified" : "Previous version restored",
+        detail:
+          action === "remove"
+            ? "Unreferenced weight blobs were removed. A new download happens only if you explicitly ask for one."
+            : action === "verify"
+              ? "Every local weight file matched its recorded size and SHA-256."
+              : "Hewn restored the previous working version of this model.",
+        tone: "success",
+      });
+    } catch (err) {
+      onToast({ headline: `${label} failed`, detail: errorMessage(err), tone: "error" });
+    } finally {
+      setWorking(null);
+    }
+  };
+
+  const importModel = async (kind: ModelKind) => {
+    setLocalError(null);
+    if (!tauri) {
+      setLocalError("Model import runs only in the installed Hewn app.");
+      return;
+    }
+    try {
+      const picked = await openDialog({
+        multiple: false,
+        directory: false,
+        title: kind === "speech" ? "Import a whisper.cpp ggml speech model" : "Import a GGUF rewrite model",
+        filters: [{ name: kind === "speech" ? "whisper.cpp ggml model" : "GGUF model", extensions: [kind === "speech" ? "bin" : "gguf"] }],
+      });
+      if (!picked || Array.isArray(picked)) return;
+      setWorking(`import:${kind}`);
+      const next = await invoke<Bootstrap["models"]>("import_model_cmd", { path: picked, kind, name: null });
+      onBootChange({ models: next });
+      onToast({ headline: "Model imported and verified", detail: "User-supplied models are validated for format and chat template, copied into local storage, and kept separate from curated models.", tone: "success" });
+    } catch (err) {
+      onToast({ headline: "Import rejected", detail: errorMessage(err), tone: "error" });
+    } finally {
+      setWorking(null);
+    }
+  };
+
+  const imported = installed.filter((m) => m.source === "imported");
+
+  return (
+    <div className="settings-section">
+      <header className="section-head">
+        <p className="eyebrow">Local models</p>
+        <h1>Weights you choose. Inference that stays here.</h1>
+        <p className="lede narrow">
+          Model weights are downloaded only after you press Download. Hewn shows the source, size, required storage, license and
+          worker before fetching anything, verifies the catalog signature and every SHA-256 hash, and installs atomically.
+        </p>
+      </header>
+
+      {models.catalogError && (
+        <div className="inline-alert" role="alert">
+          <div className="alert-body">
+            <strong>Model catalog failed verification</strong>
+            <p>{models.catalogError}</p>
+            <p className="field-hint">No downloads are offered from an unverified catalog.</p>
+          </div>
+        </div>
+      )}
+
+      <section className="setting-block" aria-labelledby="workers-heading">
+        <div className="row-between">
+          <div>
+            <h2 id="workers-heading">Local workers &amp; storage</h2>
+            <p>
+              Workers run as short-lived local child processes with cleared environments and private pipes. They are never
+              given network endpoints and receive only the temporary audio file or the rendered draft.
+            </p>
+          </div>
+          <div className="button-row">
+            <button className="button small" onClick={() => void onRefreshModels()}>Re-check workers</button>
+            {tauri && (
+              <button className="button small quiet" onClick={() => void invoke("open_data_folder")}>
+                Open data folder
+              </button>
+            )}
+          </div>
+        </div>
+        <dl className="meta-grid wide">
+          <div>
+            <dt>whisper-cli (speech)</dt>
+            <dd>
+              <span className={`status-tag ${models.workers.whisperAvailable ? "ok" : "needs"}`}>
+                {models.workers.whisperAvailable ? "Available" : "Missing"}
+              </span>
+              <span className="break mono subtle">{models.workers.whisperCliPath ?? "Not found in bundle or PATH"}</span>
+            </dd>
+          </div>
+          <div>
+            <dt>llama-completion (rewrite)</dt>
+            <dd>
+              <span className={`status-tag ${models.workers.llamaAvailable ? "ok" : "needs"}`}>
+                {models.workers.llamaAvailable ? "Available" : "Missing"}
+              </span>
+              <span className="break mono subtle">{models.workers.llamaCliPath ?? "Not found in bundle or PATH"}</span>
+            </dd>
+          </div>
+          <div>
+            <dt>Data folder</dt>
+            <dd className="break mono subtle">{models.dataRoot}</dd>
+          </div>
+          <div>
+            <dt>Catalog signature</dt>
+            <dd>
+              {models.catalog ? (
+                <>
+                  <span className="status-tag ok">Verified</span>
+                  <span className="mono subtle">key {models.catalog.keyId} · sequence {models.catalog.catalog.sequence} · payload {models.catalog.payloadSha256.slice(0, 16)}…</span>
+                </>
+              ) : (
+                <span className="status-tag needs">Not verified</span>
+              )}
+            </dd>
+          </div>
+        </dl>
+      </section>
+
+      {localError && (
+        <div className="inline-alert" role="alert">
+          <div className="alert-body">
+            <strong>Preview only</strong>
+            <p>{localError}</p>
+          </div>
+        </div>
+      )}
+
+      <section className="setting-block" aria-labelledby="catalog-heading">
+        <h2 id="catalog-heading">Curated catalog</h2>
+        <p>Only the curated models below are offered by the signed catalog. Weights stay out of app installers.</p>
+        <div className="model-list">
+          {(catalog?.models ?? []).map((entry) => {
+            const inst = installed.find((m) => m.id === entry.id && m.source === "curated");
+            const hasPrev = models.previousModelIds.includes(entry.id);
+            const workerOk = entry.kind === "speech" ? models.workers.whisperAvailable : models.workers.llamaAvailable;
+            const dl = activeDownload && activeDownload.modelId === entry.id ? activeDownload : null;
+            const pct = dl ? formatPercent(dl.overallDone, dl.overallTotal) : 0;
+            const busy = working !== null;
+            return (
+              <article key={entry.id} className={`model-entry ${inst ? "is-installed" : ""}`} aria-labelledby={`model-${entry.id}`}>
+                <div className="model-entry-head">
+                  <div>
+                    <p className="model-kind">{entry.kind === "speech" ? "Speech recognition · required" : "Local rewrite · optional"}</p>
+                    <h3 id={`model-${entry.id}`}>{entry.displayName}</h3>
+                  </div>
+                  <div className="tag-row">
+                    {entry.kind === "speech" && <span className="status-chip required">Required</span>}
+                    {entry.experimental && <span className="status-chip experimental">Experimental</span>}
+                    {entry.isDefault && <span className="status-chip">Curated default</span>}
+                    <span className={`status-tag ${inst ? "ok" : "neutral"}`}>{inst ? "Installed" : "Not installed"}</span>
+                  </div>
+                </div>
+                <p className="model-desc">{entry.description}</p>
+                {entry.statusNote && <p className="model-note">{entry.statusNote}</p>}
+                <dl className="meta-grid">
+                  <div><dt>Download size</dt><dd>{formatBytes(entry.downloadSizeBytes)}</dd></div>
+                  <div><dt>Required storage</dt><dd>{formatBytes(entry.requiredStorageBytes)}</dd></div>
+                  <div><dt>License</dt><dd>{entry.license.name} · <span className="subtle">{entry.license.notice}</span></dd></div>
+                  <div><dt>Source</dt><dd className="break">{entry.provenance.publisher} · <span className="mono subtle">{entry.provenance.sourceUrl}</span></dd></div>
+                  <div><dt>Runtime</dt><dd><span className="mono">{entry.runtime}</span> <span className={`status-tag small ${workerOk ? "ok" : "needs"}`}>{workerOk ? "worker available" : "worker missing"}</span></dd></div>
+                  <div><dt>Languages</dt><dd>{entry.languages.map(languageLabel).join(", ")}{entry.contextTokens ? ` · ${entry.contextTokens.toLocaleString()}-token context cap` : ""}</dd></div>
+                  <div><dt>Platform support</dt><dd>{entry.platforms.join(", ")} · {entry.architectures.join(", ")}</dd></div>
+                  <div><dt>SHA-256</dt><dd className="mono break subtle">{entry.files.map((f) => f.sha256).join(" ")}</dd></div>
+                </dl>
+                <p className="source-line"><span className="subtle">Only asset request when you press Download:</span> <code className="break">{entry.files.map((f) => f.url).join(" ")}</code></p>
+
+                {dl && (
+                  <div className="progress-block" role="status" aria-live="polite">
+                    <div className="progress-track" aria-hidden="true">
+                      <div className="progress-fill" style={{ width: `${pct}%` }} />
+                    </div>
+                    <div className="progress-meta">
+                      <span>
+                        {dl.phase === "verifying" ? "Verifying SHA-256" : dl.phase === "starting" ? "Preparing request" : "Downloading"} · {formatBytes(dl.overallDone)} of {formatBytes(dl.overallTotal)} · {dl.fileName}
+                      </span>
+                      <span>{pct}%</span>
+                    </div>
+                    <button className="text-button" onClick={() => void invoke("cancel_download")}>
+                      Cancel download (keeps partial file for resume)
+                    </button>
+                  </div>
+                )}
+
+                {download && !activeDownload && download.modelId === entry.id && (
+                  <div className={`inline-note ${download.phase === "installed" ? "ok" : "warn"}`} role="status">
+                    <strong>
+                      {download.phase === "installed" ? "Installed and verified" : download.phase === "cancelled" ? "Download cancelled" : "Download failed"}
+                    </strong>{" "}
+                    {download.message ?? (download.phase === "cancelled" ? "The partial file is kept so Download resumes where it stopped." : "")}
+                  </div>
+                )}
+
+                <div className="model-actions">
+                  {!inst && !dl && (
+                    <button className="button primary" onClick={() => void startDownload(entry.id)} disabled={busy || !tauri}>
+                      {entry.kind === "speech" ? "Download speech model" : "Download rewrite model"}
+                    </button>
+                  )}
+                  {!tauri && !inst && <span className="field-hint">Downloads are disabled in the browser preview.</span>}
+                  {inst && (
+                    <>
+                      <span className="installed-line">
+                        <span className="status-tag ok">Installed &amp; verified</span>
+                        {formatBytes(inst.downloadSizeBytes)} · {inst.source === "curated" ? "Curated catalog" : "User-supplied"} · {inst.licenseName}
+                      </span>
+                      <div className="button-row">
+                        <button className="button small" onClick={() => void runModelAction("verify", entry.id, "Verification")} disabled={busy || Boolean(activeDownload)}>
+                          {working === `verify:${entry.id}` ? "Verifying…" : "Verify files"}
+                        </button>
+                        {hasPrev && (
+                          <button className="button small" onClick={() => void runModelAction("rollback", entry.id, "Rollback")} disabled={busy || Boolean(activeDownload)}>
+                            {working === `rollback:${entry.id}` ? "Restoring…" : "Restore previous version"}
+                          </button>
+                        )}
+                        <button className="button small quiet" onClick={() => void runModelAction("remove", entry.id, "Remove")} disabled={busy || Boolean(activeDownload)}>
+                          {working === `remove:${entry.id}` ? "Removing…" : "Remove"}
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      </section>
+
+      <section className="setting-block" aria-labelledby="import-heading">
+        <h2 id="import-heading">User-supplied imports</h2>
+        <p>
+          Bring a compatible local file instead of using the catalog. Speech imports must be whisper.cpp <code>ggml</code>{" "}
+          <code>.bin</code> files; rewrite imports must be GGUF chat models with ChatML or Llama 3 templates. Hewn validates
+          the header and template before copying the file into local storage, and labels it user-supplied. Hewn does not verify
+          your rights to use imported weights.
+        </p>
+        <div className="button-row">
+          <button className="button" onClick={() => void importModel("speech")} disabled={working !== null || Boolean(activeDownload)}>
+            {working === "import:speech" ? "Validating import…" : "Import speech model…"}
+          </button>
+          <button className="button" onClick={() => void importModel("rewrite")} disabled={working !== null || Boolean(activeDownload)}>
+            {working === "import:rewrite" ? "Validating import…" : "Import rewrite model…"}
+          </button>
+        </div>
+        {imported.length > 0 ? (
+          <ul className="installed-extra-list">
+            {imported.map((m) => (
+              <li key={m.id}>
+                <div>
+                  <strong>{m.displayName}</strong>
+                  <span className="tag-row">
+                    <span className="status-chip experimental">User-supplied</span>
+                    <span className="status-tag ok">Verified local copy</span>
+                  </span>
+                  <span className="meta-line">{m.kind === "speech" ? "Speech" : `Rewrite · template ${m.promptTemplate ?? "unknown"}`} · {formatBytes(m.downloadSizeBytes)} · {m.licenseName}</span>
+                </div>
+                <button className="button small quiet" onClick={() => void runModelAction("remove", m.id, "Remove")} disabled={working !== null || Boolean(activeDownload)}>
+                  Remove
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="field-hint">No user-supplied models have been imported.</p>
+        )}
+      </section>
+
+      {(catalog?.languagePacks?.length ?? 0) > 0 && (
+        <section className="setting-block" aria-labelledby="packs-heading">
+          <h2 id="packs-heading">Language packs in this build</h2>
+          <p>
+            Capabilities are gated per pack exactly by the five rows below, using the shared speech model. Mixed-script modes
+            stay labelled experimental until speech evaluations pass — deterministic rendering tests alone do not promote them.
+          </p>
+          <ul className="pack-list">
+            {catalog!.languagePacks.map((p) => (
+              <li key={p.id}>
+                <div className="pack-head">
+                  <strong>{p.displayName} <span className="mono subtle">{p.bcp47}</span></strong>
+                  <span className={`status-chip ${p.status === "experimental" ? "experimental" : ""}`}>{p.status === "experimental" ? "Experimental" : "Preview"}</span>
+                </div>
+                <p className="pack-scripts">
+                  {p.nativeLabel} ({p.nativeScript}) default{p.optionalLabel ? ` · optional ${p.optionalLabel} (${p.optionalScript})` : " · no second output script"}
+                  {p.rendererPack ? ` · ${p.rendererPack}` : ""}
+                </p>
+                <p className="field-hint">{p.statusReason}</p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Appearance
+// ---------------------------------------------------------------------------------------------
+
+const THEMES: Array<{ id: ThemePreference; title: string; note: string; swatches: [string, string, string] }> = [
+  { id: "system", title: "System", note: "Follows macOS appearance and updates live when it changes.", swatches: ["#232250", "#1c1d31", "#d9e0ff"] },
+  { id: "light", title: "Light", note: "Frosted daylight glass with indigo ink and controls.", swatches: ["#e6dcfa", "#fbf8ff", "#28264e"] },
+  { id: "dark", title: "Dark", note: "Smoked Glass on an indigo dusk scene, the default.", swatches: ["#232250", "#171825", "#d9e0ff"] },
+];
+
+function AppearanceSection({ boot, onBootChange, onToast }: Pick<SettingsProps, "boot" | "onBootChange" | "onToast">) {
+  const settings = boot.settings;
+  const choose = async (theme: ThemePreference) => {
+    try {
+      const saved = await invoke<AppSettings>("update_app_settings", { patch: { theme } });
+      onBootChange({ settings: saved });
+      applyTheme(saved.theme);
+    } catch (err) {
+      onToast({ headline: "Could not save appearance", detail: errorMessage(err), tone: "error" });
+    }
+  };
+  return (
+    <div className="settings-section">
+      <header className="section-head">
+        <p className="eyebrow">Appearance</p>
+        <h1>Choose your theme</h1>
+        <p className="lede narrow">
+          System follows macOS live. Manual choices persist locally and apply before first paint across the main window,
+          tray popovers, the recording overlay, previews and dialogs.
+        </p>
+      </header>
+      <section className="setting-block" aria-labelledby="theme-heading">
+        <h2 id="theme-heading">Theme</h2>
+        <div className="theme-options" role="radiogroup" aria-labelledby="theme-heading">
+          {THEMES.map((t) => {
+            const active = settings.theme === t.id;
+            return (
+              <button
+                key={t.id}
+                role="radio"
+                aria-checked={active}
+                className={`theme-option ${active ? "is-active" : ""}`}
+                onClick={() => !active && void choose(t.id)}
+              >
+                <span className="theme-swatches" aria-hidden="true">
+                  {t.swatches.map((c) => (
+                    <span key={c} style={{ background: c }} />
+                  ))}
+                </span>
+                <span className="theme-option-text">
+                  <strong>{t.title}</strong>
+                  <span>{t.note}</span>
+                </span>
+                <span className="radio-dot" aria-hidden="true" />
+              </button>
+            );
+          })}
+        </div>
+        <div className="theme-preview" aria-label="Current theme preview">
+          <div className="theme-preview-surface">
+            <span className="eyebrow">Reading surface preview</span>
+            <p className="preview-sentence"><span lang="hi">भाई कल meeting है, please join at 5 PM.</span></p>
+            <p className="preview-roman"><strong>Hinglish</strong> · <span lang="hi-Latn">Bhai kal meeting hai, please join at 5 PM.</span></p>
+            <div className="button-row">
+              <span className="button primary small">Primary action</span>
+              <span className="button small">Secondary</span>
+              <span className="status-chip experimental">Experimental</span>
+            </div>
+          </div>
+        </div>
+        <p className="field-hint">
+          Hewn follows the system Reduce Motion setting automatically: the recording HUD’s Pixel Swarm holds its resolved
+          state without drifting, and transitions are removed.
+        </p>
+      </section>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Privacy
+// ---------------------------------------------------------------------------------------------
+
+function PrivacySection({
+  boot,
+  onBootChange,
+  onRefreshBootstrap,
+  onToast,
+}: Pick<SettingsProps, "boot" | "onBootChange" | "onRefreshBootstrap" | "onToast">) {
+  const tauri = isTauriRuntime();
+  const settings = boot.settings;
+  const [saving, setSaving] = useState(false);
+
+  const setHistory = async (next: boolean) => {
+    setSaving(true);
+    try {
+      const saved = await invoke<AppSettings>("update_app_settings", { patch: { saveHistory: next } });
+      onBootChange({ settings: saved });
+      const fresh = await onRefreshBootstrap();
+      if (!next) {
+        onToast({ headline: "Local history off and deleted", detail: "Retained transcripts were removed from this Mac.", tone: "info" });
+      } else {
+        onToast({ headline: "Local history on", detail: "Only final delivered text is stored locally (max 50). No audio or waveforms are saved.", tone: "info" });
+      }
+      return fresh;
+    } catch (err) {
+      onToast({ headline: "Could not change history setting", detail: errorMessage(err), tone: "error" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const clearHistory = async () => {
+    try {
+      await invoke("clear_history");
+      await onRefreshBootstrap();
+      onToast({ headline: "Local history deleted", detail: "The history file was removed from this Mac.", tone: "info" });
+    } catch (err) {
+      onToast({ headline: "Could not clear history", detail: errorMessage(err), tone: "error" });
+    }
+  };
+
+  const refreshPerms = async () => {
+    try {
+      const permissions = await invoke<Bootstrap["permissions"]>("refresh_permissions");
+      onBootChange({ permissions });
+    } catch {
+      /* ignore */
+    }
+  };
+
+  return (
+    <div className="settings-section">
+      <header className="section-head">
+        <p className="eyebrow">Privacy</p>
+        <h1>The network is for weights you ask for. Nothing else.</h1>
+        <p className="lede narrow">
+          All speech recognition, script rendering, transliteration and rewriting run on this Mac. Hewn has no hosted model
+          option, API keys, proxy setting, remote logging, telemetry or crash uploader.
+        </p>
+      </header>
+
+      <section className="setting-block" aria-labelledby="boundary-heading">
+        <h2 id="boundary-heading">Privacy boundary</h2>
+        <ul className="boundary-list">
+          <li>
+            <strong>Inference stays local.</strong> Speech runs through the bundled local <code>whisper-cli</code> worker; rewrites
+            run through a local llama.cpp completion worker. Workers get cleared environments, private pipes, a deadline and
+            cancellation. No audio, text, prompt, clipboard, glossary, app context or diagnostic is ever sent to a model server.
+          </li>
+          <li>
+            <strong>Only explicit downloads use the network.</strong> Pressing Download in Local models or Setup sends an HTTPS
+            request to an allowlisted static asset host: <code>huggingface.co</code>, <code>*.hf.co</code> or{" "}
+            <code>*.huggingface.co</code>. Requests carry only a generic Hewn user agent and the asset path — no cookies,
+            transcript, audio, clipboard, glossary, account or device identifier.
+          </li>
+          <li>
+            <strong>Audio and transcripts live in memory.</strong> A bounded microphone buffer is kept only while dictating.
+            One temporary WAV is written for the local worker and deleted immediately after transcription. No waveform history
+            is retained. Transcripts are never persisted unless you turn on local history below.
+          </li>
+          <li>
+            <strong>Insertion is narrow and verified.</strong> A clean dictation is pasted once only if the same original app,
+            focused field and cursor position are still present. Otherwise Hewn copies the text and shows a <kbd>⌘</kbd><kbd>V</kbd>{" "}
+            prompt — it never pastes into a different target or a secure field. After a confirmed paste the transcript
+            remains on your clipboard; Hewn does not automatically restore previous clipboard contents and never overwrites
+            a newer clipboard written by another app.
+          </li>
+          <li>
+            <strong>Receiving apps have their own rules.</strong> Where the destination app or the OS clipboard sync keeps or
+            syncs text is controlled by that app and your system settings, not by Hewn.
+          </li>
+        </ul>
+      </section>
+
+      <section className="setting-block" aria-labelledby="diagnostics-heading">
+        <h2 id="diagnostics-heading">Diagnostics</h2>
+        <dl className="kv-list">
+          <div><dt>Telemetry</dt><dd><span className="status-tag ok">Off</span> No analytics client is included.</dd></div>
+          <div><dt>Crash uploads</dt><dd><span className="status-tag ok">Off</span> Hewn includes no crash reporter or uploader.</dd></div>
+          <div><dt>Remote logging</dt><dd><span className="status-tag ok">Off</span> No log drain, proxy or network logging exists.</dd></div>
+          <div><dt>Transcript in diagnostics</dt><dd><span className="status-tag ok">Never</span> Diagnostics never include audio, transcripts, clipboard or glossary contents.</dd></div>
+        </dl>
+      </section>
+
+      <section className="setting-block" aria-labelledby="permissions-heading">
+        <div className="row-between">
+          <div>
+            <h2 id="permissions-heading">Permission status</h2>
+            <p>Live state from macOS. Changes apply immediately; use Re-check after changing System Settings.</p>
+          </div>
+          <button className="button small" onClick={() => void refreshPerms()}>Re-check permissions</button>
+        </div>
+        <dl className="kv-list">
+          <div>
+            <dt>Microphone</dt>
+            <dd>
+              <span className={`status-tag ${boot.permissions.microphoneAuthorized ? "ok" : "needs"}`}>
+                {boot.permissions.microphoneAuthorized ? "Allowed" : boot.permissions.microphone}
+              </span>
+              {!boot.permissions.microphoneAuthorized && tauri && (
+                <button className="text-button inline-action" onClick={() => void invoke("open_privacy_pane", { pane: "microphone" })}>
+                  Open Microphone settings
+                </button>
+              )}
+            </dd>
+          </div>
+          <div>
+            <dt>Accessibility</dt>
+            <dd>
+              <span className={`status-tag ${boot.permissions.accessibilityTrusted ? "ok" : "needs"}`}>
+                {boot.permissions.accessibilityTrusted ? "Allowed" : "Not granted"}
+              </span>
+              {!boot.permissions.accessibilityTrusted && (
+                <>
+                  <span className="subtle">Without it, finished dictations are copied to the clipboard for manual ⌘V paste.</span>
+                  {tauri && (
+                    <button className="text-button inline-action" onClick={() => void invoke("open_privacy_pane", { pane: "accessibility" })}>
+                      Open Accessibility settings
+                    </button>
+                  )}
+                </>
+              )}
+            </dd>
+          </div>
+        </dl>
+      </section>
+
+      <section className="setting-block" aria-labelledby="history-heading">
+        <div className="setting-row-head">
+          <div>
+            <h2 id="history-heading">Local history</h2>
+            <p>
+              Off by default. When on, only the final text you inserted or copied is saved in this Mac’s data folder, capped at
+              50 entries, and you can delete it at any time. Turning the switch off deletes the history file immediately.
+              History is never included in diagnostics or glossary exports.
+            </p>
+          </div>
+          <Toggle
+            id="toggle-history"
+            checked={settings.saveHistory}
+            disabled={saving}
+            onChange={(next) => void setHistory(next)}
+            label={settings.saveHistory ? "On — saved only on this Mac" : "Off — transcripts stay in memory"}
+          />
+        </div>
+        {settings.saveHistory && (
+          <>
+            {boot.history.length > 0 ? (
+              <ul className="history-list settings-history">
+                {boot.history.slice().reverse().map((entry) => (
+                  <li key={entry.id}>
+                    <span className="history-meta">
+                      {formatTime(entry.createdAtUnix)}
+                      {entry.appName ? ` · ${entry.appName}` : ""}
+                    </span>
+                    <p>{entry.text}</p>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="field-hint">No transcripts have been saved yet.</p>
+            )}
+            <div className="button-row">
+              <button className="button small" onClick={() => void clearHistory()} disabled={boot.history.length === 0}>
+                Delete all history
+              </button>
+            </div>
+          </>
+        )}
+      </section>
+
+      <section className="setting-block" aria-labelledby="storage-heading">
+        <h2 id="storage-heading">Local storage</h2>
+        <p>
+          Settings, glossaries, optional history, model records and verified weight blobs live only under the local data
+          folder. Models are content-addressed and deduplicated by SHA-256; removing a model deletes its unreferenced blobs.
+        </p>
+        <dl className="kv-list">
+          <div>
+            <dt>Data folder</dt>
+            <dd><code className="break">{modelsDataRoot(boot)}</code></dd>
+          </div>
+          <div>
+            <dt>Shared speech model</dt>
+            <dd>One multilingual speech model serves all five language rows and both script switches. Switching scripts never downloads a second model or text model.</dd>
+          </div>
+        </dl>
+        <div className="button-row">
+          {tauri && (
+            <button className="button small" onClick={() => void invoke("open_data_folder")}>
+              Open data folder
+            </button>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function modelsDataRoot(boot: Bootstrap): string {
+  return boot.models.dataRoot;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Shell
+// ---------------------------------------------------------------------------------------------
+
+export default function Settings(props: SettingsProps) {
+  const { boot, section, onSection, onRefreshBootstrap } = props;
+  const sectionTitle = useMemo(() => NAV.find((n) => n.id === section)?.label ?? "Settings", [section]);
+  return (
+    <div className="settings-page">
+      <nav className="settings-nav" aria-label="Settings sections">
+        {NAV.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className={`settings-nav-item ${section === item.id ? "is-active" : ""}`}
+            aria-current={section === item.id ? "page" : undefined}
+            onClick={() => onSection(item.id)}
+          >
+            <span className="settings-nav-label">{item.label}</span>
+            <span className="settings-nav-hint">{item.hint}</span>
+          </button>
+        ))}
+      </nav>
+      <main className="settings-detail" aria-label={`${sectionTitle} settings`}>
+        {section === "dictation" && <DictationSection {...props} />}
+        {section === "languages" && <LanguagesSection {...props} />}
+        {section === "models" && <ModelsSection {...props} />}
+        {section === "appearance" && <AppearanceSection {...props} />}
+        {section === "privacy" && <PrivacySection {...props} onRefreshBootstrap={onRefreshBootstrap} />}
+      </main>
+      <p className="settings-foot">
+        Hewn {boot.app.version} · {boot.app.os === "browser-preview" ? "local-only preview" : "local-only"} · {boot.app.os}/{boot.app.arch}
+      </p>
+    </div>
+  );
+}

@@ -1,0 +1,16 @@
+[package]
+name = "hewn-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Hewn command-line spike and verification harness."
+
+[[bin]]
+name = "hewn"
+path = "src/main.rs"
+
+[dependencies]
+hewn-core = { path = "../hewn-core" }
+hewn-runtime = { path = "../hewn-runtime" }
+serde.workspace = true
+serde_json.workspace = true

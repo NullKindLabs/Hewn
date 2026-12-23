@@ -1,0 +1,132 @@
+Measured on this Mac (arm64, 8 cores, 16 GB RAM) with the final static workers bundled in Hewn.app
+and the installed models whisper-small-q5_1 / SmolLM2-360M-Instruct-Q4_K_M.
+Input audio: macOS 'say' synthetic TTS converted with afconvert to 16 kHz mono 16-bit WAV
+(not real microphone recordings, not a speech-quality evaluation).
+Network denied for the whole process tree with:
+  sandbox-exec -p '(version 1)(allow default)(deny network*)'
+  env -i HOME="$HOME" PATH=/usr/bin:/bin HEWN_WHISPER_CLI=... / HEWN_LLAMA_CLI=...
+(CLI-only dev worker discovery override; the packaged desktop app ignores env/PATH and resolves
+only inside Hewn.app/Contents/Resources.)
+
+Final workers (built by scripts/bundle-workers.sh from pinned source tarballs with SHA-256 checks):
+- whisper-cli: whisper.cpp v1.9.6 (96ec4d9823e9d0211944172da35f9f29134af990), static ggml,
+  GGML_BACKEND_DL=OFF, GGML_METAL=ON + embedded Metal library, GGML_ACCELERATE=ON, GGML_OPENMP=OFF.
+- llama-completion: llama.cpp b12977 (1579b02545274244eb159d204218d8dfab37baf0), static ggml,
+  GGML_BACKEND_DL=OFF, GGML_METAL=OFF (CPU-only), GGML_ACCELERATE=ON, GGML_OPENMP=OFF.
+Both link only /System and /usr/lib libraries/frameworks (no .dylibs in the bundle, no LC_RPATH,
+no Homebrew paths, no dynamic backend directory).
+
+== Final offline transcription (static bundled whisper-cli, network denied) ==
+en: Please join the meeting at 5 p.m.
+    workerMs=1417 totalMs=1420 peakRSS=541016064
+es: ¿Cómo estás? Mañana tenemos una reunión.
+    workerMs=667 totalMs=667 peakRSS=541474816
+fr: Bonjour, ça va déjà le bien ?
+    workerMs=493 totalMs=493 peakRSS=541261824
+hi: नमस्ते, कल मीटिंग है, प्लीस जोँईं अट फीप पीम
+    workerMs=1681 totalMs=1681 peakRSS=546947072
+kn: नार्ले मीटिंगी दे, प्लीस जोँिन अग्ट्ट्ट्टाएम
+    workerMs=1855 totalMs=1855 peakRSS=548225024
+Notes: French inserts an extra "le"; Hindi mixed English is garbled; Kannada returns Devanagari-
+like gibberish (wrong script) with Whisper Small. Hinglish/Kanglish stay experimental; Kannada is
+a launch blocker. After a fresh static binary build, the first run paid Metal shader compilation
+(7478 ms on the relocated copy); warm runs above are 0.49-1.86 s.
+
+== Relocated workers copied alone out of the final Hewn.app (empty dir, env -i, network denied) ==
+whisper-cli copied from Contents/Resources/resources/worker:
+  text "Please join the meeting at 5 p.m." | 7478 ms (first-run Metal shader compile on the fresh copy)
+llama-completion copied from Contents/Resources/resources/worker (also used by the canary test below):
+  exit 0, produced a rewrite changing names/numbers (flagged by validator)
+
+== Final offline rewrite (static CPU-only llama-completion, network denied) ==
+model: smollm2-360m-instruct-q4km | template: chatml | elapsedMs: 988
+peak RSS: 521437184 bytes (CLI process tree)
+rendered: please send the release notes to alex tomorrow at 10 30 and remind priya about PR_42
+rewrite : Alex will send the release notes to Priya at 10:30 tomorrow.
+flagged protected changes:
+  Name added: Priya
+  Date or time added: 10:30
+  Number dropped: 10
+  Number dropped: 30
+  Identifier dropped: PR_42
+prompt temp leftovers: none (prompt passed via 0600 -f file and deleted by RAII guard)
+This is a wiring/safety smoke test with a synthetic sentence, not evidence of rewrite quality.
+
+== Rewrite prompt privacy canary (live static worker + real model) ==
+Source: crates/hewn-runtime/src/workers.rs :: live_rewrite_uses_private_prompt_file_with_static_worker
+(ignored by default; run manually with HEWN_TEST_LLAMA / HEWN_TEST_MODEL)
+Result: 1 passed in 1.71 s.
+- Worker argv captured via `ps -axo pid,args` during generation contained:
+  llama-completion -m <model> -f /var/folders/.../hewn-live-rewrite-91598/prompt-91598-...txt -n 96 -c 2048 ...
+  i.e. a temporary file path, never the prompt text.
+- Sampling all process argv for the unique canary HEWNCANARY7Q2: 0 occurrences.
+- Prompt file mode tested as 0600 (see unit test rewrite_prompt_is_passed_via_private_file_not_argv_and_deleted)
+  and the temporary directory contained no prompt-* files after the worker exited.
+- The fake-worker unit test also asserts the formatted ChatML prompt, system prompt and transcript do
+  not appear in argv; only constant protocol stop markers (<|im_end|>, <|eot_id|>) may appear.
+
+== Sol final-review pass: minos 11.0 workers + built-in OS network sandbox ==
+Rebuilt via scripts/bundle-workers.sh with CMAKE_OSX_DEPLOYMENT_TARGET=11.0:
+whisper-cli minos 11.0 (8,163,120 B), llama-completion CPU-only minos 11.0 (11,506,512 B);
+only /System + /usr/lib dependencies, no LC_RPATH, no .dylib.
+Workers are now sandboxed inside the app/CLI process runner itself (sandbox_init Seatbelt profile
+"(version 1)(allow default)(deny network*)", fail closed if unavailable), not only by an external
+sandbox-exec wrapper.
+- Unit test worker_processes_are_denied_network_by_os_sandbox_while_controls_work passed:
+  unsandboxed control curl reached a loopback fixture server ("ok", served exactly 1 request);
+  identical curl via run_process and via /bin/sh inside run_process were denied (server never saw them).
+- CLI auto transcribe (en.wav, --lang auto, static 11.0 worker, worker sandbox active):
+  detectedLanguage="en", text="Please join the meeting at 5 p.m.", totalElapsedMs=1504.
+- CLI rewrite (CPU-only static 11.0 llama-completion, worker sandbox active, prompt via 0600 -f file):
+  exit 0, elapsedMs=2177 (first run after rebuild); rewrite
+  "Alex will send the release notes to Priya at 10:30 tomorrow."
+  flags: Name added Priya; Date/time added 10:30; Number dropped 10, 30; Identifier dropped PR_42.
+  prompt leftovers: none.
+- Live ignored canary test with 11.0 worker under built-in sandbox: 1 passed in 1.04 s.
+- Final fresh app bundle (00:22:32): app + worker minos 11.0; only static worker files + LICENSES;
+  DMG at 00:06:09 ("37195193...f309b") predates this pass and is stale (not rebuilt: DMG bundling
+  would mount a disk image; forbidden during movie/no-GUI constraint).
+
+== Sol recheck pass: exec-first sandbox wrapper, receipt/lock/script/WAV fixes ==
+All checks noninteractive (no GUI, app launch, permissions prompt, audio hardware, DMG mount or publication).
+- cargo test --workspace: exit 0; hewn-core 66 passed; hewn-runtime 39 passed, 1 ignored; CLI/doc 0.
+- cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib: 12 passed.
+- npm run test:ui (from repo root): 5 passed. node scripts/check-contrast.mjs: 44/44 passed.
+- Live ignored canary (real SmolLM2 + static llama-completion through /usr/bin/sandbox-exec wrapper):
+  1 passed in 1.14 s; prompt via 0600 -f temp file; no prompt temp leftovers.
+- Worker runner: sandbox_init/pre_exec removed; spawn wrapper validates executable metadata, fails closed
+  on missing/non-executable/failing wrapper, bounds a hanging wrapper by normal timeout (test passes);
+  loopback fixture still shows unsandboxed control curl reaches server (1 request) while run_process
+  curl and /bin/sh are denied.
+- CLI auto transcribe current source, static whisper-cli through exec-first wrapper:
+  exit 0; detectedLanguage="en"; text="Please join the meeting at 5 p.m."; totalElapsedMs=1072;
+  workerElapsedMs=1071; /tmp/hewn-verify-data/tmp leftovers none.
+- New regressions passing: paste receipt flags (restored vs copied vs not attempted), no-op expected
+  text detection, Auto detected-label script validation (kn+Devanagari etc.), model-store lock blocks
+  a second handle and public transaction until release, TempGuard disarm/armed cleanup, Escape
+  registration matrix + real AppState stage/cancel derivation.
+- Artifacts: Hewn.app rebuilt only with --bundles app at 00:38:47 (36.80 MiB; binary 18,866,208 B;
+  app + both workers minos 11.0; codesign strict valid; zero .dylib; workers only /System + /usr/lib).
+  DMG unchanged since 00:06:09 (13,075,595 B, SHA-256 37195193...f309b) and remains STALE.
+
+== Sol final verification pass: single clipboard write/no auto restore + cancelable queued lock ==
+All checks noninteractive (no GUI, app launch, permissions prompt, audio hardware, DMG mount or publication).
+- Clipboard: direct-paste initial write failure returns ManualOnly receipt without a second clear/write;
+  fallback copy uses single-attempt helper (regression counts attempts == 1 for failure and success);
+  automatic snapshot/restore removed from execute_delivery; confirmed paste leaves transcript on
+  clipboard, clipboardRestored None, detail explicitly says previous clipboard is not restored;
+  lost-ownership/newer-clipboard preservation retained; explicit user copy_session preserved.
+- Model lock: lock_model_store_cancelable polls try_lock every 10 ms with cancel checks; used by
+  download_file and fetch_catalog_model. Targeted regression holds .store.lock, queues fetch, sets
+  cancel while lock held, asserts Err(Cancelled) + zero progress before release (passes in 0.11 s).
+- cargo test --workspace: exit 0; hewn-core 65 passed; hewn-runtime 40 passed, 1 ignored; CLI/doc 0.
+- Live ignored canary with real SmolLM2 + static llama-completion through wrapper:
+  1 passed in 1.02 s.
+- cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib: 13 passed.
+- npm run test:ui: 5 passed. node scripts/check-contrast.mjs: 44/44 passed.
+- CLI auto transcribe current source (static whisper-cli through exec-first wrapper): exit 0;
+  detectedLanguage="en"; text="Please join the meeting at 5 p.m."; totalElapsedMs=1094;
+  workerElapsedMs=1094; /tmp/hewn-verify-data/tmp leftovers 0.
+- Artifacts: Hewn.app rebuilt only with --bundles app at 00:47:21 (36.79 MiB; binary 18,856,192 B;
+  app + both workers minos 11.0; codesign strict valid; zero .dylib; worker hashes match sources).
+  DMG unchanged since 00:06:09 (13,075,595 B, SHA-256 37195193...f309b) and remains STALE.

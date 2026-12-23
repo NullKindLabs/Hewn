@@ -1,0 +1,4 @@
+module HewnFFI {
+    header "hewn_ffi.h"
+    export *
+}

@@ -1,0 +1,49 @@
+name: ci
+
+# Pull-request / branch checks. No release credentials are used here.
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: macOS (core + desktop tests + web build)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - name: Core, runtime and CLI tests
+        run: cargo test --workspace
+      - name: Desktop/native unit tests
+        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib
+      - name: Release contract tests
+        run: npm run test:ui
+      - name: Type-check and build web frontend
+        run: npm run build:web
+
+  linux:
+    name: Linux (core + runtime tests + web build)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - name: Core, runtime and CLI tests
+        run: cargo test --workspace
+      - name: Release contract tests
+        run: npm run test:ui
+      - name: Type-check and build web frontend
+        run: npm run build:web

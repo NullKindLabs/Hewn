@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Runs pure, non-interactive delivery-policy tests. No UI, Accessibility prompts,
+# hardware, or clipboard access is required.
+APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+OUT_DIR="$APP_DIR/.build/policy-tests"
+mkdir -p "$OUT_DIR"
+BIN="$OUT_DIR/DeliveryPolicyTests"
+
+swiftc -O \
+  "$APP_DIR/Sources/HewnApp/Models.swift" \
+  "$APP_DIR/Sources/HewnApp/DeliveryPolicy.swift" \
+  "$APP_DIR/Tests/DeliveryPolicyTests/main.swift" \
+  -o "$BIN"
+
+"$BIN"

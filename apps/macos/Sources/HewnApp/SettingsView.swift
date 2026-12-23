@@ -1,0 +1,457 @@
+import SwiftUI
+
+struct SettingsView: View {
+    @ObservedObject var state: AppState
+    @State private var newOverrideAppId = ""
+    @State private var newOverrideAppName = ""
+    @State private var newOverrideLang: SpokenLanguage? = nil
+    @State private var newOverrideHi: ScriptPreference? = nil
+    @State private var newOverrideKn: ScriptPreference? = nil
+    @State private var newGlossaryTerm = ""
+    @State private var newGlossaryNote = ""
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                ForEach(AppState.SettingsTab.allCases) { tab in
+                    Button {
+                        state.settingsTab = tab
+                    } label: {
+                        Label(tab.title, systemImage: tab.systemImage)
+                            .font(.system(size: 12.5, weight: state.settingsTab == tab ? .semibold : .regular))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(
+                                state.settingsTab == tab ? Color.primary.opacity(0.11) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 12)
+
+            Divider().opacity(0.45)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    switch state.settingsTab {
+                    case .dictation: dictationTab
+                    case .languages: languagesTab
+                    case .models: modelsTab
+                    case .appearance: appearanceTab
+                    case .privacy: privacyTab
+                    }
+                }
+                .frame(maxWidth: 780, alignment: .leading)
+                .padding(.horizontal, 28)
+                .padding(.vertical, 22)
+            }
+        }
+    }
+
+    // MARK: - Dictation
+
+    private var dictationTab: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Dictation").font(.system(size: 24, weight: .semibold))
+            GlassCard {
+                HStack(spacing: 14) {
+                    KeyCap(text: "⌥ Option")
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Push-to-talk shortcut")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text("Hold Option on its own, speak, then release to transcribe and paste once. Option combinations cancel dictation and pass through.")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if state.hotkeyActive {
+                        StatusBadge(text: "Active", tone: .ok)
+                    } else {
+                        Button("Enable Option shortcut") {
+                            state.enableOptionShortcut()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
+            }
+
+            GlassCard {
+                Toggle(isOn: Binding(
+                    get: { state.appSettings.rewriteEnabled },
+                    set: { enabled in
+                        var next = state.appSettings
+                        next.rewriteEnabled = enabled
+                        state.saveAppSettings(next)
+                    }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Optional local rewrites")
+                            .font(.system(size: 13.5, weight: .semibold))
+                        Text("When enabled with a local rewrite model, Review always opens so you can inspect changes before inserting.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            GlassCard {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Clipboard behavior")
+                        .font(.system(size: 13.5, weight: .semibold))
+                    Text("Hewn writes the transcript to the clipboard once to paste and does not automatically restore your previous clipboard, preventing races with newer copies. Explicit Copy in Dictation or Review writes once on demand.")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    // MARK: - Languages
+
+    private var languagesTab: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("Languages").font(.system(size: 24, weight: .semibold))
+
+            GlassCard {
+                VStack(alignment: .leading, spacing: 14) {
+                    Picker("Spoken language", selection: Binding(
+                        get: { state.preferences.spokenLanguage },
+                        set: { lang in
+                            var next = state.preferences
+                            next.spokenLanguage = lang
+                            state.savePreferences(next)
+                        }
+                    )) {
+                        ForEach(SpokenLanguage.allCases.filter { $0 != .kn }) { lang in
+                            Text(lang.displayName).tag(lang)
+                        }
+                    }
+                    .frame(maxWidth: 320)
+
+                    Text("One shared local multilingual speech model serves English, Spanish, French, and Hindi. Translation is disabled.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            GlassCard {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Write Hindi in English letters (Hinglish)")
+                                .font(.system(size: 13.5, weight: .semibold))
+                            Text("भाई कल meeting है → \(state.preferences.hiScript == .romanized ? "Bhai kal meeting hai" : "भाई कल meeting है")")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { state.preferences.hiScript == .romanized },
+                            set: { on in
+                                var next = state.preferences
+                                next.hiScript = on ? .romanized : .native
+                                state.savePreferences(next)
+                            }
+                        ))
+                        .labelsHidden()
+                    }
+                }
+            }
+
+            GlassCard {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Per-app overrides")
+                        .font(.system(size: 13.5, weight: .semibold))
+                    Text("Fields left on Inherit follow your global setting.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+
+                    ForEach(state.overrides.values.sorted(by: { $0.appId < $1.appId })) { ov in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(ov.appName ?? ov.appId).font(.system(size: 13, weight: .semibold))
+                                Text(ov.appId).font(.system(size: 11)).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text("Lang: \(ov.spokenLanguage?.displayName ?? "Inherit") · HI: \(ov.hiScript?.rawValue ?? "Inherit")")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                            Button("Remove") { state.resetAppOverride(appId: ov.appId) }
+                                .controlSize(.small)
+                        }
+                    }
+
+                    Divider().opacity(0.4)
+
+                    HStack(spacing: 8) {
+                        TextField("Bundle ID (e.g. com.apple.Notes)", text: $newOverrideAppId)
+                            .textFieldStyle(.roundedBorder)
+                        TextField("Display name", text: $newOverrideAppName)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 140)
+                        Button("Add") {
+                            let id = newOverrideAppId.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !id.isEmpty else { return }
+                            state.setAppOverride(AppOverride(
+                                appId: id,
+                                appName: newOverrideAppName.isEmpty ? nil : newOverrideAppName,
+                                spokenLanguage: newOverrideLang,
+                                hiScript: newOverrideHi ?? .romanized,
+                                knScript: newOverrideKn
+                            ))
+                            newOverrideAppId = ""
+                            newOverrideAppName = ""
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Local Models
+
+    private var modelsTab: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Local models").font(.system(size: 24, weight: .semibold))
+            Text("Catalog sequence \(state.catalog?.sequence ?? 1) · signed Ed25519 (\(state.catalog?.keyId ?? "dev")). All inference runs offline inside a network-denied sandbox.")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+
+            if let models = state.catalog?.models {
+                ForEach(models) { entry in
+                    ModelCardView(
+                        entry: entry,
+                        installed: state.installedModels.first(where: { $0.id == entry.id }),
+                        progress: state.activeDownloads[entry.id],
+                        busy: state.isBusyModelOp,
+                        onDownload: { state.downloadModel(entry.id) },
+                        onCancel: { state.cancelDownload() },
+                        onImport: { state.importModelPrompt(kind: entry.kind) },
+                        onVerify: { state.verifyModel(entry.id) },
+                        onRollback: { state.rollbackModel(entry.id) },
+                        onRemove: { state.removeModel(entry.id) }
+                    )
+                }
+            }
+        }
+    }
+
+    // MARK: - Appearance
+
+    private var appearanceTab: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("Appearance").font(.system(size: 24, weight: .semibold))
+
+            GlassCard {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Window glass theme")
+                        .font(.system(size: 14, weight: .semibold))
+
+                    Picker("Theme", selection: Binding(
+                        get: { state.appSettings.theme },
+                        set: { theme in
+                            var next = state.appSettings
+                            next.theme = theme
+                            state.saveAppSettings(next)
+                        }
+                    )) {
+                        ForEach(ThemePreference.allCases) { theme in
+                            Text("\(theme.displayName) — \(theme.description)").tag(theme)
+                        }
+                    }
+                    .pickerStyle(.radioGroup)
+                }
+            }
+
+            GlassCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle(isOn: Binding(
+                        get: { state.reduceMotionPref },
+                        set: { state.setReduceMotion($0) }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Reduce Motion")
+                                .font(.system(size: 14, weight: .semibold))
+                            Text("Holds the Pixel Swarm steady and stops microphone amplitude updates in the recording HUD.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if state.osReduceMotion {
+                        Text("macOS Reduce Motion is currently enabled, so motion is paused automatically.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Privacy
+
+    private var privacyTab: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("Privacy").font(.system(size: 24, weight: .semibold))
+
+            GlassCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("On-device processing")
+                        .font(.system(size: 14, weight: .semibold))
+                    Text("Speech recognition, transliteration, and optional rewrites run locally using bundled workers inside a network-denied macOS Seatbelt sandbox. During transcription, Hewn writes a private 0600 temporary local WAV file and deletes it immediately after.")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
+                    Text("Local data folder: \(state.dataDir)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+            }
+
+            GlassCard {
+                VStack(alignment: .leading, spacing: 10) {
+                    Toggle(isOn: Binding(
+                        get: { state.appSettings.saveHistory },
+                        set: { on in
+                            var next = state.appSettings
+                            next.saveHistory = on
+                            state.saveAppSettings(next)
+                        }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Save local dictation history")
+                                .font(.system(size: 13.5, weight: .semibold))
+                            Text("Opt-in, stored only on this Mac. Turning this off deletes saved history.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if !state.history.isEmpty {
+                        Button("Delete all history") { state.clearHistory() }
+                            .controlSize(.small)
+                    }
+                }
+            }
+
+            GlassCard {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Protected glossary terms")
+                        .font(.system(size: 13.5, weight: .semibold))
+                    Text("Terms here are protected during Hinglish rendering and local rewrites.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+
+                    ForEach(state.glossary.entries) { entry in
+                        HStack {
+                            Text(entry.term).font(.system(size: 13, weight: .medium))
+                            if let note = entry.note, !note.isEmpty {
+                                Text("· \(note)").font(.system(size: 12)).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Remove") {
+                                var next = state.glossary
+                                next.entries.removeAll { $0.term == entry.term }
+                                state.saveGlossary(next)
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+
+                    HStack {
+                        TextField("Term (e.g. NullKind)", text: $newGlossaryTerm)
+                            .textFieldStyle(.roundedBorder)
+                        TextField("Optional note", text: $newGlossaryNote)
+                            .textFieldStyle(.roundedBorder)
+                        Button("Add") {
+                            let term = newGlossaryTerm.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !term.isEmpty else { return }
+                            var next = state.glossary
+                            next.entries.append(GlossaryEntry(term: term, note: newGlossaryNote.isEmpty ? nil : newGlossaryNote))
+                            state.saveGlossary(next)
+                            newGlossaryTerm = ""
+                            newGlossaryNote = ""
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct ModelCardView: View {
+    let entry: ModelEntry
+    let installed: InstalledModel?
+    let progress: DownloadProgressEvent?
+    let busy: Bool
+    let onDownload: () -> Void
+    let onCancel: () -> Void
+    let onImport: () -> Void
+    let onVerify: () -> Void
+    let onRollback: () -> Void
+    let onRemove: () -> Void
+
+    var body: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 8) {
+                            Text(entry.displayName)
+                                .font(.system(size: 14.5, weight: .semibold))
+                            StatusBadge(
+                                text: installed != nil ? "Offline ready" : (entry.kind == "speech" ? "Required" : "Optional"),
+                                tone: installed != nil ? .ok : (entry.kind == "speech" ? .warn : .neutral)
+                            )
+                        }
+                        Text("\(formatBytes(entry.downloadSizeBytes)) · \(entry.licenseName) · v\(entry.modelVersion)")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+
+                if let desc = entry.description {
+                    Text(desc)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
+                }
+
+                if let progress {
+                    VStack(alignment: .leading, spacing: 4) {
+                        let total = Double(progress.totalBytes ?? entry.downloadSizeBytes)
+                        let done = Double(progress.bytesDownloaded ?? 0)
+                        ProgressView(value: total > 0 ? min(1.0, done / total) : 0)
+                        HStack {
+                            Text("\(progress.state.capitalized): \(formatBytes(progress.bytesDownloaded ?? 0)) / \(formatBytes(progress.totalBytes ?? entry.downloadSizeBytes))")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Cancel", action: onCancel)
+                                .controlSize(.small)
+                        }
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        if installed == nil {
+                            Button("Download", action: onDownload)
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(busy)
+                            Button("Import local file…", action: onImport)
+                                .controlSize(.small)
+                                .disabled(busy)
+                        } else {
+                            Button("Verify", action: onVerify).controlSize(.small).disabled(busy)
+                            Button("Rollback", action: onRollback).controlSize(.small).disabled(busy)
+                            Button("Remove", role: .destructive, action: onRemove).controlSize(.small).disabled(busy)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

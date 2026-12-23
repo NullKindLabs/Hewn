@@ -1,0 +1,38 @@
+[package]
+name = "hewn-desktop"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Hewn — local-first offline dictation for macOS (preview)"
+authors = ["NullKind Labs"]
+
+[lib]
+name = "hewn_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "hewn-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hewn-core = { path = "../../../crates/hewn-core" }
+hewn-runtime = { path = "../../../crates/hewn-runtime" }
+cpal = "0.15"
+tokio = { version = "1", features = ["time"] }
+thiserror = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSData", "NSString", "NSObject", "NSValue"] }
+objc2-app-kit = { version = "0.3", features = ["NSPasteboard", "NSPasteboardItem", "NSWorkspace", "NSRunningApplication"] }
+
+[profile.dev]
+incremental = true

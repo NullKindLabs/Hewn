@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Hewn · design checkpoints (before UI implementation)</title>
+<style>
+  :root { color-scheme: light; --bg:#f6edda; --surface:#fff9ee; --text:#201d19; --text2:#554c3e; --line:#8a7658; --soft:#d8c8ab; --accent:#124936; --accent-soft:#e0ede3; --attention:#942f22; --attention-soft:#f8e0d7; --mark:#f6e6c1; }
+  [data-theme="dark"] { color-scheme: dark; --bg:#1c2440; --surface:#272f50; --text:#faf1df; --text2:#d2c6d4; --line:#7683b8; --soft:#3c466e; --accent:#ffd070; --accent-soft:#34395a; --attention:#ffab91; --attention-soft:#46303f; --mark:#3a3754; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; }
+  header { padding: 28px 32px 8px; max-width: 1280px; margin: 0 auto; }
+  h1 { font: 600 32px/1.15 Georgia, serif; margin: 0 0 8px; letter-spacing: -0.01em; }
+  h2 { font: 600 21px/1.2 Georgia, serif; margin: 0 0 6px; }
+  h3 { font: 600 16px/1.25 Georgia, serif; margin: 0 0 6px; }
+  p { margin: 0 0 8px; color: var(--text2); max-width: 78ch; }
+  main { max-width: 1280px; margin: 0 auto; padding: 12px 32px 60px; display: grid; gap: 28px; }
+  .themes { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .themes button { border: 1px solid var(--line); background: var(--surface); color: var(--text); border-radius: 999px; padding: 6px 14px; font: inherit; cursor: pointer; }
+  .themes button[aria-pressed="true"] { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+  .themes [data-theme="light"] { color: #201d19; }
+  .board { background: var(--surface); border: 1px solid var(--soft); border-radius: 18px; padding: 18px 20px; }
+  .board > header { padding: 0; margin: 0 0 14px; max-width: none; }
+  .board > header p { margin: 0; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+  .frame { border: 1px solid var(--line); border-radius: 12px; padding: 12px; background: var(--bg); min-height: 230px; display: flex; flex-direction: column; gap: 8px; }
+  .frame.wide { grid-column: 1 / -1; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .grow { flex: 1; }
+  .bar { height: 10px; border-radius: 4px; background: var(--soft); }
+  .bar.t { height: 16px; background: var(--text); opacity: .85; width: 62%; }
+  .bar.m { height: 9px; width: 82%; }
+  .bar.s { height: 9px; width: 46%; }
+  .block { border: 1px solid var(--soft); background: var(--surface); border-radius: 8px; padding: 8px 10px; font-size: 12px; color: var(--text2); }
+  .btn { display: inline-block; padding: 5px 12px; border-radius: 8px; font-size: 12px; font-weight: 600; border: 1px solid var(--line); background: var(--surface); color: var(--text); white-space: nowrap; }
+  .btn.primary { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; border: 1px solid var(--soft); background: var(--mark); }
+  .pill.warn { background: var(--attention-soft); border-color: var(--attention); color: var(--attention); }
+  .pill.ok { background: var(--accent-soft); }
+  .art { flex: 1; min-height: 120px; border: 1px solid var(--soft); border-radius: 10px; background: linear-gradient(160deg, var(--attention-soft), var(--surface) 55%, var(--mark)); position: relative; overflow: hidden; }
+  .art svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .overlay { height: 96px; border-radius: 12px; border: 1px solid var(--line); border-left: 5px solid var(--attention); background: var(--surface); padding: 9px 12px; display: flex; flex-direction: column; justify-content: space-between; }
+  .overlay.ready { border-left-color: var(--accent); }
+  .overlay.copy { border-left-color: var(--attention); background: var(--mark); }
+  .overlay svg { width: 100%; height: 22px; }
+  .sidebar { display: grid; grid-template-columns: 124px 1fr; gap: 10px; flex: 1; }
+  .side { border-right: 1px solid var(--soft); padding-right: 8px; display: grid; gap: 4px; align-content: start; }
+  .side span { font-size: 12px; padding: 4px 6px; border-radius: 6px; color: var(--text2); }
+  .side span.on { background: var(--accent-soft); color: var(--text); font-weight: 700; }
+  .reading { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; background: var(--surface); font-size: 15px; line-height: 1.65; }
+  .reading del { background: #f6dad3; color: #6e1f14; border-radius: 3px; padding: 1px 3px; }
+  .reading ins { background: #d9ebdd; color: #0f3d2d; border-radius: 3px; padding: 1px 3px; text-decoration: underline; }
+  [data-theme="dark"] .reading del { background: #4e2f3e; color: #ffd0be; }
+  [data-theme="dark"] .reading ins { background: #253f45; color: #c9eee2; }
+  .flag { font-size: 11px; font-weight: 700; color: var(--attention); border: 1px solid var(--attention); border-radius: 5px; padding: 1px 6px; background: var(--attention-soft); }
+  .foot { display: flex; gap: 8px; justify-content: space-between; align-items: center; flex-wrap: wrap; margin-top: 6px; }
+  .annot { font-size: 12px; color: var(--text2); }
+  ul { margin: 0; padding-left: 18px; color: var(--text2); }
+  li { margin-bottom: 4px; }
+  code { background: var(--mark); padding: 1px 4px; border-radius: 4px; }
+  .decision { border-left: 3px solid var(--accent); padding-left: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Hewn · design checkpoints <small style="font:600 13px/1.4 -apple-system, sans-serif; vertical-align:middle; border:1px solid #8a7658; border-radius:999px; padding:3px 9px;">ARCHIVED · superseded</small></h1>
+  <p><strong>Historical record:</strong> these sketches document the initial Ardia-inspired warm daylight / indigo dusk checkpoint. The current plan and UI use an original graphite/charcoal + muted blue palette (dark default) updated in the shared workspace; see PLAN.md, apps/desktop/src/styles.css and docs/verification/contrast.txt for the current design tokens.</p>
+  <p>Low-fidelity sketches made before UI implementation, covering the welcome screen, overlay, language settings and review window in both themes. Ardia-informed warm daylight and indigo dusk tokens; original single ink stroke as the signature detail.</p>
+  <div class="themes" role="group" aria-label="Theme">
+    <button data-theme="light" aria-pressed="true" onclick="setTheme('light', this)">Daylight · light</button>
+    <button data-theme="dark" aria-pressed="false" onclick="setTheme('dark', this)">Dusk · dark</button>
+  </div>
+</header>
+<main>
+  <section class="board">
+    <header><h2>1 · Welcome / first run</h2><p>One action per step. Copy left, original landscape art right. Ink stroke traces hills and settles into an underline. “Speech and rewrites run on this device” sits beside the download.</p></header>
+    <div class="grid2">
+      <div class="frame">
+        <div class="row"><strong>Hewn</strong><span class="grow"></span><span class="pill ok">1 Welcome</span><span class="pill">2 Permissions</span><span class="pill">3 Model</span><span class="pill">4 Try it</span></div>
+        <div class="row grow" style="align-items:center; gap:14px;">
+          <div class="grow">
+            <div class="bar t" style="width:88%"></div>
+            <div class="bar t" style="width:64%; margin-top:6px"></div>
+            <div class="bar m" style="margin-top:12px"></div>
+            <div class="bar m" style="width:70%"></div>
+            <div class="row" style="margin-top:12px"><span class="btn primary">Set up Hewn</span><span class="btn" style="border-color:transparent;background:transparent">I’ll set it up later</span></div>
+          </div>
+          <div class="art" aria-hidden="true">
+            <svg viewBox="0 0 300 170" preserveAspectRatio="none">
+              <circle cx="222" cy="48" r="24" fill="var(--attention)" opacity=".85"/>
+              <path d="M0 130 C60 105 110 120 160 100 S250 112 300 96 L300 170 L0 170 Z" fill="var(--accent)" opacity=".45"/>
+              <path d="M22 122 C52 122 62 94 90 94 S124 122 150 122 S178 72 208 72 S238 122 262 122 S276 130 262 134 C200 144 110 144 58 132 C44 128 40 122 22 122 Z" fill="none" stroke="var(--accent)" stroke-width="4" stroke-linecap="round"/>
+            </svg>
+          </div>
+        </div>
+        <div class="annot">Model step: speech required (one shared whisper-small download), rewrite optional and off by default. Each row shows size, storage, license, source before a Download button.</div>
+      </div>
+      <div class="frame">
+        <h3>Theme &amp; type check</h3>
+        <p class="annot">Light: window <code>#F6EDDA</code>, reading surface <code>#FFF9EE</code>, text <code>#201D19</code>, primary <code>#124936</code>, attention <code>#942F22</code>. Dark: window <code>#1C2440</code>, surface <code>#272F50</code>, text <code>#FAF1DF</code>, primary <code>#FFD070</code>, attention <code>#FFAB91</code>.</p>
+        <div class="reading" style="font-family: Georgia, 'Noto Sans Devanagari', 'Noto Sans Kannada', serif; font-size: 19px;">Speak naturally.<br/>Keep it on this Mac.</div>
+        <p class="annot">Fraunces 28–34 px welcome headings; Source Sans 3 15–18 px UI and 18 px draft text; Noto Sans Devanagari and Kannada fallbacks bundled locally. Reading column ≤ 70ch, line-height 1.65–1.78.</p>
+        <div class="row"><span class="pill ok">Speech on this device</span><span class="pill">Hinglish · experimental</span><span class="pill">Kanglish · experimental</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="board">
+    <header><h2>2 · Recording overlay &amp; delivery states</h2><p>Compact non-activating window near the top of the display. Never takes key focus. The ink line follows local RMS amplitude only; static line under Reduce Motion. Clipboard fallback makes manual paste unmissable.</p></header>
+    <div class="grid2">
+      <div class="frame">
+        <div class="overlay">
+          <div class="row"><span style="font-weight:700;font-size:13px">● Listening</span><span class="grow"></span><span class="annot">Release to finish · Esc cancels</span></div>
+          <svg viewBox="0 0 380 28" preserveAspectRatio="none"><path d="M6 14 C50 14 76 4 112 14 S170 24 214 14 S270 7 310 14 S350 18 374 14" fill="none" stroke="var(--accent)" stroke-width="3" stroke-linecap="round"/></svg>
+          <div class="row"><span class="annot">Auto language · Hinglish</span><span class="grow"></span><span class="annot">Esc cancel</span></div>
+        </div>
+        <div class="annot">Recording: no pointer events, so a click cannot steal focus. Esc cancels while listening/transcribing.</div>
+      </div>
+      <div class="frame">
+        <div class="overlay copy">
+          <div class="row"><span class="pill warn">⌘ V</span><div><strong style="font-size:13px">Copied — press ⌘V to paste</strong><div class="annot">The destination changed during dictation, so Hewn did not paste into the new target. Ring shows ⌘V.</div></div></div>
+        </div>
+        <div class="overlay ready" style="margin-top:8px">
+          <div class="row"><span class="pill ok">✓</span><div><strong style="font-size:13px">Inserted at the cursor</strong><div class="annot">Pasted once into the original field. Previous clipboard restored when still safe.</div></div></div>
+        </div>
+        <div class="annot">Fallback copy state is visually distinct by text + icon + keycaps, not color alone.</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="board">
+    <header><h2>3 · Language settings</h2><p>Sidebar layout vs compact single-pane at narrow widths. Chosen: narrow sidebar on wide windows, horizontal wrapped nav below 760 px. Spoken language is one group; Hindi and Kannada writing switches are independent cards with live native + Romanized pairs.</p></header>
+    <div class="grid2">
+      <div class="frame">
+        <div class="sidebar">
+          <div class="side"><span>Dictation</span><span class="on">Languages</span><span>Local models</span><span>Appearance</span><span>Privacy</span></div>
+          <div>
+            <h3>Five spoken languages. Two switches.</h3>
+            <div class="row" style="flex-wrap:wrap;margin-bottom:6px"><span class="pill ok">Auto</span><span class="pill">English</span><span class="pill">Spanish</span><span class="pill">French</span><span class="pill">Hindi</span><span class="pill">Kannada</span></div>
+            <div class="block">
+              <div class="row"><strong style="font-size:13px">Hindi</strong><span class="annot">Devanagari · हिन्दी</span><span class="grow"></span><span class="annot">Write Hindi in English letters</span><span class="pill">off</span></div>
+              <div class="row" style="margin-top:6px"><div class="block grow" style="background:var(--accent-soft)"><span class="annot">NATIVE</span><br/>क्या कर रहे हो? / भाई कल meeting है</div><div class="block grow"><span class="annot">ROMANIZED</span><br/>kya kar rahe ho? / bhai kal meeting hai</div></div>
+            </div>
+            <div class="block" style="margin-top:6px">
+              <div class="row"><strong style="font-size:13px">Kannada</strong><span class="annot">Kannada script · ಕನ್ನಡ</span><span class="grow"></span><span class="annot">Write Kannada in English letters</span><span class="pill">off</span></div>
+              <div class="row" style="margin-top:6px"><div class="block grow" style="background:var(--accent-soft)"><span class="annot">NATIVE</span><br/>ನಾಳೆ meeting ಇದೆ, please join.</div><div class="block grow"><span class="annot">ROMANIZED</span><br/>naale meeting ide, please join.</div></div>
+            </div>
+            <div class="annot" style="margin-top:6px">Below: per-app overrides (inherit global) and portable glossary kept separate from history.</div>
+          </div>
+        </div>
+      </div>
+      <div class="frame">
+        <h3>Compact single-pane at &lt; 760 px</h3>
+        <div class="row" style="flex-wrap:wrap"><span class="pill ok">Dictation</span><span class="pill">Languages</span><span class="pill">Local models</span><span class="pill">Appearance</span><span class="pill">Privacy</span></div>
+        <div class="block">Hindi: Native / Romanized pair stacks vertically; switches keep their live examples directly underneath. Full-width content avoids a cramped two-column nav at 720 px or 200% text scaling.</div>
+        <div class="decision">
+          <p><strong>Decision:</strong> sidebar at ≥ 760 px (228 px), single-pane with wrapped pills below. Same settings sections and order at every width.</p>
+        </div>
+        <div class="decision">
+          <p><strong>Accessibility:</strong> switches are real labeled checkboxes; status never relies on color alone (text labels + symbols); all targets have visible focus rings and ≥ 3:1 boundaries.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="board">
+    <header><h2>4 · Review window</h2><p>Reading column gets most of the window on a solid surface. Original / Rendered / Rewrite tabs; Original stays immutable. Per-session script switches sit above the tabs. Rewrite hunks show inline del/ins marks and have their own accept toggles. Stable footer: Cancel · Insert original · Copy · Insert.</p></header>
+    <div class="grid2">
+      <div class="frame wide">
+        <div class="row"><strong>Hewn</strong><span class="pill">Review</span><span class="pill">Dictation · TextEdit</span><span class="grow"></span><span class="annot">transcription 0.62 s · render 1 ms</span></div>
+        <div class="row" style="flex-wrap:wrap;align-items:flex-end">
+          <div><div class="annot">HINDI OUTPUT</div><div class="row"><span class="pill">Devanagari</span><span class="pill ok">Hinglish</span></div></div>
+          <div><div class="annot">KANNADA OUTPUT</div><div class="row"><span class="pill ok">Kannada</span><span class="pill">Kanglish</span></div></div>
+          <div><div class="annot">SPOKEN LANGUAGE</div><span class="block" style="min-width:90px">Auto ▾</span></div>
+          <span class="grow"></span><span class="annot">Re-renders from original without ASR</span>
+        </div>
+        <div class="row" style="border-bottom:1px solid var(--soft);padding-bottom:4px"><strong>Original</strong><strong style="margin-left:12px">Rendered</strong><strong style="margin-left:12px;border-bottom:2px solid var(--accent)">Rewrite <span class="pill">2</span></strong><span class="grow"></span><span class="annot">written from native script or local lexicon</span></div>
+        <div class="row" style="align-items:flex-start;gap:14px;flex-wrap:wrap">
+          <div class="grow" style="min-width:280px">
+            <div class="reading">Please send the release notes to Alex tomorrow at 10<del>:</del><ins>.</ins>30 and remind Priya about <del>PR_42</del> <ins>PR_43</ins>.</div>
+            <div class="row" style="margin-top:6px;flex-wrap:wrap"><span class="annot"><del>removed</del> rewrite omits/replaces</span><span class="annot"><ins>added</ins> rewrite inserts/changes</span><span class="flag">Marked changes touch protected values</span></div>
+            <div class="block" style="border-color:var(--attention);background:var(--attention-soft)">
+              <strong style="font-size:12px">Check these before accepting</strong>
+              <div class="annot"><span class="flag">CHANGED</span> Date or time changed: 10:30 → 10.30</div>
+              <div class="annot"><span class="flag">CHANGED</span> Identifier changed: PR_42 → PR_43</div>
+            </div>
+          </div>
+          <div class="grow" style="min-width:260px">
+            <h3>Changes to accept <span class="annot" style="font-weight:400">· Accept draft / Keep rendered</span></h3>
+            <div class="block" style="border-left:4px solid var(--attention)"><label><input type="checkbox" disabled /> Keep rendered <span class="annot">change 1</span></label> <span class="flag">NEEDS CHECK</span><div style="margin-top:4px"><span class="annot">RENDERED</span> <code>:</code> → <span class="annot">REWRITE</span> <code>.</code></div><div class="annot">⚑ Date or time changed: 10:30 → 10.30</div></div>
+            <div class="block" style="border-left:4px solid var(--attention);margin-top:6px"><label><input type="checkbox" disabled /> Keep rendered <span class="annot">change 2</span></label> <span class="flag">NEEDS CHECK</span><div style="margin-top:4px"><span class="annot">RENDERED</span> <code>PR_42</code> → <span class="annot">REWRITE</span> <code>PR_43</code></div><div class="annot">⚑ Identifier changed: PR_42 → PR_43</div></div>
+          </div>
+        </div>
+        <div class="foot" style="border-top:1px solid var(--soft);padding-top:8px">
+          <div class="row"><span class="btn" style="border-color:transparent;background:transparent">Cancel</span><span class="annot">Insert will use: rendered draft.</span></div>
+          <div class="row"><span class="btn" style="border-color:transparent;background:transparent">Insert original</span><span class="btn">Copy</span><span class="btn primary">Insert rendered text (keep all changes off)</span></div>
+        </div>
+        <div class="annot">Keyboard: ⌘↩ Insert · Esc Cancel · Tab through every control. When a rewrite runs, Review opens only after an explicit choice of Insert. Raw fallback never disappears on model failure.</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="board">
+    <header><h2>Checkpoint decisions recorded before implementation</h2></header>
+    <ul>
+      <li>Chosen shell: Tauri 2 + Rust core on macOS first (native WKWebView, small bundle, existing Rust worker/process model). Electron was rejected for bundle size and no need for Chromium.</li>
+      <li>Sidebar settings on wide windows; compact single-pane navigation below 760 px. Review uses one reading column with a fixed action row.</li>
+      <li>Fonts: Fraunces (OFL) headings, Source Sans 3 (OFL) UI and draft body, Noto Sans Devanagari and Noto Sans Kannada (OFL) for shaping mixed-script text. All bundled locally via @fontsource.</li>
+      <li>Signature detail: a single ink stroke (landscape on welcome, amplitude in recording overlay, underline in review). Static under <code>prefers-reduced-motion</code>.</li>
+      <li>Status colors always paired with text or glyphs; protected spans and sensitive hunks use underline/outline patterns, not color alone.</li>
+      <li>Light and dark semantic tokens are verified by <code>scripts/check-contrast.mjs</code> (44/44 checks pass at 4.5:1 body and 3:1 controls).</li>
+    </ul>
+  </section>
+</main>
+<script>
+  function setTheme(theme, btn) {
+    document.documentElement.dataset.theme = theme;
+    document.querySelectorAll(".themes button").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+  }
+</script>
+</body>
+</html>
