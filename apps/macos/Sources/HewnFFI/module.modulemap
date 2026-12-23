@@ -1,0 +1,4 @@
+module HewnFFI {
+    header "../../../../crates/hewn-ffi/include/hewn_ffi.h"
+    export *
+}

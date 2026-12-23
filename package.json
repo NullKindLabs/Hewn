@@ -1,0 +1,20 @@
+{
+  "name": "hewn",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Hewn — local-first offline dictation (NullKind Labs)",
+  "workspaces": [
+    "apps/desktop"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w @hewn/desktop",
+    "build:web": "npm run build -w @hewn/desktop",
+    "preview:web": "npm run preview -w @hewn/desktop",
+    "tauri": "npm run tauri -w @hewn/desktop",
+    "test:ui": "node --test scripts/*.test.mjs",
+    "verify:release": "node scripts/verify-release.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.1"
+  }
+}

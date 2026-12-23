@@ -1,0 +1,166 @@
+name: Release
+
+# Tag-driven release workflow modeled on NullKindLabs/keyriven.
+# Currently ships Apple silicon macOS (native SwiftUI + static local workers).
+# Model weights are never bundled as release assets; users download them in-app from the signed catalog.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  meta:
+    name: Resolve version and prerelease
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      publish: ${{ steps.meta.outputs.publish }}
+    steps:
+      - name: Derive version from tag
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ] && [ "$REF_TYPE" = "tag" ]; then
+            tag="$REF_NAME"
+            version="${REF_NAME#v}"
+            publish="true"
+          else
+            tag="v0.1.0-dev"
+            version="0.1.0-dev"
+            publish="false"
+          fi
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "error: release tag must look like v<semver> (got '$REF_NAME')" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          if [[ "$version" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-macos:
+    name: macOS Apple silicon (native SwiftUI DMG + ZIP)
+    needs: meta
+    runs-on: macos-26
+    env:
+      HEWN_VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cmake for static worker builds
+        run: brew install cmake
+
+      - name: Rust workspace tests
+        run: cargo test --workspace
+
+      - name: Native macOS delivery policy tests
+        run: ./apps/macos/Tests/run-tests.sh
+
+      - name: Cache static worker binaries
+        id: worker-cache
+        uses: actions/cache@v4
+        with:
+          path: apps/desktop/src-tauri/resources/worker
+          key: hewn-workers-macos-arm64-${{ hashFiles('scripts/bundle-workers.sh') }}
+
+      - name: Build self-contained static workers (whisper.cpp + llama.cpp)
+        if: steps.worker-cache.outputs.cache-hit != 'true'
+        run: ./scripts/bundle-workers.sh
+
+      - name: Build ad-hoc signed Hewn.app, DMG, ZIP, and SHA-256 checksums
+        run: ./apps/macos/scripts/build-dmg.sh
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64-assets
+          path: |
+            apps/macos/dist/Hewn-${{ needs.meta.outputs.version }}-macos-arm64-unsigned.dmg
+            apps/macos/dist/Hewn-${{ needs.meta.outputs.version }}-macos-arm64-unsigned.dmg.sha256
+            apps/macos/dist/Hewn-${{ needs.meta.outputs.version }}-macos-arm64-unsigned.zip
+            apps/macos/dist/Hewn-${{ needs.meta.outputs.version }}-macos-arm64-unsigned.zip.sha256
+            apps/macos/dist/SHA256SUMS
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [meta, build-macos]
+    if: ${{ needs.meta.outputs.publish == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      VERSION: ${{ needs.meta.outputs.version }}
+      TAG: ${{ needs.meta.outputs.tag }}
+      PRERELEASE: ${{ needs.meta.outputs.prerelease }}
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-arm64-assets
+          path: release
+
+      - name: Verify SHA256SUMS
+        working-directory: release
+        run: |
+          set -euo pipefail
+          ls -lh
+          sha256sum -c SHA256SUMS
+
+      - name: Create or update GitHub Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          prerelease_flag=""
+          if [ "$PRERELEASE" = "true" ]; then
+            prerelease_flag="--prerelease"
+          fi
+          cat > notes.md <<EOF
+          ## Hewn v${VERSION} (macOS Apple silicon)
+
+          Offline, local-first desktop dictation by NullKind Labs.
+
+          ### Highlights
+          - Native macOS **SwiftUI + AppKit** interface with a translucent glass sidebar and crisp solid workspace (Dark / Light / System).
+          - Borderless floating **75-particle Pixel Swarm** recording HUD driven by live microphone amplitude.
+          - Hold **⌥ Option** to dictate, release to transcribe locally and paste directly at your cursor/selection (no draft page interruption unless rewrites are enabled).
+          - Supports English, Spanish, French, and Hindi with **Hinglish** (Romanized Latin) transliteration.
+          - Zero telemetry and network-denied inference workers (macOS Seatbelt sandbox).
+
+          ### Install notes (unsigned preview)
+          - These binaries are **ad-hoc signed** and not yet Developer ID notarized. If macOS Gatekeeper blocks launch, right-click **Hewn.app → Open** or allow it in **System Settings → Privacy & Security**.
+          - Model weights are **not** bundled inside the DMG. Download the local speech model (~190 MB) inside **Setup → Local models**.
+          - Grant **Microphone**, **Accessibility**, and **Input Monitoring** when prompted for recording, pasting, and the global Option shortcut.
+
+          ### Checksums
+          \`\`\`
+          $(cat release/SHA256SUMS)
+          \`\`\`
+          EOF
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" release/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "Hewn v${VERSION}" --notes-file notes.md $prerelease_flag
+          else
+            gh release create "$TAG" release/* --repo "$GITHUB_REPOSITORY" --title "Hewn v${VERSION}" --notes-file notes.md $prerelease_flag
+          fi

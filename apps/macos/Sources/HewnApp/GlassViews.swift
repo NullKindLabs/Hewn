@@ -1,0 +1,380 @@
+import AppKit
+import SwiftUI
+
+enum HewnPalette {
+    /// Solid right-hand workspace background: deep black/charcoal in Dark, soft off-white in Light.
+    static func contentBackground(isDark: Bool) -> Color {
+        isDark
+            ? Color(red: 0.067, green: 0.071, blue: 0.086)   // #111216
+            : Color(red: 0.961, green: 0.965, blue: 0.976)   // #F5F6F9
+    }
+
+    /// Elevated card surface on the right-hand pane.
+    static func cardBackground(isDark: Bool) -> Color {
+        isDark
+            ? Color(red: 0.106, green: 0.114, blue: 0.141)   // #1B1D24
+            : Color.white                                     // #FFFFFF
+    }
+
+    static func cardBorder(isDark: Bool) -> Color {
+        isDark
+            ? Color.white.opacity(0.085)
+            : Color.black.opacity(0.085)
+    }
+
+    /// Subtle translucent tint over the glassy left sidebar so light/dark always reads clearly.
+    static func sidebarTint(isDark: Bool) -> Color {
+        isDark
+            ? Color(red: 0.05, green: 0.055, blue: 0.07).opacity(0.32)
+            : Color.white.opacity(0.28)
+    }
+}
+
+/// Real native macOS behind-the-window glass using `NSVisualEffectView`.
+/// Blurs the user's actual desktop wallpaper and windows — no fake wallpaper gradients.
+struct VisualEffectView: NSViewRepresentable {
+    var material: NSVisualEffectView.Material = .underWindowBackground
+    var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
+    var state: NSVisualEffectView.State = .active
+    var emphasized: Bool = false
+    var cornerRadius: CGFloat = 0
+    var appearance: NSAppearance? = nil
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = material
+        view.blendingMode = blendingMode
+        view.state = state
+        view.isEmphasized = emphasized
+        view.appearance = appearance
+        view.wantsLayer = true
+        if cornerRadius > 0 {
+            view.layer?.cornerRadius = cornerRadius
+            view.layer?.cornerCurve = .continuous
+            view.layer?.masksToBounds = true
+        }
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {
+        view.material = material
+        view.blendingMode = blendingMode
+        view.state = state
+        view.isEmphasized = emphasized
+        view.appearance = appearance
+        if cornerRadius > 0 {
+            view.layer?.cornerRadius = cornerRadius
+            view.layer?.cornerCurve = .continuous
+            view.layer?.masksToBounds = true
+        } else {
+            view.layer?.cornerRadius = 0
+            view.layer?.masksToBounds = false
+        }
+        view.needsDisplay = true
+    }
+}
+
+/// Exact Folded Wave brand mark (white-on-black tile or template mark).
+struct FoldedWaveShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        // Normalized from the 100x100 Folded Wave icon geometry.
+        let s = min(rect.width, rect.height)
+        let ox = rect.midX - s / 2
+        let oy = rect.midY - s / 2
+        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: ox + x * s, y: oy + y * s)
+        }
+        var path = Path()
+        path.move(to: p(0.18, 0.72))
+        path.addLine(to: p(0.32, 0.28))
+        path.addLine(to: p(0.50, 0.56))
+        path.addLine(to: p(0.68, 0.28))
+        path.addLine(to: p(0.82, 0.72))
+        return path
+    }
+}
+
+struct BrandMark: View {
+    var size: CGFloat = 24
+    var showTile: Bool = true
+
+    var body: some View {
+        ZStack {
+            if showTile {
+                RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+                    .fill(Color.black)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75)
+                    )
+            }
+            FoldedWaveShape()
+                .stroke(
+                    showTile ? Color.white : Color.primary,
+                    style: StrokeStyle(
+                        lineWidth: max(1.8, size * 0.145),
+                        lineCap: .round,
+                        lineJoin: .round
+                    )
+                )
+                .padding(size * 0.10)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+struct KeyCap: View {
+    let text: String
+    var body: some View {
+        Text(text)
+            .font(.system(size: 11.5, weight: .semibold))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.20), lineWidth: 0.75)
+            )
+    }
+}
+
+/// 75-particle Pixel Swarm driven by real local microphone RMS amplitude only during listening.
+/// - `idle`: tight dim cluster
+/// - `listening`: lively 75-pixel swarm pulsing with live mic RMS
+/// - `transcribing` / `rendering` / `inserting`: resolves into 3 neat horizontal text lines
+/// - `pasted` (`inserted` ONLY when confirmed!): 10 mint pixels forming a checkmark
+/// - `copied`: muted accent cluster
+/// - `unconfirmed`: warm amber warning cluster
+/// - `error`: muted rose cluster
+/// - `cancelled`: quiet horizontal line
+struct PixelSwarmView: View {
+    enum Mode: Equatable {
+        case idle
+        case listening(level: Double)
+        case resolving
+        case confirmedCheck
+        case copied
+        case unconfirmed
+        case error
+        case cancelled
+    }
+
+    let mode: Mode
+    let reduceMotion: Bool
+    var size: CGFloat = 34
+
+    private static let particleCount = 75
+
+    private static let seeds: [(x: Double, y: Double, phase: Double, radius: Double)] = {
+        (0..<particleCount).map { i in
+            let fi = Double(i)
+            let angle = fi * 2.399963229728653 // golden angle
+            let r = sqrt((fi + 0.5) / Double(particleCount)) * 0.44
+            return (
+                x: 0.5 + cos(angle) * r,
+                y: 0.5 + sin(angle) * r,
+                phase: fi * 0.6180339 * .pi * 2,
+                radius: 1.3 + (fi.truncatingRemainder(dividingBy: 3)) * 0.35
+            )
+        }
+    }()
+
+    // 10 deterministic points forming a crisp checkmark.
+    private static let checkPoints: [(Double, Double)] = [
+        (0.20, 0.54), (0.28, 0.62), (0.36, 0.70), (0.43, 0.75),
+        (0.50, 0.66), (0.57, 0.56), (0.64, 0.46), (0.71, 0.37),
+        (0.77, 0.28), (0.83, 0.21)
+    ]
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion || !isAnimated)) { timeline in
+            let t = reduceMotion ? 0.0 : timeline.date.timeIntervalSinceReferenceDate
+            Canvas { context, canvasSize in
+                let w = Double(canvasSize.width)
+                let h = Double(canvasSize.height)
+                let color = activeColor
+
+                for i in 0..<Self.particleCount {
+                    let seed = Self.seeds[i]
+                    var nx = seed.x
+                    var ny = seed.y
+                    var alpha = 0.88
+                    var r = seed.radius * (min(w, h) / 34.0)
+
+                    switch mode {
+                    case .idle:
+                        nx = 0.5 + (seed.x - 0.5) * 0.68
+                        ny = 0.5 + (seed.y - 0.5) * 0.68
+                        alpha = 0.45 + 0.15 * sin(seed.phase)
+                        r *= 0.85
+
+                    case .listening(let level):
+                        let amp = max(0.08, min(1.0, level))
+                        let wave = reduceMotion ? 0.0 : sin(t * (3.2 + amp * 5.0) + seed.phase)
+                        let drift = reduceMotion ? 0.0 : cos(t * (2.4 + amp * 3.8) + seed.phase * 1.3)
+                        let spread = 0.72 + amp * 0.48
+                        nx = 0.5 + (seed.x - 0.5) * spread + drift * (0.04 + amp * 0.07)
+                        ny = 0.5 + (seed.y - 0.5) * spread + wave * (0.04 + amp * 0.08)
+                        alpha = 0.58 + 0.42 * min(1.0, amp + 0.25)
+
+                    case .resolving:
+                        let row = i / 25
+                        let col = i % 25
+                        let rowLengths: [Double] = [0.76, 0.64, 0.50]
+                        let len = rowLengths[row]
+                        let scan = reduceMotion ? 0.0 : sin(t * 4.5 - Double(row) * 0.9 - Double(col) * 0.22)
+                        nx = 0.12 + (Double(col) / 24.0) * len
+                        ny = 0.28 + Double(row) * 0.22
+                        alpha = reduceMotion ? 0.82 : (0.35 + 0.65 * max(0.0, scan * 0.5 + 0.5))
+                        r *= 0.78
+
+                    case .confirmedCheck:
+                        if i < Self.checkPoints.count {
+                            let pt = Self.checkPoints[i]
+                            nx = pt.0
+                            ny = pt.1
+                            alpha = 1.0
+                            r *= 1.45
+                        } else {
+                            alpha = 0.0
+                        }
+
+                    case .copied:
+                        let row = i / 25
+                        let col = i % 25
+                        nx = 0.22 + (Double(col) / 24.0) * 0.56
+                        ny = 0.30 + Double(row) * 0.20
+                        alpha = 0.72
+                        r *= 0.78
+
+                    case .unconfirmed:
+                        if i < 6 {
+                            nx = 0.50
+                            ny = 0.20 + Double(i) * 0.08
+                            alpha = 1.0
+                            r *= 1.35
+                        } else if i < 8 {
+                            nx = 0.50
+                            ny = 0.78
+                            alpha = 1.0
+                            r *= 1.45
+                        } else {
+                            alpha = 0.0
+                        }
+
+                    case .error:
+                        let diag = i % 2 == 0
+                        let idx = Double((i / 2) % 9) / 8.0
+                        if i < 18 {
+                            nx = 0.24 + idx * 0.52
+                            ny = diag ? (0.24 + idx * 0.52) : (0.76 - idx * 0.52)
+                            alpha = 0.95
+                            r *= 1.25
+                        } else {
+                            alpha = 0.0
+                        }
+
+                    case .cancelled:
+                        if i < 15 {
+                            nx = 0.20 + (Double(i) / 14.0) * 0.60
+                            ny = 0.50
+                            alpha = 0.65
+                            r *= 0.95
+                        } else {
+                            alpha = 0.0
+                        }
+                    }
+
+                    guard alpha > 0.01 else { continue }
+                    let rect = CGRect(
+                        x: nx * w - r,
+                        y: ny * h - r,
+                        width: r * 2,
+                        height: r * 2
+                    )
+                    context.fill(Path(ellipseIn: rect), with: .color(color.opacity(alpha)))
+                }
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+
+    private var isAnimated: Bool {
+        switch mode {
+        case .listening, .resolving:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private var activeColor: Color {
+        switch mode {
+        case .idle, .cancelled:
+            return Color.secondary
+        case .listening, .resolving, .copied:
+            return Color(red: 0.72, green: 0.78, blue: 1.0)
+        case .confirmedCheck:
+            return Color(red: 0.36, green: 0.86, blue: 0.66)
+        case .unconfirmed:
+            return Color(red: 0.98, green: 0.76, blue: 0.36)
+        case .error:
+            return Color(red: 0.98, green: 0.52, blue: 0.60)
+        }
+    }
+}
+
+/// Crisp elevated surface card sitting on the solid dark/light content pane.
+struct GlassCard<Content: View>: View {
+    @Environment(\.colorScheme) private var colorScheme
+    var cornerRadius: CGFloat = 14
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        let isDark = colorScheme == .dark
+        content()
+            .padding(16)
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(HewnPalette.cardBackground(isDark: isDark))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(HewnPalette.cardBorder(isDark: isDark), lineWidth: 0.75)
+            )
+    }
+}
+
+/// Pill status badge.
+struct StatusBadge: View {
+    let text: String
+    let tone: Tone
+
+    enum Tone { case neutral, ok, warn, error, accent }
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 11, weight: .semibold))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .foregroundStyle(fgColor)
+            .background(bgColor, in: Capsule())
+            .overlay(Capsule().strokeBorder(fgColor.opacity(0.28), lineWidth: 0.6))
+    }
+
+    private var fgColor: Color {
+        switch tone {
+        case .neutral: return .secondary
+        case .ok: return Color(red: 0.25, green: 0.76, blue: 0.56)
+        case .warn: return Color(red: 0.94, green: 0.68, blue: 0.22)
+        case .error: return Color(red: 0.95, green: 0.42, blue: 0.50)
+        case .accent: return .accentColor
+        }
+    }
+
+    private var bgColor: Color {
+        fgColor.opacity(0.13)
+    }
+}

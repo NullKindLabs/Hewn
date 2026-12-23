@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Hewn records your voice only while you hold the dictation shortcut, transcribes it on this Mac, and deletes the temporary audio after transcription.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Hewn does not send Apple events to other apps. It uses macOS Accessibility to paste your transcript into the field where dictation started.</string>
+  <key>NSHumanReadableCopyright</key>
+  <string>© 2026 NullKind Labs</string>
+</dict>
+</plist>

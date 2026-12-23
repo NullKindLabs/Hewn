@@ -1,0 +1,1245 @@
+{
+  "generatedBy": "scripts/export-preview-fixtures.mjs using the real hewn-core CLI (deterministic fixtures only)",
+  "syntheticPreview": true,
+  "renders": {
+    "hinglish": {
+      "original": "भाई कल meeting है, please join at 5 PM.",
+      "rendered": "bhai kal meeting hai, please join at 5 PM.",
+      "status": "rendered",
+      "mappings": [
+        {
+          "sourceStart": 0,
+          "sourceEnd": 9,
+          "outputStart": 0,
+          "outputEnd": 4,
+          "kind": "lexicon",
+          "sourceText": "भाई",
+          "outputText": "bhai"
+        },
+        {
+          "sourceStart": 9,
+          "sourceEnd": 10,
+          "outputStart": 4,
+          "outputEnd": 5,
+          "kind": "preserved",
+          "sourceText": " ",
+          "outputText": " "
+        },
+        {
+          "sourceStart": 10,
+          "sourceEnd": 16,
+          "outputStart": 5,
+          "outputEnd": 8,
+          "kind": "lexicon",
+          "sourceText": "कल",
+          "outputText": "kal"
+        },
+        {
+          "sourceStart": 16,
+          "sourceEnd": 25,
+          "outputStart": 8,
+          "outputEnd": 17,
+          "kind": "preserved",
+          "sourceText": " meeting ",
+          "outputText": " meeting "
+        },
+        {
+          "sourceStart": 25,
+          "sourceEnd": 31,
+          "outputStart": 17,
+          "outputEnd": 20,
+          "kind": "lexicon",
+          "sourceText": "है",
+          "outputText": "hai"
+        },
+        {
+          "sourceStart": 31,
+          "sourceEnd": 48,
+          "outputStart": 20,
+          "outputEnd": 37,
+          "kind": "preserved",
+          "sourceText": ", please join at ",
+          "outputText": ", please join at "
+        },
+        {
+          "sourceStart": 48,
+          "sourceEnd": 49,
+          "outputStart": 37,
+          "outputEnd": 38,
+          "kind": "protected",
+          "sourceText": "5",
+          "outputText": "5"
+        },
+        {
+          "sourceStart": 49,
+          "sourceEnd": 53,
+          "outputStart": 38,
+          "outputEnd": 42,
+          "kind": "preserved",
+          "sourceText": " PM.",
+          "outputText": " PM."
+        }
+      ],
+      "warnings": [],
+      "errors": [],
+      "preferences": {
+        "schemaVersion": 1,
+        "spokenLanguage": "auto",
+        "hiScript": "romanized",
+        "knScript": "native",
+        "resolvedFromApp": null,
+        "spokenLanguageOverridden": false,
+        "hiScriptOverridden": false,
+        "knScriptOverridden": false
+      },
+      "packVersions": {
+        "hi": "hi-renderer-1.0.0",
+        "kn": "kn-renderer-1.0.0"
+      },
+      "lexiconVersions": {
+        "hi": "hi-lexicon-2026.12.1",
+        "kn": "kn-lexicon-2026.12.1"
+      },
+      "automaticInsertAllowed": true,
+      "fallbackAvailable": true
+    },
+    "kanglish": {
+      "original": "ನಾಳೆ meeting ಇದೆ, please join.",
+      "rendered": "naale meeting ide, please join.",
+      "status": "rendered",
+      "mappings": [
+        {
+          "sourceStart": 0,
+          "sourceEnd": 12,
+          "outputStart": 0,
+          "outputEnd": 5,
+          "kind": "lexicon",
+          "sourceText": "ನಾಳೆ",
+          "outputText": "naale"
+        },
+        {
+          "sourceStart": 12,
+          "sourceEnd": 21,
+          "outputStart": 5,
+          "outputEnd": 14,
+          "kind": "preserved",
+          "sourceText": " meeting ",
+          "outputText": " meeting "
+        },
+        {
+          "sourceStart": 21,
+          "sourceEnd": 30,
+          "outputStart": 14,
+          "outputEnd": 17,
+          "kind": "lexicon",
+          "sourceText": "ಇದೆ",
+          "outputText": "ide"
+        },
+        {
+          "sourceStart": 30,
+          "sourceEnd": 44,
+          "outputStart": 17,
+          "outputEnd": 31,
+          "kind": "preserved",
+          "sourceText": ", please join.",
+          "outputText": ", please join."
+        }
+      ],
+      "warnings": [],
+      "errors": [],
+      "preferences": {
+        "schemaVersion": 1,
+        "spokenLanguage": "auto",
+        "hiScript": "native",
+        "knScript": "romanized",
+        "resolvedFromApp": null,
+        "spokenLanguageOverridden": false,
+        "hiScriptOverridden": false,
+        "knScriptOverridden": false
+      },
+      "packVersions": {
+        "hi": "hi-renderer-1.0.0",
+        "kn": "kn-renderer-1.0.0"
+      },
+      "lexiconVersions": {
+        "hi": "hi-lexicon-2026.12.1",
+        "kn": "kn-lexicon-2026.12.1"
+      },
+      "automaticInsertAllowed": true,
+      "fallbackAvailable": true
+    },
+    "mixedBoth": {
+      "original": "भाई कल meeting है और ನಾಳೆ meeting ಇದೆ.",
+      "rendered": "bhai kal meeting hai aur naale meeting ide.",
+      "status": "rendered",
+      "mappings": [
+        {
+          "sourceStart": 0,
+          "sourceEnd": 9,
+          "outputStart": 0,
+          "outputEnd": 4,
+          "kind": "lexicon",
+          "sourceText": "भाई",
+          "outputText": "bhai"
+        },
+        {
+          "sourceStart": 9,
+          "sourceEnd": 10,
+          "outputStart": 4,
+          "outputEnd": 5,
+          "kind": "preserved",
+          "sourceText": " ",
+          "outputText": " "
+        },
+        {
+          "sourceStart": 10,
+          "sourceEnd": 16,
+          "outputStart": 5,
+          "outputEnd": 8,
+          "kind": "lexicon",
+          "sourceText": "कल",
+          "outputText": "kal"
+        },
+        {
+          "sourceStart": 16,
+          "sourceEnd": 25,
+          "outputStart": 8,
+          "outputEnd": 17,
+          "kind": "preserved",
+          "sourceText": " meeting ",
+          "outputText": " meeting "
+        },
+        {
+          "sourceStart": 25,
+          "sourceEnd": 31,
+          "outputStart": 17,
+          "outputEnd": 20,
+          "kind": "lexicon",
+          "sourceText": "है",
+          "outputText": "hai"
+        },
+        {
+          "sourceStart": 31,
+          "sourceEnd": 32,
+          "outputStart": 20,
+          "outputEnd": 21,
+          "kind": "preserved",
+          "sourceText": " ",
+          "outputText": " "
+        },
+        {
+          "sourceStart": 32,
+          "sourceEnd": 38,
+          "outputStart": 21,
+          "outputEnd": 24,
+          "kind": "lexicon",
+          "sourceText": "और",
+          "outputText": "aur"
+        },
+        {
+          "sourceStart": 38,
+          "sourceEnd": 39,
+          "outputStart": 24,
+          "outputEnd": 25,
+          "kind": "preserved",
+          "sourceText": " ",
+          "outputText": " "
+        },
+        {
+          "sourceStart": 39,
+          "sourceEnd": 51,
+          "outputStart": 25,
+          "outputEnd": 30,
+          "kind": "lexicon",
+          "sourceText": "ನಾಳೆ",
+          "outputText": "naale"
+        },
+        {
+          "sourceStart": 51,
+          "sourceEnd": 60,
+          "outputStart": 30,
+          "outputEnd": 39,
+          "kind": "preserved",
+          "sourceText": " meeting ",
+          "outputText": " meeting "
+        },
+        {
+          "sourceStart": 60,
+          "sourceEnd": 69,
+          "outputStart": 39,
+          "outputEnd": 42,
+          "kind": "lexicon",
+          "sourceText": "ಇದೆ",
+          "outputText": "ide"
+        },
+        {
+          "sourceStart": 69,
+          "sourceEnd": 70,
+          "outputStart": 42,
+          "outputEnd": 43,
+          "kind": "preserved",
+          "sourceText": ".",
+          "outputText": "."
+        }
+      ],
+      "warnings": [],
+      "errors": [],
+      "preferences": {
+        "schemaVersion": 1,
+        "spokenLanguage": "auto",
+        "hiScript": "romanized",
+        "knScript": "romanized",
+        "resolvedFromApp": null,
+        "spokenLanguageOverridden": false,
+        "hiScriptOverridden": false,
+        "knScriptOverridden": false
+      },
+      "packVersions": {
+        "hi": "hi-renderer-1.0.0",
+        "kn": "kn-renderer-1.0.0"
+      },
+      "lexiconVersions": {
+        "hi": "hi-lexicon-2026.12.1",
+        "kn": "kn-lexicon-2026.12.1"
+      },
+      "automaticInsertAllowed": true,
+      "fallbackAvailable": true
+    },
+    "hiNative": {
+      "original": "क्या कर रहे हो?",
+      "rendered": "क्या कर रहे हो?",
+      "status": "rendered",
+      "mappings": [
+        {
+          "sourceStart": 0,
+          "sourceEnd": 37,
+          "outputStart": 0,
+          "outputEnd": 37,
+          "kind": "preserved",
+          "sourceText": "क्या कर रहे हो?",
+          "outputText": "क्या कर रहे हो?"
+        }
+      ],
+      "warnings": [],
+      "errors": [],
+      "preferences": {
+        "schemaVersion": 1,
+        "spokenLanguage": "hi",
+        "hiScript": "native",
+        "knScript": "native",
+        "resolvedFromApp": null,
+        "spokenLanguageOverridden": false,
+        "hiScriptOverridden": false,
+        "knScriptOverridden": false
+      },
+      "packVersions": {
+        "hi": "hi-renderer-1.0.0",
+        "kn": "kn-renderer-1.0.0"
+      },
+      "lexiconVersions": {
+        "hi": "hi-lexicon-2026.12.1",
+        "kn": "kn-lexicon-2026.12.1"
+      },
+      "automaticInsertAllowed": true,
+      "fallbackAvailable": true
+    },
+    "hiRomanized": {
+      "original": "क्या कर रहे हो?",
+      "rendered": "kya kar rahe ho?",
+      "status": "rendered",
+      "mappings": [
+        {
+          "sourceStart": 0,
+          "sourceEnd": 12,
+          "outputStart": 0,
+          "outputEnd": 3,
+          "kind": "lexicon",
+          "sourceText": "क्या",
+          "outputText": "kya"
+        },
+        {
+          "sourceStart": 12,
+          "sourceEnd": 13,
+          "outputStart": 3,
+          "outputEnd": 4,
+          "kind": "preserved",
+          "sourceText": " ",
+          "outputText": " "
+        },
+        {
+          "sourceStart": 13,
+          "sourceEnd": 19,
+          "outputStart": 4,
+          "outputEnd": 7,
+          "kind": "lexicon",
+          "sourceText": "कर",
+          "outputText": "kar"
+        },
+        {
+          "sourceStart": 19,
+          "sourceEnd": 20,
+          "outputStart": 7,
+          "outputEnd": 8,
+          "kind": "preserved",
+          "sourceText": " ",
+          "outputText": " "
+        },
+        {
+          "sourceStart": 20,
+          "sourceEnd": 29,
+          "outputStart": 8,
+          "outputEnd": 12,
+          "kind": "lexicon",
+          "sourceText": "रहे",
+          "outputText": "rahe"
+        },
+        {
+          "sourceStart": 29,
+          "sourceEnd": 30,
+          "outputStart": 12,
+          "outputEnd": 13,
+          "kind": "preserved",
+          "sourceText": " ",
+          "outputText": " "
+        },
+        {
+          "sourceStart": 30,
+          "sourceEnd": 36,
+          "outputStart": 13,
+          "outputEnd": 15,
+          "kind": "lexicon",
+          "sourceText": "हो",
+          "outputText": "ho"
+        },
+        {
+          "sourceStart": 36,
+          "sourceEnd": 37,
+          "outputStart": 15,
+          "outputEnd": 16,
+          "kind": "preserved",
+          "sourceText": "?",
+          "outputText": "?"
+        }
+      ],
+      "warnings": [],
+      "errors": [],
+      "preferences": {
+        "schemaVersion": 1,
+        "spokenLanguage": "auto",
+        "hiScript": "romanized",
+        "knScript": "native",
+        "resolvedFromApp": null,
+        "spokenLanguageOverridden": false,
+        "hiScriptOverridden": false,
+        "knScriptOverridden": false
+      },
+      "packVersions": {
+        "hi": "hi-renderer-1.0.0",
+        "kn": "kn-renderer-1.0.0"
+      },
+      "lexiconVersions": {
+        "hi": "hi-lexicon-2026.12.1",
+        "kn": "kn-lexicon-2026.12.1"
+      },
+      "automaticInsertAllowed": true,
+      "fallbackAvailable": true
+    },
+    "knNative": {
+      "original": "ನಾಳೆ meeting ಇದೆ, please join.",
+      "rendered": "ನಾಳೆ meeting ಇದೆ, please join.",
+      "status": "rendered",
+      "mappings": [
+        {
+          "sourceStart": 0,
+          "sourceEnd": 44,
+          "outputStart": 0,
+          "outputEnd": 44,
+          "kind": "preserved",
+          "sourceText": "ನಾಳೆ meeting ಇದೆ, please join.",
+          "outputText": "ನಾಳೆ meeting ಇದೆ, please join."
+        }
+      ],
+      "warnings": [],
+      "errors": [],
+      "preferences": {
+        "schemaVersion": 1,
+        "spokenLanguage": "kn",
+        "hiScript": "native",
+        "knScript": "native",
+        "resolvedFromApp": null,
+        "spokenLanguageOverridden": false,
+        "hiScriptOverridden": false,
+        "knScriptOverridden": false
+      },
+      "packVersions": {
+        "hi": "hi-renderer-1.0.0",
+        "kn": "kn-renderer-1.0.0"
+      },
+      "lexiconVersions": {
+        "hi": "hi-lexicon-2026.12.1",
+        "kn": "kn-lexicon-2026.12.1"
+      },
+      "automaticInsertAllowed": true,
+      "fallbackAvailable": true
+    },
+    "ambiguous": {
+      "original": "kya kar rahe ho?",
+      "rendered": "kya kar rahe ho?",
+      "status": "needsReview",
+      "mappings": [
+        {
+          "sourceStart": 0,
+          "sourceEnd": 16,
+          "outputStart": 0,
+          "outputEnd": 16,
+          "kind": "preserved",
+          "sourceText": "kya kar rahe ho?",
+          "outputText": "kya kar rahe ho?"
+        }
+      ],
+      "warnings": [
+        {
+          "code": "ambiguousScriptMismatch",
+          "message": "Hindi is set to native Devanagari, but the recognizer returned Latin-script text. It was left unchanged for review; Hewn does not guess a Latin-to-Devanagari conversion.",
+          "sourceRange": [
+            0,
+            16
+          ]
+        }
+      ],
+      "errors": [],
+      "preferences": {
+        "schemaVersion": 1,
+        "spokenLanguage": "hi",
+        "hiScript": "native",
+        "knScript": "native",
+        "resolvedFromApp": null,
+        "spokenLanguageOverridden": false,
+        "hiScriptOverridden": false,
+        "knScriptOverridden": false
+      },
+      "packVersions": {
+        "hi": "hi-renderer-1.0.0",
+        "kn": "kn-renderer-1.0.0"
+      },
+      "lexiconVersions": {
+        "hi": "hi-lexicon-2026.12.1",
+        "kn": "kn-lexicon-2026.12.1"
+      },
+      "automaticInsertAllowed": false,
+      "fallbackAvailable": true
+    },
+    "cast": {
+      "original": "कल send PR_42 to https://example.com",
+      "rendered": "kal send PR_42 to https://example.com",
+      "status": "rendered",
+      "mappings": [
+        {
+          "sourceStart": 0,
+          "sourceEnd": 6,
+          "outputStart": 0,
+          "outputEnd": 3,
+          "kind": "lexicon",
+          "sourceText": "कल",
+          "outputText": "kal"
+        },
+        {
+          "sourceStart": 6,
+          "sourceEnd": 12,
+          "outputStart": 3,
+          "outputEnd": 9,
+          "kind": "preserved",
+          "sourceText": " send ",
+          "outputText": " send "
+        },
+        {
+          "sourceStart": 12,
+          "sourceEnd": 17,
+          "outputStart": 9,
+          "outputEnd": 14,
+          "kind": "protected",
+          "sourceText": "PR_42",
+          "outputText": "PR_42"
+        },
+        {
+          "sourceStart": 17,
+          "sourceEnd": 21,
+          "outputStart": 14,
+          "outputEnd": 18,
+          "kind": "preserved",
+          "sourceText": " to ",
+          "outputText": " to "
+        },
+        {
+          "sourceStart": 21,
+          "sourceEnd": 40,
+          "outputStart": 18,
+          "outputEnd": 37,
+          "kind": "protected",
+          "sourceText": "https://example.com",
+          "outputText": "https://example.com"
+        }
+      ],
+      "warnings": [],
+      "errors": [],
+      "preferences": {
+        "schemaVersion": 1,
+        "spokenLanguage": "auto",
+        "hiScript": "romanized",
+        "knScript": "native",
+        "resolvedFromApp": null,
+        "spokenLanguageOverridden": false,
+        "hiScriptOverridden": false,
+        "knScriptOverridden": false
+      },
+      "packVersions": {
+        "hi": "hi-renderer-1.0.0",
+        "kn": "kn-renderer-1.0.0"
+      },
+      "lexiconVersions": {
+        "hi": "hi-lexicon-2026.12.1",
+        "kn": "kn-lexicon-2026.12.1"
+      },
+      "automaticInsertAllowed": true,
+      "fallbackAvailable": true
+    },
+    "hinglishNative": {
+      "original": "भाई कल meeting है, please join at 5 PM.",
+      "rendered": "भाई कल meeting है, please join at 5 PM.",
+      "status": "rendered",
+      "mappings": [
+        {
+          "sourceStart": 0,
+          "sourceEnd": 48,
+          "outputStart": 0,
+          "outputEnd": 48,
+          "kind": "preserved",
+          "sourceText": "भाई कल meeting है, please join at ",
+          "outputText": "भाई कल meeting है, please join at "
+        },
+        {
+          "sourceStart": 48,
+          "sourceEnd": 49,
+          "outputStart": 48,
+          "outputEnd": 49,
+          "kind": "protected",
+          "sourceText": "5",
+          "outputText": "5"
+        },
+        {
+          "sourceStart": 49,
+          "sourceEnd": 53,
+          "outputStart": 49,
+          "outputEnd": 53,
+          "kind": "preserved",
+          "sourceText": " PM.",
+          "outputText": " PM."
+        }
+      ],
+      "warnings": [],
+      "errors": [],
+      "preferences": {
+        "schemaVersion": 1,
+        "spokenLanguage": "auto",
+        "hiScript": "native",
+        "knScript": "native",
+        "resolvedFromApp": null,
+        "spokenLanguageOverridden": false,
+        "hiScriptOverridden": false,
+        "knScriptOverridden": false
+      },
+      "packVersions": {
+        "hi": "hi-renderer-1.0.0",
+        "kn": "kn-renderer-1.0.0"
+      },
+      "lexiconVersions": {
+        "hi": "hi-lexicon-2026.12.1",
+        "kn": "kn-lexicon-2026.12.1"
+      },
+      "automaticInsertAllowed": true,
+      "fallbackAvailable": true
+    }
+  },
+  "rewrite": {
+    "sessionId": "preview-rewrite",
+    "rendered": "Please send the release notes to Alex tomorrow at 10:30 and remind Priya about PR_42.",
+    "rewrite": "Please send the release notes to Alex tomorrow at 10.30 and remind Priya about PR_43.",
+    "review": {
+      "hunks": [
+        {
+          "flags": [
+            {
+              "category": "dateTime",
+              "detail": "Date or time changed: 10:30 → 10.30",
+              "kind": "changed"
+            }
+          ],
+          "id": 0,
+          "renderedEnd": 53,
+          "renderedStart": 52,
+          "renderedText": ":",
+          "rewriteEnd": 53,
+          "rewriteStart": 52,
+          "rewriteText": ".",
+          "sensitive": true
+        },
+        {
+          "flags": [
+            {
+              "category": "identifier",
+              "detail": "Identifier changed: PR_42 → PR_43",
+              "kind": "changed"
+            }
+          ],
+          "id": 1,
+          "renderedEnd": 84,
+          "renderedStart": 79,
+          "renderedText": "PR_42",
+          "rewriteEnd": 84,
+          "rewriteStart": 79,
+          "rewriteText": "PR_43",
+          "sensitive": true
+        }
+      ],
+      "protectedChanges": [
+        {
+          "category": "dateTime",
+          "kind": "changed",
+          "renderedRange": [
+            50,
+            55
+          ],
+          "renderedValue": "10:30",
+          "rewriteRange": [
+            50,
+            55
+          ],
+          "rewriteValue": "10.30"
+        },
+        {
+          "category": "identifier",
+          "kind": "changed",
+          "renderedRange": [
+            79,
+            84
+          ],
+          "renderedValue": "PR_42",
+          "rewriteRange": [
+            79,
+            84
+          ],
+          "rewriteValue": "PR_43"
+        }
+      ],
+      "rendered": "Please send the release notes to Alex tomorrow at 10:30 and remind Priya about PR_42.",
+      "requiresExplicitCommit": true,
+      "rewrite": "Please send the release notes to Alex tomorrow at 10.30 and remind Priya about PR_43.",
+      "scriptViolations": [],
+      "stats": {
+        "hunksTotal": 2,
+        "protectedChanges": 2,
+        "renderedValues": 4,
+        "rewriteValues": 4,
+        "scriptViolations": 0,
+        "sensitiveHunks": 2
+      }
+    }
+  },
+  "extraSessions": {
+    "preview-hinglish": {
+      "input": "भाई कल meeting है, please join at 5 PM.",
+      "hiScript": "romanized",
+      "knScript": "native",
+      "render": {
+        "original": "भाई कल meeting है, please join at 5 PM.",
+        "rendered": "bhai kal meeting hai, please join at 5 PM.",
+        "status": "rendered",
+        "mappings": [
+          {
+            "sourceStart": 0,
+            "sourceEnd": 9,
+            "outputStart": 0,
+            "outputEnd": 4,
+            "kind": "lexicon",
+            "sourceText": "भाई",
+            "outputText": "bhai"
+          },
+          {
+            "sourceStart": 9,
+            "sourceEnd": 10,
+            "outputStart": 4,
+            "outputEnd": 5,
+            "kind": "preserved",
+            "sourceText": " ",
+            "outputText": " "
+          },
+          {
+            "sourceStart": 10,
+            "sourceEnd": 16,
+            "outputStart": 5,
+            "outputEnd": 8,
+            "kind": "lexicon",
+            "sourceText": "कल",
+            "outputText": "kal"
+          },
+          {
+            "sourceStart": 16,
+            "sourceEnd": 25,
+            "outputStart": 8,
+            "outputEnd": 17,
+            "kind": "preserved",
+            "sourceText": " meeting ",
+            "outputText": " meeting "
+          },
+          {
+            "sourceStart": 25,
+            "sourceEnd": 31,
+            "outputStart": 17,
+            "outputEnd": 20,
+            "kind": "lexicon",
+            "sourceText": "है",
+            "outputText": "hai"
+          },
+          {
+            "sourceStart": 31,
+            "sourceEnd": 48,
+            "outputStart": 20,
+            "outputEnd": 37,
+            "kind": "preserved",
+            "sourceText": ", please join at ",
+            "outputText": ", please join at "
+          },
+          {
+            "sourceStart": 48,
+            "sourceEnd": 49,
+            "outputStart": 37,
+            "outputEnd": 38,
+            "kind": "protected",
+            "sourceText": "5",
+            "outputText": "5"
+          },
+          {
+            "sourceStart": 49,
+            "sourceEnd": 53,
+            "outputStart": 38,
+            "outputEnd": 42,
+            "kind": "preserved",
+            "sourceText": " PM.",
+            "outputText": " PM."
+          }
+        ],
+        "warnings": [],
+        "errors": [],
+        "preferences": {
+          "schemaVersion": 1,
+          "spokenLanguage": "auto",
+          "hiScript": "romanized",
+          "knScript": "native",
+          "resolvedFromApp": null,
+          "spokenLanguageOverridden": false,
+          "hiScriptOverridden": false,
+          "knScriptOverridden": false
+        },
+        "packVersions": {
+          "hi": "hi-renderer-1.0.0",
+          "kn": "kn-renderer-1.0.0"
+        },
+        "lexiconVersions": {
+          "hi": "hi-lexicon-2026.12.1",
+          "kn": "kn-lexicon-2026.12.1"
+        },
+        "automaticInsertAllowed": true,
+        "fallbackAvailable": true
+      }
+    },
+    "preview-kanglish": {
+      "input": "ನಾಳೆ meeting ಇದೆ, please join.",
+      "hiScript": "native",
+      "knScript": "romanized",
+      "render": {
+        "original": "ನಾಳೆ meeting ಇದೆ, please join.",
+        "rendered": "naale meeting ide, please join.",
+        "status": "rendered",
+        "mappings": [
+          {
+            "sourceStart": 0,
+            "sourceEnd": 12,
+            "outputStart": 0,
+            "outputEnd": 5,
+            "kind": "lexicon",
+            "sourceText": "ನಾಳೆ",
+            "outputText": "naale"
+          },
+          {
+            "sourceStart": 12,
+            "sourceEnd": 21,
+            "outputStart": 5,
+            "outputEnd": 14,
+            "kind": "preserved",
+            "sourceText": " meeting ",
+            "outputText": " meeting "
+          },
+          {
+            "sourceStart": 21,
+            "sourceEnd": 30,
+            "outputStart": 14,
+            "outputEnd": 17,
+            "kind": "lexicon",
+            "sourceText": "ಇದೆ",
+            "outputText": "ide"
+          },
+          {
+            "sourceStart": 30,
+            "sourceEnd": 44,
+            "outputStart": 17,
+            "outputEnd": 31,
+            "kind": "preserved",
+            "sourceText": ", please join.",
+            "outputText": ", please join."
+          }
+        ],
+        "warnings": [],
+        "errors": [],
+        "preferences": {
+          "schemaVersion": 1,
+          "spokenLanguage": "auto",
+          "hiScript": "native",
+          "knScript": "romanized",
+          "resolvedFromApp": null,
+          "spokenLanguageOverridden": false,
+          "hiScriptOverridden": false,
+          "knScriptOverridden": false
+        },
+        "packVersions": {
+          "hi": "hi-renderer-1.0.0",
+          "kn": "kn-renderer-1.0.0"
+        },
+        "lexiconVersions": {
+          "hi": "hi-lexicon-2026.12.1",
+          "kn": "kn-lexicon-2026.12.1"
+        },
+        "automaticInsertAllowed": true,
+        "fallbackAvailable": true
+      }
+    },
+    "preview-ambiguous": {
+      "input": "kya kar rahe ho?",
+      "hiScript": "native",
+      "knScript": "native",
+      "render": {
+        "original": "kya kar rahe ho?",
+        "rendered": "kya kar rahe ho?",
+        "status": "needsReview",
+        "mappings": [
+          {
+            "sourceStart": 0,
+            "sourceEnd": 16,
+            "outputStart": 0,
+            "outputEnd": 16,
+            "kind": "preserved",
+            "sourceText": "kya kar rahe ho?",
+            "outputText": "kya kar rahe ho?"
+          }
+        ],
+        "warnings": [
+          {
+            "code": "ambiguousScriptMismatch",
+            "message": "Hindi is set to native Devanagari, but the recognizer returned Latin-script text. It was left unchanged for review; Hewn does not guess a Latin-to-Devanagari conversion.",
+            "sourceRange": [
+              0,
+              16
+            ]
+          }
+        ],
+        "errors": [],
+        "preferences": {
+          "schemaVersion": 1,
+          "spokenLanguage": "hi",
+          "hiScript": "native",
+          "knScript": "native",
+          "resolvedFromApp": null,
+          "spokenLanguageOverridden": false,
+          "hiScriptOverridden": false,
+          "knScriptOverridden": false
+        },
+        "packVersions": {
+          "hi": "hi-renderer-1.0.0",
+          "kn": "kn-renderer-1.0.0"
+        },
+        "lexiconVersions": {
+          "hi": "hi-lexicon-2026.12.1",
+          "kn": "kn-lexicon-2026.12.1"
+        },
+        "automaticInsertAllowed": false,
+        "fallbackAvailable": true
+      }
+    }
+  },
+  "catalog": {
+    "catalog": {
+      "issuedAt": "2026-12-23T00:00:00Z",
+      "languagePacks": [
+        {
+          "asrModelIds": [
+            "whisper-small-q5_1"
+          ],
+          "bcp47": "en",
+          "defaultOutputScript": "Latn",
+          "displayName": "English",
+          "id": "en-pack",
+          "nativeLabel": "English",
+          "nativeScript": "Latn",
+          "rewriteModelIds": [
+            "smollm2-360m-instruct-q4km"
+          ],
+          "status": "preview",
+          "statusReason": "Deterministic English preservation passes fixtures; speech accuracy on the pilot set is pending."
+        },
+        {
+          "asrModelIds": [
+            "whisper-small-q5_1"
+          ],
+          "bcp47": "es",
+          "defaultOutputScript": "Latn",
+          "displayName": "Spanish",
+          "id": "es-pack",
+          "nativeLabel": "Español",
+          "nativeScript": "Latn",
+          "rewriteModelIds": [
+            "smollm2-360m-instruct-q4km"
+          ],
+          "status": "preview",
+          "statusReason": "Accents, inverted punctuation and Latin text are preserved deterministically; speech accuracy on the pilot set is pending."
+        },
+        {
+          "asrModelIds": [
+            "whisper-small-q5_1"
+          ],
+          "bcp47": "fr",
+          "defaultOutputScript": "Latn",
+          "displayName": "French",
+          "id": "fr-pack",
+          "nativeLabel": "Français",
+          "nativeScript": "Latn",
+          "rewriteModelIds": [
+            "smollm2-360m-instruct-q4km"
+          ],
+          "status": "preview",
+          "statusReason": "Accents and French punctuation are preserved deterministically; speech accuracy on the pilot set is pending."
+        },
+        {
+          "asrModelIds": [
+            "whisper-small-q5_1"
+          ],
+          "bcp47": "hi",
+          "defaultOutputScript": "Deva",
+          "displayName": "Hindi",
+          "id": "hi-pack",
+          "nativeLabel": "हिन्दी",
+          "nativeScript": "Deva",
+          "optionalLabel": "Hinglish",
+          "optionalScript": "Latn",
+          "rendererPack": "hi-renderer-1.0.0",
+          "rewriteModelIds": [
+            "smollm2-360m-instruct-q4km"
+          ],
+          "status": "experimental",
+          "statusReason": "Deterministic Hinglish rendering passes the acceptance fixtures. Hindi speech and Hinglish/Kanglish pair accuracy have not yet been benchmarked on the pilot set, so mixed-script modes are labelled experimental."
+        },
+        {
+          "asrModelIds": [
+            "whisper-small-q5_1"
+          ],
+          "bcp47": "kn",
+          "defaultOutputScript": "Knda",
+          "displayName": "Kannada",
+          "id": "kn-pack",
+          "nativeLabel": "ಕನ್ನಡ",
+          "nativeScript": "Knda",
+          "optionalLabel": "Kanglish",
+          "optionalScript": "Latn",
+          "rendererPack": "kn-renderer-1.0.0",
+          "rewriteModelIds": [
+            "smollm2-360m-instruct-q4km"
+          ],
+          "status": "experimental",
+          "statusReason": "Deterministic Kanglish rendering passes the acceptance fixtures. Kannada speech and mixed-language pair accuracy have not yet been benchmarked on the pilot set, so mixed-script modes are labelled experimental."
+        }
+      ],
+      "models": [
+        {
+          "allowedHosts": [
+            "huggingface.co",
+            "*.hf.co",
+            "*.huggingface.co"
+          ],
+          "architectures": [
+            "arm64",
+            "x86_64"
+          ],
+          "description": "One shared multilingual speech model for the five dictation languages. Runs locally with whisper-cli on this Mac; switching scripts never needs a second speech model. Speech quality gates (mixed-language script accuracy, WER) are pending, so Hinglish and Kanglish are experimental.",
+          "displayName": "Whisper Small (multilingual, q5_1)",
+          "downloadSizeBytes": 190085487,
+          "experimental": false,
+          "files": [
+            {
+              "installName": "ggml-small-q5_1.bin",
+              "name": "ggml-small-q5_1.bin",
+              "sha256": "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+              "sizeBytes": 190085487,
+              "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin"
+            }
+          ],
+          "id": "whisper-small-q5_1",
+          "isDefault": true,
+          "kind": "speech",
+          "languages": [
+            "en",
+            "es",
+            "fr",
+            "hi",
+            "kn"
+          ],
+          "license": {
+            "name": "MIT",
+            "notice": "Whisper model weights by OpenAI; ggml conversion and whisper.cpp runtime by ggml-org, MIT licensed.",
+            "url": "https://github.com/ggml-org/whisper.cpp/blob/master/LICENSE"
+          },
+          "minAppVersion": "0.1.0",
+          "modelVersion": "whisper-small-q5_1",
+          "platforms": [
+            "macos",
+            "windows",
+            "linux"
+          ],
+          "provenance": {
+            "publisher": "ggerganov/whisper.cpp",
+            "sourceUrl": "https://huggingface.co/ggerganov/whisper.cpp",
+            "upstream": "OpenAI Whisper Small converted to ggml by whisper.cpp"
+          },
+          "recommendedRamBytes": 1500000000,
+          "requiredStorageBytes": 260000000,
+          "runtime": "whisper-cli",
+          "statusNote": "Required for dictation. Mixed-language accuracy is not yet benchmarked; English is the first pilot candidate and Hindi/Kannada are experimental."
+        },
+        {
+          "allowedHosts": [
+            "huggingface.co",
+            "*.hf.co",
+            "*.huggingface.co"
+          ],
+          "architectures": [
+            "arm64",
+            "x86_64"
+          ],
+          "contextTokens": 2048,
+          "description": "Optional local rewrite model for the reviewable draft. Curated for a small memory footprint and a 2,048-token context. Rewrites are always previewed and explicitly committed; mixed-language rewrite quality is unbenchmarked.",
+          "displayName": "SmolLM2 360M Instruct (Q4_K_M)",
+          "downloadSizeBytes": 270590880,
+          "experimental": true,
+          "files": [
+            {
+              "installName": "SmolLM2-360M-Instruct-Q4_K_M.gguf",
+              "name": "SmolLM2-360M-Instruct-Q4_K_M.gguf",
+              "sha256": "2fa3f013dcdd7b99f9b237717fa0b12d75bbb89984cc1274be1471a465bac9c2",
+              "sizeBytes": 270590880,
+              "url": "https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF/resolve/main/SmolLM2-360M-Instruct-Q4_K_M.gguf"
+            }
+          ],
+          "id": "smollm2-360m-instruct-q4km",
+          "isDefault": true,
+          "kind": "rewrite",
+          "languages": [
+            "en",
+            "es",
+            "fr",
+            "hi",
+            "kn"
+          ],
+          "license": {
+            "name": "Apache-2.0",
+            "notice": "SmolLM2-360M-Instruct by Hugging Face, Apache-2.0. GGUF quantization by bartowski.",
+            "url": "https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct/blob/main/LICENSE"
+          },
+          "minAppVersion": "0.1.0",
+          "modelVersion": "SmolLM2-360M-Instruct-Q4_K_M",
+          "platforms": [
+            "macos",
+            "windows",
+            "linux"
+          ],
+          "promptTemplate": "chatml",
+          "provenance": {
+            "publisher": "bartowski/SmolLM2-360M-Instruct-GGUF",
+            "sourceUrl": "https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF",
+            "upstream": "HuggingFaceTB/SmolLM2-360M-Instruct"
+          },
+          "recommendedRamBytes": 1000000000,
+          "requiredStorageBytes": 330000000,
+          "runtime": "llama-cli",
+          "statusNote": "Optional rewrite model. Rewrite prompts are capped at 2,048 tokens including output; Hinglish/Kanglish rewrite quality is pending evaluation."
+        }
+      ],
+      "schemaVersion": 1,
+      "sequence": 1
+    },
+    "keyId": "hewn-dev-2026",
+    "payloadSha256": "38e4476e48b952d2b70ea5517eb269d868be71120678a96c66b81c36197eb63b"
+  },
+  "installed": [
+    {
+      "contextTokens": 2048,
+      "displayName": "SmolLM2 360M Instruct (Q4_K_M)",
+      "downloadSizeBytes": 270590880,
+      "files": [
+        {
+          "blobSha256": "2fa3f013dcdd7b99f9b237717fa0b12d75bbb89984cc1274be1471a465bac9c2",
+          "installName": "SmolLM2-360M-Instruct-Q4_K_M.gguf",
+          "sizeBytes": 270590880,
+          "sourceName": "SmolLM2-360M-Instruct-Q4_K_M.gguf"
+        }
+      ],
+      "id": "smollm2-360m-instruct-q4km",
+      "installedAtUnix": 1798046627,
+      "kind": "rewrite",
+      "licenseName": "Apache-2.0",
+      "manifestSequence": 1,
+      "modelVersion": "SmolLM2-360M-Instruct-Q4_K_M",
+      "promptTemplate": "chatml",
+      "runtime": "llama-cli",
+      "source": "curated",
+      "sourceUrl": "https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF",
+      "verifiedAtUnix": 1798046649
+    },
+    {
+      "displayName": "Whisper Small (multilingual, q5_1)",
+      "downloadSizeBytes": 190085487,
+      "files": [
+        {
+          "blobSha256": "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+          "installName": "ggml-small-q5_1.bin",
+          "sizeBytes": 190085487,
+          "sourceName": "ggml-small-q5_1.bin"
+        }
+      ],
+      "id": "whisper-small-q5_1",
+      "installedAtUnix": 1798046534,
+      "kind": "speech",
+      "licenseName": "MIT",
+      "manifestSequence": 1,
+      "modelVersion": "whisper-small-q5_1",
+      "runtime": "whisper-cli",
+      "source": "curated",
+      "sourceUrl": "https://huggingface.co/ggerganov/whisper.cpp",
+      "verifiedAtUnix": 1798046549
+    }
+  ],
+  "workers": {
+    "llamaAvailable": true,
+    "llamaCliPath": "/opt/homebrew/bin/llama-completion",
+    "whisperAvailable": true,
+    "whisperCliPath": "/opt/homebrew/bin/whisper-cli"
+  },
+  "dataRoot": "/tmp/hewn-verify-data",
+  "sampleAudioTranscript": "Please join the meeting at 5 p.m."
+}

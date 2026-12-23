@@ -1,0 +1,1316 @@
+//! Offline rendering contract (PLAN.md): immutable ASR text in, rendered text + mappings +
+//! warnings out. No network, UI, microphone or text model is reachable from this module.
+
+use serde::{Deserialize, Serialize};
+
+use crate::lang::{
+    contains_devanagari_letter, contains_kannada_letter, is_devanagari_run_char,
+    is_kannada_run_char, ScriptPreference, SpokenLanguage,
+};
+use crate::prefs::ResolvedPreferences;
+use crate::protect::{find_protected_spans, identity_spans, ProtectedSpan};
+use crate::translit::{
+    transliterate_word, IndicScript, TranslitError, HI_LEXICON_VERSION, KN_LEXICON_VERSION,
+};
+
+pub const HI_PACK_VERSION: &str = "hi-renderer-1.0.0";
+pub const KN_PACK_VERSION: &str = "kn-renderer-1.0.0";
+/// Backwards-friendly aliases used in docs/CLI output.
+pub const HI_RENDERER_VERSION: &str = HI_PACK_VERSION;
+pub const KN_RENDERER_VERSION: &str = KN_PACK_VERSION;
+
+/// Which pinned renderer/lexicon packs were supplied by the caller. `None` simulates a
+/// missing pack; a mismatched version simulates an incompatible pack.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackVersions {
+    pub hi: Option<String>,
+    pub kn: Option<String>,
+}
+
+impl Default for PackVersions {
+    fn default() -> Self {
+        Self::builtin()
+    }
+}
+
+impl PackVersions {
+    pub fn builtin() -> Self {
+        Self {
+            hi: Some(HI_PACK_VERSION.to_string()),
+            kn: Some(KN_PACK_VERSION.to_string()),
+        }
+    }
+
+    pub fn missing_all() -> Self {
+        Self {
+            hi: None,
+            kn: None,
+        }
+    }
+
+    fn hi_ok(&self) -> bool {
+        self.hi.as_deref() == Some(HI_PACK_VERSION)
+    }
+
+    fn kn_ok(&self) -> bool {
+        self.kn.as_deref() == Some(KN_PACK_VERSION)
+    }
+}
+
+/// Optional recognition metadata. The renderer never trusts a single language label to decide
+/// script: Devanagari and Kannada runs are resolved independently by script.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RecognitionMetadata {
+    /// Language label reported by the recognizer (BCP 47-ish, e.g. "hi", "en-US", "de").
+    pub detected_language: Option<String>,
+    /// Language hint Hewn passed to the recognizer, when any.
+    pub engine_hint: Option<SpokenLanguage>,
+    /// True only when automatic detection ran for an Auto session but did not report any usable
+    /// language label. Auto then routes to review instead of silently inserting.
+    pub detection_unknown: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderInput {
+    pub text: String,
+    pub preferences: ResolvedPreferences,
+    #[serde(default)]
+    pub metadata: RecognitionMetadata,
+    /// Literal names that must never be altered (e.g. user's contacts or project names).
+    #[serde(default)]
+    pub known_names: Vec<String>,
+    /// Active glossary terms that must survive rendering and rewrites unchanged.
+    #[serde(default)]
+    pub glossary_terms: Vec<String>,
+    #[serde(default)]
+    pub pack_versions: PackVersions,
+}
+
+impl RenderInput {
+    pub fn new(text: impl Into<String>, preferences: ResolvedPreferences) -> Self {
+        Self {
+            text: text.into(),
+            preferences,
+            metadata: RecognitionMetadata::default(),
+            known_names: Vec::new(),
+            glossary_terms: Vec::new(),
+            pack_versions: PackVersions::builtin(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RenderStatus {
+    /// Clean render with no warnings or errors; automatic insertion is permitted.
+    Rendered,
+    /// Rendered, but a human must review before insertion (e.g. ambiguous script mismatch).
+    NeedsReview,
+    /// Any conversion/validation error; `rendered` equals the original for safe fallback.
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MappingKind {
+    Preserved,
+    Protected,
+    Lexicon,
+    Transliterated,
+}
+
+/// Source-to-output span mapping. Offsets are UTF-8 byte offsets; the text copies make the
+/// mapping easy to consume from the desktop UI without recomputing byte offsets in UTF-16.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderMapping {
+    pub source_start: usize,
+    pub source_end: usize,
+    pub output_start: usize,
+    pub output_end: usize,
+    pub kind: MappingKind,
+    pub source_text: String,
+    pub output_text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RenderWarningCode {
+    AmbiguousScriptMismatch,
+    UnsupportedLanguage,
+    LanguageNotIdentified,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderWarning {
+    pub code: RenderWarningCode,
+    pub message: String,
+    /// Optional byte range in the original text the warning refers to.
+    pub source_range: Option<[usize; 2]>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RenderErrorCode {
+    MissingPack,
+    UnsupportedCharacter,
+    ProtectedSpanMutation,
+    UnconvertedScript,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderError {
+    pub code: RenderErrorCode,
+    pub message: String,
+    pub source_range: Option<[usize; 2]>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderResult {
+    /// The immutable recognition text, preserved for Original view and fallback insertion.
+    pub original: String,
+    /// The rendered text, or `original` when `status == Failed`.
+    pub rendered: String,
+    pub status: RenderStatus,
+    pub mappings: Vec<RenderMapping>,
+    pub warnings: Vec<RenderWarning>,
+    pub errors: Vec<RenderError>,
+    pub preferences: ResolvedPreferences,
+    pub pack_versions: PackVersions,
+    pub lexicon_versions: LexiconVersions,
+    /// True only for a clean render. Failures and review warnings never auto-insert.
+    pub automatic_insert_allowed: bool,
+    /// The original transcript is always available for explicit insertion/copy.
+    pub fallback_available: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LexiconVersions {
+    pub hi: String,
+    pub kn: String,
+}
+
+impl LexiconVersions {
+    pub fn builtin() -> Self {
+        Self {
+            hi: HI_LEXICON_VERSION.to_string(),
+            kn: KN_LEXICON_VERSION.to_string(),
+        }
+    }
+}
+
+struct MappingOut {
+    mappings: Vec<RenderMapping>,
+    errors: Vec<RenderError>,
+}
+
+fn emit_mapping(
+    out: &mut MappingOut,
+    rendered: &str,
+    output_start: usize,
+    source_range: (usize, usize),
+    kind: MappingKind,
+    source_text: &str,
+    output_text: &str,
+) {
+    out.mappings.push(RenderMapping {
+        source_start: source_range.0,
+        source_end: source_range.1,
+        output_start,
+        output_end: rendered.len(),
+        kind,
+        source_text: source_text.to_string(),
+        output_text: output_text.to_string(),
+    });
+}
+
+fn push_region(
+    out: &mut MappingOut,
+    rendered: &mut String,
+    text: &str,
+    range: (usize, usize),
+    kind: MappingKind,
+) {
+    if range.0 >= range.1 {
+        return;
+    }
+    let slice = &text[range.0..range.1];
+    let out_start = rendered.len();
+    rendered.push_str(slice);
+    emit_mapping(out, rendered, out_start, range, kind, slice, slice);
+}
+
+fn compute_warnings(input: &RenderInput) -> Vec<RenderWarning> {
+    let mut warnings = Vec::new();
+    let text = input.text.as_str();
+    let prefs = &input.preferences;
+
+    let has_latin = text.chars().any(|c| c.is_ascii_alphabetic());
+    let has_deva = contains_devanagari_letter(text);
+    let has_knda = contains_kannada_letter(text);
+    let has_any_letter = text.chars().any(|c| c.is_alphabetic());
+
+    let detected_label = input
+        .metadata
+        .detected_language
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let auto = prefs.spoken_language == SpokenLanguage::Auto;
+    let auto_detected_language = if auto {
+        detected_label.and_then(SpokenLanguage::from_bcp47)
+    } else {
+        None
+    };
+    // Script validation uses the effective spoken language: the explicit selection, or for Auto
+    // a supported detector label propagated from the local recognizer. This prevents e.g. a
+    // Kannada-labeled Auto result containing Devanagari from looking clean and auto-inserting.
+    let effective_language = match prefs.spoken_language {
+        SpokenLanguage::Auto => auto_detected_language,
+        explicit => Some(explicit),
+    };
+
+    if effective_language == Some(SpokenLanguage::Hi)
+        && prefs.hi_script == ScriptPreference::Native
+        && !has_deva
+        && has_any_letter
+    {
+        let seen = if has_knda && !has_latin {
+            "Kannada-script text"
+        } else {
+            "Latin-script text"
+        };
+        let lead = if auto {
+            "Automatic detection reported Hindi with native Devanagari selected, but the recognizer returned"
+        } else {
+            "Hindi is set to native Devanagari, but the recognizer returned"
+        };
+        warnings.push(RenderWarning {
+            code: RenderWarningCode::AmbiguousScriptMismatch,
+            message: format!(
+                "{lead} {seen}. It was left unchanged for review; Hewn does not guess a Latin-to-Devanagari conversion."
+            ),
+            source_range: Some([0, text.len()]),
+        });
+    }
+    if effective_language == Some(SpokenLanguage::Kn)
+        && prefs.kn_script == ScriptPreference::Native
+        && !has_knda
+        && has_any_letter
+    {
+        let seen = if has_deva && !has_latin {
+            "Devanagari-script text"
+        } else {
+            "Latin-script text"
+        };
+        let lead = if auto {
+            "Automatic detection reported Kannada with native Kannada script selected, but the recognizer returned"
+        } else {
+            "Kannada is set to native Kannada script, but the recognizer returned"
+        };
+        warnings.push(RenderWarning {
+            code: RenderWarningCode::AmbiguousScriptMismatch,
+            message: format!(
+                "{lead} {seen}. It was left unchanged for review; Hewn does not guess a Latin-to-Kannada conversion."
+            ),
+            source_range: Some([0, text.len()]),
+        });
+    }
+
+    // An explicit language hint (or a supported Auto detector label) must not silently accept a
+    // different native script. This is the real-world Kannada failure mode where a small
+    // multilingual Whisper model answers in Devanagari: keep the text, but force review instead
+    // of auto-inserting or treating it as Kannada.
+    let from_auto = auto;
+    let lead_for = |language: &str| {
+        if from_auto {
+            format!("Automatic detection reported {language}, but the transcript contains")
+        } else {
+            format!("{language} is selected, but the transcript contains")
+        }
+    };
+    match effective_language {
+        Some(SpokenLanguage::En | SpokenLanguage::Es | SpokenLanguage::Fr) => {
+            let mut scripts = Vec::new();
+            if has_deva {
+                scripts.push("Devanagari");
+            }
+            if has_knda {
+                scripts.push("Kannada");
+            }
+            if !scripts.is_empty() {
+                let lang_name = effective_language
+                    .map(SpokenLanguage::display_name)
+                    .unwrap_or("the detected language");
+                warnings.push(RenderWarning {
+                    code: RenderWarningCode::AmbiguousScriptMismatch,
+                    message: format!(
+                        "{} {}-script text. Hewn left it unchanged for review; check the spoken language or review the original transcript.",
+                        lead_for(lang_name),
+                        scripts.join(" and ")
+                    ),
+                    source_range: Some([0, text.len()]),
+                });
+            }
+        }
+        Some(SpokenLanguage::Hi) => {
+            let already_warned = prefs.hi_script == ScriptPreference::Native && !has_deva && has_any_letter;
+            if has_knda && !already_warned {
+                warnings.push(RenderWarning {
+                    code: RenderWarningCode::AmbiguousScriptMismatch,
+                    message: format!(
+                        "{} Kannada-script text. Hewn left it unchanged for review; check the spoken language or review the original transcript.",
+                        lead_for("Hindi")
+                    ),
+                    source_range: Some([0, text.len()]),
+                });
+            }
+        }
+        Some(SpokenLanguage::Kn) => {
+            let already_warned = prefs.kn_script == ScriptPreference::Native && !has_knda && has_any_letter;
+            if has_deva && !already_warned {
+                warnings.push(RenderWarning {
+                    code: RenderWarningCode::AmbiguousScriptMismatch,
+                    message: format!(
+                        "{} Devanagari-script text. Hewn left it unchanged for review instead of treating Devanagari as Kannada or guessing a conversion.",
+                        lead_for("Kannada")
+                    ),
+                    source_range: Some([0, text.len()]),
+                });
+            }
+        }
+        Some(SpokenLanguage::Auto) | None => {}
+    }
+
+    if auto {
+        match detected_label {
+            Some(detected) => {
+                if auto_detected_language.is_none() {
+                    warnings.push(RenderWarning {
+                        code: RenderWarningCode::UnsupportedLanguage,
+                        message: format!(
+                            "The recognizer reported language \"{detected}\", which is outside Hewn's five dictation languages. Review the text and choose a spoken language if needed."
+                        ),
+                        source_range: Some([0, text.len()]),
+                    });
+                }
+            }
+            None => {
+                if input.metadata.detection_unknown {
+                    warnings.push(RenderWarning {
+                        code: RenderWarningCode::LanguageNotIdentified,
+                        message: "Automatic language detection did not report a language for this dictation. Hewn kept the transcript for review instead of inserting it automatically; choose a spoken language or insert explicitly.".into(),
+                        source_range: Some([0, text.len()]),
+                    });
+                }
+            }
+        }
+    }
+    warnings
+}
+
+/// Render recognized text according to resolved preferences. Deterministic and offline.
+pub fn render_transcript(input: &RenderInput) -> RenderResult {
+    let text = input.text.as_str();
+    let prefs = &input.preferences;
+    let warnings = compute_warnings(input);
+    let spans: Vec<ProtectedSpan> =
+        find_protected_spans(text, &input.known_names, &input.glossary_terms);
+
+    let need_hi = prefs.hi_script == ScriptPreference::Romanized;
+    let need_kn = prefs.kn_script == ScriptPreference::Romanized;
+    let hi_pack_ok = input.pack_versions.hi_ok();
+    let kn_pack_ok = input.pack_versions.kn_ok();
+
+    let mut rendered = String::with_capacity(text.len());
+    let mut out = MappingOut {
+        mappings: Vec::new(),
+        errors: Vec::new(),
+    };
+    let mut missing_reported = [false, false];
+
+    let mut idx = 0usize;
+    let mut pending_start = 0usize;
+    let mut span_i = 0usize;
+    let mut guard = 0usize;
+
+    while idx < text.len() {
+        guard += 1;
+        if guard > text.len() * 4 + 16 {
+            break; // defensive; iteration always advances by at least one char
+        }
+        // Emit a protected span verbatim when we reach its start.
+        if span_i < spans.len() && idx == spans[span_i].start {
+            push_region(&mut out, &mut rendered, text, (pending_start, idx), MappingKind::Preserved);
+            let sp = &spans[span_i];
+            push_region(
+                &mut out,
+                &mut rendered,
+                text,
+                (sp.start, sp.end),
+                MappingKind::Protected,
+            );
+            idx = sp.end;
+            pending_start = idx;
+            span_i += 1;
+            continue;
+        }
+
+        let ch = text[idx..].chars().next().expect("char boundary");
+        let active: Option<IndicScript> = if need_hi && is_devanagari_run_char(ch) {
+            Some(IndicScript::Devanagari)
+        } else if need_kn && is_kannada_run_char(ch) {
+            Some(IndicScript::Kannada)
+        } else {
+            None
+        };
+
+        if let Some(script) = active {
+            let limit = spans.get(span_i).map(|s| s.start).unwrap_or(text.len());
+            let run_start = idx;
+            let mut run_end = idx;
+            while run_end < limit {
+                let c = text[run_end..].chars().next().expect("char boundary");
+                let is_run = match script {
+                    IndicScript::Devanagari => is_devanagari_run_char(c),
+                    IndicScript::Kannada => is_kannada_run_char(c),
+                };
+                if !is_run {
+                    break;
+                }
+                run_end += c.len_utf8();
+            }
+            if run_end == run_start {
+                idx += ch.len_utf8();
+                continue;
+            }
+            push_region(&mut out, &mut rendered, text, (pending_start, run_start), MappingKind::Preserved);
+            let run = &text[run_start..run_end];
+            let pack_ok = match script {
+                IndicScript::Devanagari => hi_pack_ok,
+                IndicScript::Kannada => kn_pack_ok,
+            };
+            let pack_slot = match script {
+                IndicScript::Devanagari => 0,
+                IndicScript::Kannada => 1,
+            };
+            if !pack_ok {
+                if !missing_reported[pack_slot] {
+                    missing_reported[pack_slot] = true;
+                    let (name, expected) = match script {
+                        IndicScript::Devanagari => ("Hindi", HI_PACK_VERSION),
+                        IndicScript::Kannada => ("Kannada", KN_PACK_VERSION),
+                    };
+                    out.errors.push(RenderError {
+                        code: RenderErrorCode::MissingPack,
+                        message: format!(
+                            "{name} Romanized rendering needs renderer pack {expected}, which is missing or incompatible. The original text was retained."
+                        ),
+                        source_range: Some([run_start, run_end]),
+                    });
+                }
+                push_region(&mut out, &mut rendered, text, (run_start, run_end), MappingKind::Preserved);
+            } else {
+                match transliterate_word(run, script) {
+                    Ok(result) => {
+                        let kind = if result.from_lexicon {
+                            MappingKind::Lexicon
+                        } else {
+                            MappingKind::Transliterated
+                        };
+                        let out_start = rendered.len();
+                        rendered.push_str(&result.output);
+                        emit_mapping(
+                            &mut out,
+                            &rendered,
+                            out_start,
+                            (run_start, run_end),
+                            kind,
+                            run,
+                            &result.output,
+                        );
+                    }
+                    Err(err) => {
+                        let (ch_opt, msg) = match err {
+                            TranslitError::UnsupportedChar(c) => (
+                                Some(c),
+                                format!(
+                                    "{} Romanized rendering stopped at unsupported character U+{:04X} ({c}). The original text was retained.",
+                                    script_title(script),
+                                    c as u32
+                                ),
+                            ),
+                            TranslitError::Empty => (
+                                None,
+                                format!(
+                                    "{} Romanized rendering found an empty script run. The original text was retained.",
+                                    script_title(script)
+                                ),
+                            ),
+                        };
+                        let _ = ch_opt;
+                        out.errors.push(RenderError {
+                            code: RenderErrorCode::UnsupportedCharacter,
+                            message: msg,
+                            source_range: Some([run_start, run_end]),
+                        });
+                        // Fallback text for this run; the final result will still return the
+                        // complete original when any error is present.
+                        push_region(&mut out, &mut rendered, text, (run_start, run_end), MappingKind::Preserved);
+                    }
+                }
+            }
+            idx = run_end;
+            pending_start = idx;
+            continue;
+        }
+
+        idx += ch.len_utf8();
+    }
+    push_region(&mut out, &mut rendered, text, (pending_start, text.len()), MappingKind::Preserved);
+
+    // 1. Validate protected spans against the produced output/mappings.
+    for sp in &spans {
+        let source_slice = &text[sp.start..sp.end];
+        let found = out.mappings.iter().any(|m| {
+            m.kind == MappingKind::Protected
+                && m.source_start == sp.start
+                && m.source_end == sp.end
+                && m.output_start <= m.output_end
+                && m.output_end <= rendered.len()
+                && rendered
+                    .get(m.output_start..m.output_end)
+                    .is_some_and(|o| o == source_slice)
+        });
+        if !found {
+            out.errors.push(RenderError {
+                code: RenderErrorCode::ProtectedSpanMutation,
+                message: format!(
+                    "Protected span \"{source_slice}\" was not preserved exactly. The original text was retained instead of inserting an unexpected change."
+                ),
+                source_range: Some([sp.start, sp.end]),
+            });
+        }
+    }
+
+    // 2. Validate that no active-script letters remain outside protected spans.
+    if need_hi && hi_pack_ok {
+        check_residual(&rendered, &out.mappings, IndicScript::Devanagari, &mut out.errors);
+    }
+    if need_kn && kn_pack_ok {
+        check_residual(&rendered, &out.mappings, IndicScript::Kannada, &mut out.errors);
+    }
+
+    let failed = !out.errors.is_empty();
+    let fallback_mappings: Vec<RenderMapping>;
+    let (final_rendered, final_mappings, status) = if failed {
+        fallback_mappings = baseline_mappings(text, &spans);
+        (text.to_string(), fallback_mappings, RenderStatus::Failed)
+    } else if !warnings.is_empty() {
+        (rendered, out.mappings, RenderStatus::NeedsReview)
+    } else {
+        (rendered, out.mappings, RenderStatus::Rendered)
+    };
+
+    RenderResult {
+        original: text.to_string(),
+        rendered: final_rendered,
+        status,
+        mappings: final_mappings,
+        warnings,
+        errors: out.errors,
+        preferences: prefs.clone(),
+        pack_versions: input.pack_versions.clone(),
+        lexicon_versions: LexiconVersions::builtin(),
+        automatic_insert_allowed: status == RenderStatus::Rendered,
+        fallback_available: true,
+    }
+}
+
+fn script_title(script: IndicScript) -> &'static str {
+    match script {
+        IndicScript::Devanagari => "Hindi",
+        IndicScript::Kannada => "Kannada",
+    }
+}
+
+fn check_residual(
+    rendered: &str,
+    mappings: &[RenderMapping],
+    script: IndicScript,
+    errors: &mut Vec<RenderError>,
+) {
+    for m in mappings {
+        if m.kind == MappingKind::Protected {
+            continue;
+        }
+        let Some(slice) = rendered.get(m.output_start..m.output_end) else {
+            continue;
+        };
+        let offending = slice.chars().find(|c| match script {
+            IndicScript::Devanagari => crate::lang::is_devanagari_letter(*c),
+            IndicScript::Kannada => crate::lang::is_kannada_letter(*c),
+        });
+        if let Some(c) = offending {
+            let offset_in_slice = slice[..slice.find(c).unwrap_or(0)].len();
+            let offset = m.output_start + offset_in_slice;
+            errors.push(RenderError {
+                code: RenderErrorCode::UnconvertedScript,
+                message: format!(
+                    "{} Romanized rendering left U+{:04X} ({c}) in the output. The original text was retained for review.",
+                    script_title(script),
+                    c as u32
+                ),
+                source_range: Some([m.source_start, m.source_end]),
+            });
+            let _ = offset;
+        }
+    }
+}
+
+/// Identity mappings for text that is returned unchanged, with protected spans marked.
+pub fn baseline_mappings(text: &str, protected: &[ProtectedSpan]) -> Vec<RenderMapping> {
+    identity_spans(text, protected)
+        .into_iter()
+        .map(|(start, end, is_protected)| RenderMapping {
+            source_start: start,
+            source_end: end,
+            output_start: start,
+            output_end: end,
+            kind: if is_protected {
+                MappingKind::Protected
+            } else {
+                MappingKind::Preserved
+            },
+            source_text: text[start..end].to_string(),
+            output_text: text[start..end].to_string(),
+        })
+        .collect()
+}
+
+/// Canonical acceptance fixtures from PLAN.md. Used by tests, CLI and UI preview generation.
+pub struct FixtureCase {
+    pub id: &'static str,
+    pub input: &'static str,
+    pub spoken_language: SpokenLanguage,
+    pub hi_script: ScriptPreference,
+    pub kn_script: ScriptPreference,
+    pub expected: &'static str,
+}
+
+pub fn acceptance_fixtures() -> Vec<FixtureCase> {
+    use ScriptPreference::{Native, Romanized};
+    use SpokenLanguage::Auto;
+    vec![
+        FixtureCase {
+            id: "hi-native-question",
+            input: "क्या कर रहे हो?",
+            spoken_language: Auto,
+            hi_script: Native,
+            kn_script: Native,
+            expected: "क्या कर रहे हो?",
+        },
+        FixtureCase {
+            id: "hi-romanized-question",
+            input: "क्या कर रहे हो?",
+            spoken_language: Auto,
+            hi_script: Romanized,
+            kn_script: Native,
+            expected: "kya kar rahe ho?",
+        },
+        FixtureCase {
+            id: "hinglish-mixed",
+            input: "भाई कल meeting है, please join at 5 PM.",
+            spoken_language: Auto,
+            hi_script: Romanized,
+            kn_script: Native,
+            expected: "bhai kal meeting hai, please join at 5 PM.",
+        },
+        FixtureCase {
+            id: "kn-native-mixed",
+            input: "ನಾಳೆ meeting ಇದೆ, please join.",
+            spoken_language: Auto,
+            hi_script: Native,
+            kn_script: Native,
+            expected: "ನಾಳೆ meeting ಇದೆ, please join.",
+        },
+        FixtureCase {
+            id: "kanglish-mixed",
+            input: "ನಾಳೆ meeting ಇದೆ, please join.",
+            spoken_language: Auto,
+            hi_script: Native,
+            kn_script: Romanized,
+            expected: "naale meeting ide, please join.",
+        },
+        FixtureCase {
+            id: "protected-identifier-url",
+            input: "कल send PR_42 to https://example.com",
+            spoken_language: Auto,
+            hi_script: Romanized,
+            kn_script: Native,
+            expected: "kal send PR_42 to https://example.com",
+        },
+        FixtureCase {
+            id: "latin-left-intact-question",
+            input: "kya kar rahe ho??",
+            spoken_language: Auto,
+            hi_script: Romanized,
+            kn_script: Native,
+            expected: "kya kar rahe ho??",
+        },
+        FixtureCase {
+            id: "spanish-accents-intact",
+            input: "¿Cómo estás?",
+            spoken_language: Auto,
+            hi_script: Romanized,
+            kn_script: Romanized,
+            expected: "¿Cómo estás?",
+        },
+        FixtureCase {
+            id: "french-accents-intact",
+            input: "Ça va déjà bien.",
+            spoken_language: Auto,
+            hi_script: Romanized,
+            kn_script: Romanized,
+            expected: "Ça va déjà bien.",
+        },
+        FixtureCase {
+            id: "english-time-intact",
+            input: "Meet Alex at 10:30.",
+            spoken_language: Auto,
+            hi_script: Romanized,
+            kn_script: Romanized,
+            expected: "Meet Alex at 10:30.",
+        },
+    ]
+}
+
+pub fn render_fixture(case: &FixtureCase) -> RenderResult {
+    let prefs = ResolvedPreferences::global(&crate::prefs::GlobalPreferences::new(
+        case.spoken_language,
+        case.hi_script,
+        case.kn_script,
+    ));
+    render_transcript(&RenderInput::new(case.input, prefs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prefs::{AppOverride, AppOverrideMap, GlobalPreferences, PreferenceOverride};
+    use crate::protect::ProtectedKind;
+
+    fn prefs(
+        spoken: SpokenLanguage,
+        hi: ScriptPreference,
+        kn: ScriptPreference,
+    ) -> ResolvedPreferences {
+        ResolvedPreferences::global(&GlobalPreferences::new(spoken, hi, kn))
+    }
+
+    fn render(text: &str, spoken: SpokenLanguage, hi: ScriptPreference, kn: ScriptPreference) -> RenderResult {
+        render_transcript(&RenderInput::new(text, prefs(spoken, hi, kn)))
+    }
+
+    #[test]
+    fn all_plan_acceptance_fixtures_pass() {
+        let cases = acceptance_fixtures();
+        assert_eq!(cases.len(), 10);
+        for case in &cases {
+            let result = render_fixture(case);
+            assert_eq!(
+                result.rendered, case.expected,
+                "fixture {} produced wrong output",
+                case.id
+            );
+            assert_eq!(result.status, RenderStatus::Rendered, "fixture {} status", case.id);
+            assert!(result.errors.is_empty(), "fixture {} errors: {:?}", case.id, result.errors);
+            assert!(result.warnings.is_empty(), "fixture {} warnings: {:?}", case.id, result.warnings);
+            assert!(result.automatic_insert_allowed);
+        }
+    }
+
+    #[test]
+    fn repeated_rendering_is_deterministic_and_original_is_immutable() {
+        let case = &acceptance_fixtures()[2];
+        let prefs = prefs(case.spoken_language, case.hi_script, case.kn_script);
+        let input = RenderInput::new(case.input, prefs);
+        let first = render_transcript(&input);
+        let second = render_transcript(&input);
+        assert_eq!(first, second);
+        assert_eq!(first.original, "भाई कल meeting है, please join at 5 PM.");
+        assert_eq!(input.text, first.original);
+        assert_ne!(first.rendered, first.original);
+    }
+
+    #[test]
+    fn all_switch_combinations_under_auto_and_explicit_languages() {
+        let hinglish = "भाई कल meeting है, please join at 5 PM.";
+        let kanglish = "ನಾಳೆ meeting ಇದೆ, please join.";
+        let both = "भाई कल meeting है और ನಾಳೆ meeting ಇದೆ.";
+        for spoken in SpokenLanguage::ALL {
+            for hi_native in [true, false] {
+                for kn_native in [true, false] {
+                    let hi = if hi_native { ScriptPreference::Native } else { ScriptPreference::Romanized };
+                    let kn = if kn_native { ScriptPreference::Native } else { ScriptPreference::Romanized };
+                    let expected_hi = if hi_native {
+                        hinglish.to_string()
+                    } else {
+                        "bhai kal meeting hai, please join at 5 PM.".to_string()
+                    };
+                    let got = render(hinglish, spoken, hi, kn);
+                    assert_eq!(got.rendered, expected_hi, "spoken={spoken:?} hi={hi:?} kn={kn:?}");
+                    assert!(got.errors.is_empty());
+                    // Explicit En/Es/Fr with Devanagari text, or explicit Kannada with Devanagari
+                    // text, flags an unexpected-script review warning. Auto and explicit Hindi
+                    // (Devanagari is expected) stay clean when render validation passes.
+                    let hinglish_clean = matches!(spoken, SpokenLanguage::Auto | SpokenLanguage::Hi)
+                        && !(spoken == SpokenLanguage::Hi && hi == ScriptPreference::Native && false);
+                    assert_eq!(
+                        got.status,
+                        if hinglish_clean { RenderStatus::Rendered } else { RenderStatus::NeedsReview },
+                        "hinglish spoken={spoken:?} hi={hi:?} kn={kn:?}"
+                    );
+                    if spoken == SpokenLanguage::Hi && hi == ScriptPreference::Romanized {
+                        assert!(got.rendered.contains("bhai kal meeting hai"), "explicit Hindi + Romanized still converts in place");
+                    }
+
+                    let expected_kn = if kn_native {
+                        kanglish.to_string()
+                    } else {
+                        "naale meeting ide, please join.".to_string()
+                    };
+                    let got = render(kanglish, spoken, hi, kn);
+                    assert_eq!(got.rendered, expected_kn, "spoken={spoken:?} hi={hi:?} kn={kn:?}");
+                    assert!(got.errors.is_empty());
+                    // Explicit Kannada with native preference and Latin-only text warns; explicit
+                    // Hindi plus Kannada-script text also warns. Auto and explicit Kannada stay clean.
+                    let kanglish_clean = matches!(spoken, SpokenLanguage::Auto | SpokenLanguage::Kn);
+                    assert_eq!(
+                        got.status,
+                        if kanglish_clean { RenderStatus::Rendered } else { RenderStatus::NeedsReview },
+                        "kanglish spoken={spoken:?} hi={hi:?} kn={kn:?}"
+                    );
+
+                    let got = render(both, spoken, hi, kn);
+                    // Independent resolution within one utterance, even with one language label.
+                    let rendered = got.rendered;
+                    if hi_native {
+                        assert!(rendered.contains("भाई कल meeting है"), "{rendered}");
+                    } else {
+                        assert!(rendered.contains("bhai kal meeting hai"), "{rendered}");
+                    }
+                    if kn_native {
+                        assert!(rendered.contains("ನಾಳೆ meeting ಇದೆ"), "{rendered}");
+                    } else {
+                        assert!(rendered.contains("naale meeting ide"), "{rendered}");
+                    }
+                    assert!(got.errors.is_empty(), "spoken={spoken:?} hi={hi:?} kn={kn:?}: {:?}", got.errors);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn english_and_latin_text_is_never_transliterated_twice() {
+        for (text, expected) in [
+            ("Meet Alex at 10:30.", "Meet Alex at 10:30."),
+            ("¿Cómo estás?", "¿Cómo estás?"),
+            ("Ça va déjà bien.", "Ça va déjà bien."),
+            ("kya kar rahe ho??", "kya kar rahe ho??"),
+            ("Please join at 5 PM.", "Please join at 5 PM."),
+        ] {
+            let got = render(text, SpokenLanguage::Auto, ScriptPreference::Romanized, ScriptPreference::Romanized);
+            assert_eq!(got.rendered, expected);
+        }
+    }
+
+    #[test]
+    fn protected_spans_are_mapped_and_unchanged() {
+        let text = "कल send PR_42 to https://example.com/a?b=1 and mail ops@example.com about Shivaji at 5:30, also see project_name.";
+        let result = render_transcript(&RenderInput {
+            text: text.into(),
+            preferences: prefs(SpokenLanguage::Auto, ScriptPreference::Romanized, ScriptPreference::Native),
+            metadata: RecognitionMetadata::default(),
+            known_names: vec!["Shivaji".into()],
+            glossary_terms: vec![],
+            pack_versions: PackVersions::builtin(),
+        });
+        assert_eq!(result.status, RenderStatus::Rendered, "{:?}", result.errors);
+        assert!(result.rendered.starts_with("kal send PR_42 to https://example.com/a?b=1"));
+        assert!(result.rendered.contains("ops@example.com"));
+        assert!(result.rendered.contains("Shivaji"));
+        assert!(result.rendered.contains("5:30"));
+        assert!(result.rendered.contains("project_name"));
+        let protected: Vec<&str> = result
+            .mappings
+            .iter()
+            .filter(|m| m.kind == MappingKind::Protected)
+            .map(|m| m.source_text.as_str())
+            .collect();
+        for expected in ["PR_42", "https://example.com/a?b=1", "ops@example.com", "Shivaji", "5:30", "project_name"] {
+            assert!(protected.contains(&expected), "missing protected {expected}: {protected:?}");
+        }
+        // Mapping output ranges must round-trip to the rendered text.
+        for m in &result.mappings {
+            assert_eq!(&result.rendered[m.output_start..m.output_end], m.output_text);
+            assert_eq!(&result.original[m.source_start..m.source_end], m.source_text);
+        }
+    }
+
+    #[test]
+    fn protected_native_literal_name_is_not_transliterated() {
+        let prefs = prefs(SpokenLanguage::Auto, ScriptPreference::Romanized, ScriptPreference::Native);
+        let mut input = RenderInput::new("कल शिवाजी मिलेंगे", prefs);
+        input.known_names = vec!["शिवाजी".into()];
+        let result = render_transcript(&input);
+        assert_eq!(result.status, RenderStatus::Rendered, "{:?}", result.errors);
+        assert_eq!(result.rendered, "kal शिवाजी milenge");
+        assert!(result.mappings.iter().any(|m| m.kind == MappingKind::Protected && m.source_text == "शिवाजी"));
+    }
+
+    #[test]
+    fn missing_or_incompatible_pack_retains_original() {
+        let mut input = RenderInput::new(
+            "क्या कर रहे हो?",
+            prefs(SpokenLanguage::Auto, ScriptPreference::Romanized, ScriptPreference::Native),
+        );
+        input.pack_versions = PackVersions::missing_all();
+        let result = render_transcript(&input);
+        assert_eq!(result.status, RenderStatus::Failed);
+        assert_eq!(result.rendered, result.original);
+        assert!(!result.automatic_insert_allowed);
+        assert!(result.errors.iter().any(|e| e.code == RenderErrorCode::MissingPack));
+        assert!(result.fallback_available);
+
+        // A Latin-only transcript needs no Hindi pack, so a missing pack must not break it.
+        let mut latin = RenderInput::new(
+            "Please join at 5 PM.",
+            prefs(SpokenLanguage::Auto, ScriptPreference::Romanized, ScriptPreference::Native),
+        );
+        latin.pack_versions = PackVersions::missing_all();
+        let latin_result = render_transcript(&latin);
+        assert_eq!(latin_result.status, RenderStatus::Rendered);
+        assert_eq!(latin_result.rendered, "Please join at 5 PM.");
+
+        // Incompatible version is treated as missing.
+        let mut wrong = RenderInput::new(
+            "ಕಲ",
+            prefs(SpokenLanguage::Auto, ScriptPreference::Native, ScriptPreference::Romanized),
+        );
+        wrong.pack_versions.kn = Some("kn-renderer-0.9.0".into());
+        let wrong_result = render_transcript(&wrong);
+        assert_eq!(wrong_result.status, RenderStatus::Failed);
+        assert!(wrong_result.errors.iter().any(|e| e.code == RenderErrorCode::MissingPack));
+    }
+
+    #[test]
+    fn unsupported_character_fails_closed_with_original_retained() {
+        // U+0952 DEVANAGARI STRESS SIGN ANUDATTA inside a run.
+        let result = render(
+            "कल क॒",
+            SpokenLanguage::Auto,
+            ScriptPreference::Romanized,
+            ScriptPreference::Native,
+        );
+        assert_eq!(result.status, RenderStatus::Failed);
+        assert_eq!(result.rendered, "कल क॒");
+        assert!(!result.automatic_insert_allowed);
+        assert!(result.errors.iter().any(|e| e.code == RenderErrorCode::UnsupportedCharacter));
+        assert!(result.fallback_available);
+    }
+
+    #[test]
+    fn ambiguous_script_mismatch_warns_for_review_and_does_not_guess() {
+        // Spoken Hindi + native script preference, but ASR returned Latin.
+        let result = render(
+            "kya kar rahe ho?",
+            SpokenLanguage::Hi,
+            ScriptPreference::Native,
+            ScriptPreference::Native,
+        );
+        assert_eq!(result.status, RenderStatus::NeedsReview);
+        assert_eq!(result.rendered, "kya kar rahe ho?");
+        assert!(!result.automatic_insert_allowed);
+        assert!(result.warnings.iter().any(|w| w.code == RenderWarningCode::AmbiguousScriptMismatch));
+
+        // Same preference, but Romanized selected: Latin input is expected and clean.
+        let clean = render(
+            "kya kar rahe ho?",
+            SpokenLanguage::Hi,
+            ScriptPreference::Romanized,
+            ScriptPreference::Native,
+        );
+        assert_eq!(clean.status, RenderStatus::Rendered);
+        assert!(clean.warnings.is_empty());
+
+        // Spoken Kannada + native script preference, ASR returned Latin.
+        let kn = render(
+            "naale meeting ide",
+            SpokenLanguage::Kn,
+            ScriptPreference::Native,
+            ScriptPreference::Native,
+        );
+        assert_eq!(kn.status, RenderStatus::NeedsReview);
+        assert_eq!(kn.rendered, "naale meeting ide");
+
+        // Explicit Hindi native with actual Devanagari is clean; with Kannada-only it warns.
+        let ok = render("नमस्ते", SpokenLanguage::Hi, ScriptPreference::Native, ScriptPreference::Native);
+        assert_eq!(ok.status, RenderStatus::Rendered);
+        let wrong_script = render("ನಮಸ್ಕಾರ", SpokenLanguage::Hi, ScriptPreference::Native, ScriptPreference::Native);
+        assert_eq!(wrong_script.status, RenderStatus::NeedsReview);
+        assert_eq!(wrong_script.rendered, "ನಮಸ್ಕಾರ");
+    }
+
+    #[test]
+    fn explicit_language_with_unexpected_native_script_warns_for_review() {
+        // Whisper Small answered Kannada audio in Devanagari on our real smoke test. With
+        // Kannada selected, that must never auto-insert: flag for review and keep it unchanged.
+        let kn_deva = render(
+            "नार्ले मीटिंगी दे, प्लीस जोइन",
+            SpokenLanguage::Kn,
+            ScriptPreference::Native,
+            ScriptPreference::Romanized,
+        );
+        assert_eq!(kn_deva.status, RenderStatus::NeedsReview);
+        assert_eq!(kn_deva.rendered, "नार्ले मीटिंगी दे, प्लीस जोइन");
+        assert!(!kn_deva.automatic_insert_allowed);
+        assert!(kn_deva
+            .warnings
+            .iter()
+            .any(|w| w.code == RenderWarningCode::AmbiguousScriptMismatch && w.message.contains("Devanagari")));
+
+        // Explicit Hindi with Kannada script, both script preferences.
+        for hi_script in [ScriptPreference::Native, ScriptPreference::Romanized] {
+            let got = render("ನಾಳೆ meeting ಇದೆ", SpokenLanguage::Hi, hi_script, ScriptPreference::Native);
+            assert_eq!(got.status, RenderStatus::NeedsReview);
+            assert_eq!(got.rendered, "ನಾಳೆ meeting ಇದೆ");
+            assert!(!got.automatic_insert_allowed);
+            assert!(got.warnings.iter().any(|w| w.code == RenderWarningCode::AmbiguousScriptMismatch));
+        }
+
+        // Explicit English/Spanish/French with native-script text is flagged, not auto-inserted.
+        for lang in [SpokenLanguage::En, SpokenLanguage::Es, SpokenLanguage::Fr] {
+            let got = render("नमस्ते", lang, ScriptPreference::Romanized, ScriptPreference::Romanized);
+            assert_eq!(got.status, RenderStatus::NeedsReview, "{lang:?}");
+            assert_eq!(got.rendered, "namaste"); // still rendered per enabled switches
+            assert!(!got.automatic_insert_allowed);
+            let latin = render("Hello there", lang, ScriptPreference::Native, ScriptPreference::Native);
+            assert_eq!(latin.status, RenderStatus::Rendered);
+        }
+
+        // Auto keeps independent script rendering clean with no language-mismatch warning.
+        let auto = render(
+            "ನಾಳೆ meeting ಇದೆ",
+            SpokenLanguage::Auto,
+            ScriptPreference::Native,
+            ScriptPreference::Romanized,
+        );
+        assert_eq!(auto.status, RenderStatus::Rendered);
+        assert_eq!(auto.rendered, "naale meeting ide");
+    }
+
+    #[test]
+    fn auto_detector_metadata_routes_unknown_or_unsupported_to_review() {
+        let native = || prefs(SpokenLanguage::Auto, ScriptPreference::Native, ScriptPreference::Native);
+
+        // Auto ran but the detector did not report any language: never auto-insert.
+        let mut unknown = RenderInput::new("kuch samajh nahi aaya", native());
+        unknown.metadata.detection_unknown = true;
+        let result = render_transcript(&unknown);
+        assert_eq!(result.status, RenderStatus::NeedsReview);
+        assert_eq!(result.rendered, "kuch samajh nahi aaya");
+        assert!(!result.automatic_insert_allowed);
+        assert!(result.warnings.iter().any(|w| w.code == RenderWarningCode::LanguageNotIdentified));
+        assert!(result.warnings.iter().all(|w| w.code != RenderWarningCode::UnsupportedLanguage));
+
+        // Auto with a supported detector label stays clean when the script matches the label
+        // (all five tags, incl. regional forms and native hi/kn defaults).
+        for (tag, text) in [
+            ("en", "hello"),
+            ("es-MX", "hola"),
+            ("fr_FR", "bonjour"),
+            ("hi-IN", "नमस्ते"),
+            ("kn", "ನಮಸ್ಕಾರ"),
+        ] {
+            let mut ok = RenderInput::new(text, native());
+            ok.metadata.detected_language = Some(tag.into());
+            let clean = render_transcript(&ok);
+            assert_eq!(clean.status, RenderStatus::Rendered, "tag {tag}");
+            assert!(clean.warnings.is_empty(), "tag {tag}: {:?}", clean.warnings);
+        }
+
+        // Auto with an unsupported detector label warns UnsupportedLanguage and needs review.
+        let mut unsupported = RenderInput::new("Guten Morgen", native());
+        unsupported.metadata.detected_language = Some("de-DE".into());
+        let bad = render_transcript(&unsupported);
+        assert_eq!(bad.status, RenderStatus::NeedsReview);
+        assert!(bad.warnings.iter().any(|w| w.code == RenderWarningCode::UnsupportedLanguage));
+        assert!(bad.warnings.iter().all(|w| w.code != RenderWarningCode::LanguageNotIdentified));
+
+        // An explicit language hint does not depend on the Auto detector flag.
+        let mut explicit = RenderInput::new(
+            "hello",
+            prefs(SpokenLanguage::En, ScriptPreference::Native, ScriptPreference::Native),
+        );
+        explicit.metadata.detection_unknown = true;
+        assert_eq!(render_transcript(&explicit).status, RenderStatus::Rendered);
+    }
+
+    #[test]
+    fn auto_unsupported_detected_language_warns_and_never_substitutes_english() {
+        let mut input = RenderInput::new(
+            "Guten Morgen",
+            prefs(SpokenLanguage::Auto, ScriptPreference::Native, ScriptPreference::Native),
+        );
+        input.metadata.detected_language = Some("de".into());
+        let result = render_transcript(&input);
+        assert_eq!(result.status, RenderStatus::NeedsReview);
+        assert_eq!(result.rendered, "Guten Morgen");
+        assert!(!result.automatic_insert_allowed);
+        assert!(result.warnings.iter().any(|w| w.code == RenderWarningCode::UnsupportedLanguage));
+
+        for (supported, text) in [
+            ("en", "ok"),
+            ("es-MX", "sí"),
+            ("fr_FR", "oui"),
+            ("hi-IN", "ठीक"),
+            ("kn", "ಸರಿ"),
+        ] {
+            let mut ok_input = RenderInput::new(text, prefs(SpokenLanguage::Auto, ScriptPreference::Native, ScriptPreference::Native));
+            ok_input.metadata.detected_language = Some(supported.into());
+            let ok = render_transcript(&ok_input);
+            assert!(ok.warnings.is_empty(), "{supported}: {:?}", ok.warnings);
+        }
+    }
+
+    #[test]
+    fn auto_detected_supported_label_drives_script_validation() {
+        // Auto + detected Kannada + Devanagari output must never look clean / auto-insert.
+        let native = || prefs(SpokenLanguage::Auto, ScriptPreference::Native, ScriptPreference::Native);
+        let mut kn_deva = RenderInput::new("नमस्ते दुनिया", native());
+        kn_deva.metadata.detected_language = Some("kn".into());
+        let result = render_transcript(&kn_deva);
+        assert_eq!(result.status, RenderStatus::NeedsReview);
+        assert!(!result.automatic_insert_allowed);
+        assert_eq!(result.rendered, "नमस्ते दुनिया");
+        assert!(
+            result.warnings.iter().any(|w| w.code == RenderWarningCode::AmbiguousScriptMismatch),
+            "unexpected warnings: {:?}",
+            result.warnings
+        );
+
+        // The same Devanagari text with a Romanized Kannada preference also warns (main match).
+        let mut kn_deva_roman = RenderInput::new(
+            "नमस्ते दुनिया",
+            prefs(SpokenLanguage::Auto, ScriptPreference::Native, ScriptPreference::Romanized),
+        );
+        kn_deva_roman.metadata.detected_language = Some("kn-IN".into());
+        let result = render_transcript(&kn_deva_roman);
+        assert_eq!(result.status, RenderStatus::NeedsReview);
+        assert!(result.warnings.iter().any(|w| w.code == RenderWarningCode::AmbiguousScriptMismatch));
+
+        // Auto + detected Kannada + Latin text with a native-script preference is also a mismatch.
+        let mut kn_latin = RenderInput::new("hello there", native());
+        kn_latin.metadata.detected_language = Some("kn".into());
+        assert_eq!(render_transcript(&kn_latin).status, RenderStatus::NeedsReview);
+
+        // Auto + detected Hindi + Kannada output warns.
+        let mut hi_knda = RenderInput::new("ನಮಸ್ಕಾರ", native());
+        hi_knda.metadata.detected_language = Some("hi-IN".into());
+        assert_eq!(render_transcript(&hi_knda).status, RenderStatus::NeedsReview);
+
+        // Auto + detected English/Spanish/French + Devanagari or Kannada text warns.
+        for label in ["en", "es-MX", "fr_FR"] {
+            let mut latin_label = RenderInput::new("नमस्ते", native());
+            latin_label.metadata.detected_language = Some(label.into());
+            assert_eq!(render_transcript(&latin_label).status, RenderStatus::NeedsReview, "label {label}");
+        }
+
+        // Matching text stays clean for each supported Auto label.
+        for (label, text) in [
+            ("en", "hello"),
+            ("es", "hola"),
+            ("fr", "bonjour"),
+            ("hi", "नमस्ते"),
+            ("kn", "ನಮಸ್ಕಾರ"),
+        ] {
+            let mut ok = RenderInput::new(text, native());
+            ok.metadata.detected_language = Some(label.into());
+            let clean = render_transcript(&ok);
+            assert_eq!(clean.status, RenderStatus::Rendered, "label {label}: {:?}", clean.warnings);
+            assert!(clean.warnings.is_empty(), "label {label}: {:?}", clean.warnings);
+        }
+    }
+
+    #[test]
+    fn app_override_is_applied_via_resolved_preferences_not_by_renderer() {
+        let global = GlobalPreferences::new(
+            SpokenLanguage::Auto,
+            ScriptPreference::Native,
+            ScriptPreference::Native,
+        );
+        let mut overrides: AppOverrideMap = AppOverrideMap::new();
+        overrides.insert(
+            "com.apple.Notes".into(),
+            AppOverride {
+                app_id: "com.apple.Notes".into(),
+                app_name: Some("Notes".into()),
+                values: PreferenceOverride {
+                    spoken_language: None,
+                    hi_script: Some(ScriptPreference::Romanized),
+                    kn_script: None,
+                },
+            },
+        );
+        let resolved = crate::prefs::resolve_preferences(&global, &overrides, Some("com.apple.Notes"));
+        let result = render_transcript(&RenderInput::new("भाई कल meeting है।", resolved));
+        assert_eq!(result.rendered, "bhai kal meeting hai।");
+        // Global resolution is unaffected for other apps.
+        let other = crate::prefs::resolve_preferences(&global, &overrides, Some("com.example.Other"));
+        let untouched = render_transcript(&RenderInput::new("भाई कल meeting है।", other));
+        assert_eq!(untouched.rendered, "भाई कल meeting है।");
+    }
+
+    #[test]
+    fn empty_text_and_punctuation_only_are_safe() {
+        for text in ["", "   ", "?!...", "12345", "🙂"] {
+            let result = render(
+                text,
+                SpokenLanguage::Auto,
+                ScriptPreference::Romanized,
+                ScriptPreference::Romanized,
+            );
+            assert_eq!(result.rendered, text);
+            assert_eq!(result.status, RenderStatus::Rendered);
+            assert!(result.errors.is_empty());
+        }
+    }
+
+    #[test]
+    fn danda_punctuation_is_preserved_not_changed() {
+        let result = render(
+            "भेज देना।",
+            SpokenLanguage::Auto,
+            ScriptPreference::Romanized,
+            ScriptPreference::Native,
+        );
+        assert_eq!(result.rendered, "bhej dena।");
+        assert_eq!(result.status, RenderStatus::Rendered);
+    }
+
+    #[test]
+    fn protected_kind_for_number_span_is_present_in_mappings() {
+        let spans = find_protected_spans("at 10:30.", &[], &[]);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].kind, ProtectedKind::Number);
+        assert_eq!(spans[0].text("at 10:30."), "10:30");
+    }
+}

@@ -1,0 +1,409 @@
+import Foundation
+
+enum SpokenLanguage: String, Codable, CaseIterable, Identifiable, Sendable {
+    case auto
+    case en
+    case es
+    case fr
+    case hi
+    case kn
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .auto: return "Auto"
+        case .en: return "English"
+        case .es: return "Spanish"
+        case .fr: return "French"
+        case .hi: return "Hindi"
+        case .kn: return "Kannada"
+        }
+    }
+}
+
+enum ScriptPreference: String, Codable, CaseIterable, Identifiable, Sendable {
+    case native
+    case romanized
+
+    var id: String { rawValue }
+
+    func label(for language: SpokenLanguage) -> String {
+        switch (language, self) {
+        case (.hi, .native): return "Devanagari"
+        case (.hi, .romanized): return "Hinglish (Latin)"
+        case (.kn, .native): return "Kannada script"
+        case (.kn, .romanized): return "Kanglish (Latin)"
+        default: return rawValue.capitalized
+        }
+    }
+}
+
+enum ThemePreference: String, Codable, CaseIterable, Identifiable, Sendable {
+    case dark
+    case light
+    case system
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .dark: return "Dark"
+        case .light: return "Light"
+        case .system: return "System"
+        }
+    }
+
+    var description: String {
+        switch self {
+        case .dark: return "Smoked native macOS glass"
+        case .light: return "Frosted native macOS glass"
+        case .system: return "Follows macOS appearance live"
+        }
+    }
+}
+
+struct GlobalPreferences: Codable, Equatable, Sendable {
+    var schemaVersion: Int
+    var spokenLanguage: SpokenLanguage
+    var hiScript: ScriptPreference
+    var knScript: ScriptPreference
+
+    static let `default` = GlobalPreferences(
+        schemaVersion: 1,
+        spokenLanguage: .auto,
+        hiScript: .native,
+        knScript: .native
+    )
+}
+
+struct ResolvedPreferences: Codable, Equatable, Sendable {
+    var schemaVersion: Int
+    var spokenLanguage: SpokenLanguage
+    var hiScript: ScriptPreference
+    var knScript: ScriptPreference
+    var resolvedFromApp: String?
+    var spokenLanguageOverridden: Bool
+    var hiScriptOverridden: Bool
+    var knScriptOverridden: Bool
+}
+
+struct AppOverride: Codable, Equatable, Identifiable, Sendable {
+    var id: String { appId }
+    var appId: String
+    var appName: String?
+    var spokenLanguage: SpokenLanguage?
+    var hiScript: ScriptPreference?
+    var knScript: ScriptPreference?
+}
+
+struct AppSettings: Codable, Equatable, Sendable {
+    var schemaVersion: Int
+    var theme: ThemePreference
+    var onboardingComplete: Bool
+    var rewriteEnabled: Bool
+    var saveHistory: Bool
+    var shortcut: String
+
+    static let `default` = AppSettings(
+        schemaVersion: 1,
+        theme: .dark,
+        onboardingComplete: false,
+        rewriteEnabled: false,
+        saveHistory: false,
+        shortcut: "Option"
+    )
+}
+
+struct GlossaryEntry: Codable, Equatable, Identifiable, Sendable {
+    var id: String { term }
+    var term: String
+    var note: String?
+}
+
+struct Glossary: Codable, Equatable, Sendable {
+    var schemaVersion: Int
+    var entries: [GlossaryEntry]
+
+    static let empty = Glossary(schemaVersion: 1, entries: [])
+}
+
+struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
+    var id: String
+    var createdAtUnix: UInt64
+    var appName: String?
+    var text: String
+}
+
+struct WorkerStatus: Codable, Equatable, Sendable {
+    var whisperCliPath: String?
+    var llamaCliPath: String?
+    var whisperAvailable: Bool
+    var llamaAvailable: Bool
+}
+
+struct ModelCompatibility: Codable, Equatable, Sendable {
+    var compatible: Bool
+    var reason: String?
+}
+
+struct ModelFileInfo: Codable, Equatable, Sendable {
+    var installName: String
+    var sizeBytes: UInt64
+    var sha256: String?
+    var url: String?
+}
+
+struct LicenseInfo: Codable, Equatable, Sendable {
+    var name: String
+    var url: String?
+    var notice: String?
+}
+
+struct ModelEntry: Codable, Equatable, Identifiable, Sendable {
+    var id: String
+    var kind: String
+    var displayName: String
+    var modelVersion: String
+    var license: LicenseInfo
+    var downloadSizeBytes: UInt64
+    var description: String?
+    var statusNote: String?
+    var contextTokens: Int?
+    var files: [ModelFileInfo]?
+
+    var licenseName: String { license.name }
+}
+
+struct LanguagePackInfo: Codable, Equatable, Identifiable, Sendable {
+    var id: String
+    var bcp47: String
+    var displayName: String?
+    var status: String?
+    var defaultOutputScript: String?
+    var optionalScript: String?
+}
+
+struct CatalogPayload: Codable, Equatable, Sendable {
+    var keyId: String
+    var sequence: UInt64
+    var models: [ModelEntry]
+    var languagePacks: [LanguagePackInfo]
+    var compatibility: [String: ModelCompatibility]
+}
+
+struct InstalledModelFile: Codable, Equatable, Sendable {
+    var installName: String
+    var blobSha256: String
+    var sizeBytes: UInt64
+}
+
+struct InstalledModel: Codable, Equatable, Identifiable, Sendable {
+    var id: String
+    var kind: String
+    var displayName: String
+    var modelVersion: String
+    var runtime: String
+    var promptTemplate: String?
+    var installedAtUnix: UInt64
+    var verifiedAtUnix: UInt64?
+    var files: [InstalledModelFile]
+    var licenseName: String
+    var contextTokens: Int?
+    var downloadSizeBytes: UInt64
+    var sourceUrl: String?
+}
+
+struct BootstrapPayload: Codable, Sendable {
+    var version: String
+    var dataDir: String
+    var tmpDir: String
+    var preferences: GlobalPreferences
+    var overrides: [String: AppOverride]
+    var appSettings: AppSettings
+    var glossary: Glossary
+    var history: [HistoryEntry]
+    var catalog: CatalogPayload
+    var installedModels: [InstalledModel]
+    var workerStatus: WorkerStatus
+}
+
+struct RenderWarning: Codable, Equatable, Sendable {
+    var code: String
+    var message: String
+}
+
+struct RenderErrorInfo: Codable, Equatable, Sendable {
+    var code: String
+    var message: String
+}
+
+struct RenderResult: Codable, Equatable, Sendable {
+    var status: String
+    var original: String
+    var rendered: String
+    var warnings: [RenderWarning]
+    var errors: [RenderErrorInfo]
+    var automaticInsertAllowed: Bool?
+    var fallbackAvailable: Bool?
+
+    var originalText: String { original }
+    var renderedText: String { rendered }
+    var detectedLanguage: String? { nil }
+}
+
+struct TranscriptionResponse: Codable, Sendable {
+    var text: String
+    var detectedLanguage: String?
+    var elapsedMs: UInt64
+    var modelId: String
+}
+
+struct HunkFlag: Codable, Equatable, Sendable {
+    var kind: String
+    var category: String?
+    var detail: String
+}
+
+struct DiffHunk: Codable, Equatable, Identifiable, Sendable {
+    var id: Int
+    var renderedStart: Int
+    var renderedEnd: Int
+    var rewriteStart: Int
+    var rewriteEnd: Int
+    var renderedText: String
+    var rewriteText: String
+    var flags: [HunkFlag]?
+    var sensitive: Bool?
+
+    var original: String { renderedText }
+    var proposed: String { rewriteText }
+}
+
+struct ProtectedChange: Codable, Equatable, Sendable {
+    var category: String
+    var kind: String
+    var renderedValue: String?
+    var rewriteValue: String?
+}
+
+struct ScriptViolation: Codable, Equatable, Sendable {
+    var script: String?
+    var message: String?
+}
+
+struct RewriteReview: Codable, Equatable, Sendable {
+    var rendered: String
+    var rewrite: String
+    var hunks: [DiffHunk]
+    var protectedChanges: [ProtectedChange]?
+    var scriptViolations: [ScriptViolation]?
+    var requiresExplicitCommit: Bool?
+
+    var renderedText: String { rendered }
+    var rewriteText: String { rewrite }
+}
+
+struct DownloadProgressEvent: Codable, Equatable, Sendable {
+    var jobId: String?
+    var modelId: String
+    var fileName: String?
+    var fileIndex: Int?
+    var fileCount: Int?
+    var bytesDone: UInt64?
+    var bytesTotal: UInt64?
+    var overallDone: UInt64?
+    var overallTotal: UInt64?
+    var state: String
+    var message: String?
+
+    var bytesDownloaded: UInt64? { overallDone ?? bytesDone }
+    var totalBytes: UInt64? { overallTotal ?? bytesTotal }
+}
+
+enum SessionStage: String, Equatable, Sendable {
+    case idle
+    case recording
+    case transcribing
+    case rendering
+    case inserting
+    case review
+    case ready
+    case error
+    case cancelled
+}
+
+enum DeliveryOutcome: String, Equatable, Sendable {
+    case pasted
+    case copied
+    case unconfirmed
+    case manualOnly
+}
+
+struct DeliveryReceipt: Equatable, Sendable {
+    var outcome: DeliveryOutcome
+    var pasted: Bool
+    var copiedToClipboard: Bool
+    var manualPasteRequired: Bool
+    var targetAppName: String?
+    var headline: String
+    var detail: String
+}
+
+struct ActiveSession: Equatable, Sendable {
+    var id: String
+    var stage: SessionStage
+    var triggerMode: String
+    var sourceAppId: String?
+    var sourceAppName: String?
+    var preferences: ResolvedPreferences
+    var rawTranscript: String
+    var detectedLanguage: String?
+    var elapsedMs: UInt64?
+    var renderResult: RenderResult?
+    var rewriteReview: RewriteReview?
+    var acceptedHunkIds: Set<Int>
+    var rewriteRunning: Bool
+    var rewriteError: String?
+    var receipt: DeliveryReceipt?
+    var errorMessage: String?
+}
+
+struct PermissionStatus: Equatable, Sendable {
+    var microphone: PermissionState
+    var accessibility: Bool
+    var inputMonitoring: Bool
+
+    enum PermissionState: String, Equatable, Sendable {
+        case granted
+        case denied
+        case notDetermined
+    }
+}
+
+enum SidebarDestination: String, CaseIterable, Identifiable {
+    case dictation
+    case languages
+    case models
+    case settings
+    case setup
+    case review
+
+    var id: String { rawValue }
+}
+
+struct ToastMessage: Equatable, Identifiable {
+    var id = UUID()
+    var headline: String
+    var detail: String?
+    var tone: Tone
+
+    enum Tone { case info, ok, warn, error }
+}
+
+func formatBytes(_ bytes: UInt64) -> String {
+    let formatter = ByteCountFormatter()
+    formatter.allowedUnits = [.useMB, .useGB, .useKB]
+    formatter.countStyle = .file
+    return formatter.string(fromByteCount: Int64(bytes))
+}

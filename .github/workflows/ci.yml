@@ -1,0 +1,62 @@
+name: ci
+
+# Pull-request / branch checks. No release credentials are used here.
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: macOS (Rust + native SwiftUI + policy tests)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Core, runtime, CLI, and FFI tests
+        run: cargo test --workspace
+
+      - name: Build hewn-ffi static library (macOS 13.0+)
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
+        run: cargo build -p hewn-ffi --release
+
+      - name: Native macOS delivery policy tests
+        run: ./apps/macos/Tests/run-tests.sh
+
+      - name: Build native SwiftUI app (release, arm64)
+        working-directory: apps/macos
+        run: swift build -c release --arch arm64
+
+  linux:
+    name: Linux (core + runtime tests + web build)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - run: npm ci
+
+      - name: Core, runtime and CLI tests
+        run: cargo test --workspace
+
+      - name: Release contract tests
+        run: npm run test:ui
+
+      - name: Type-check and build web frontend
+        run: npm run build:web

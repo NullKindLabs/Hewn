@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hewn glass concepts</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--foreground,#eceef4)}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible{outline:2px solid #8aadff;outline-offset:3px}
+.selector{display:flex;gap:7px;flex-wrap:wrap;margin:0 0 9px}
+.selector button,.states button{border:1px solid var(--border,#3a3e4e);background:var(--card,#242735);border-radius:8px;padding:7px 12px}
+.selector [aria-pressed=true],.states [aria-pressed=true]{background:var(--foreground,#eef0f8);color:var(--background,#191b24)}
+.scene{position:relative;isolation:isolate;overflow:hidden;border-radius:13px;padding:22px 27px 80px;min-height:425px;display:grid;place-items:center;
+background:radial-gradient(ellipse at 4% 6%,#7365c6,transparent 54%),linear-gradient(122deg,#232250 15%,#43548d 47%,#a97b93 100%)}
+.scene::before,.scene::after{content:"";position:absolute;z-index:-1;pointer-events:none}
+.scene::before{inset:26% -15% -42% -3%;transform:rotate(-17deg);border-radius:42% 75% 0 0;background:linear-gradient(130deg,#bd6f8d,#7959b1 38%,#273b78 76%);box-shadow:0 -18px 68px #44285c42}
+.scene::after{inset:-39% -35% 55% 38%;transform:rotate(24deg);border-radius:50%;background:linear-gradient(125deg,#516dbf,#bc8db4)}
+.scene[data-concept=frost]{background:linear-gradient(142deg,#2e55a7,#825cc5 47%,#e58eae)}
+.scene[data-concept=frost]::before{background:linear-gradient(135deg,#efa5ab,#ad69c5 48%,#6555c1)}
+.scene[data-concept=dock]{background:linear-gradient(160deg,#14274b,#37617e 48%,#90a6a6)}
+.scene[data-concept=dock]::before{background:linear-gradient(140deg,#34568b,#224b60 60%,#152b46)}
+.scene[data-concept=dock]::after{background:linear-gradient(130deg,#4d6aa6,#80b1ba)}
+.window{width:min(100%,575px);min-width:0;border:1px solid #ffffff3d;border-radius:15px;overflow:hidden;color:#f8f8ff;
+background:linear-gradient(135deg,#171825d9,#1c1d31a6);backdrop-filter:blur(27px) saturate(138%);box-shadow:0 24px 66px #16122378,inset 0 1px #fff2}
+.window[hidden]{display:none}
+.window.is-entering{animation:arrive .25s ease-out}
+@keyframes arrive{from{opacity:0;transform:translateY(5px) scale(.99)}to{opacity:1;transform:none}}
+.chrome{height:43px;display:flex;align-items:center;gap:7px;padding:0 15px;border-bottom:1px solid #ffffff16}
+.chrome i{display:block;width:8px;height:8px;border-radius:50%;background:#ff625d}.chrome i:nth-child(2){background:#f6be56}.chrome i:nth-child(3){background:#58c879}
+.chrome strong{font-size:12px;font-weight:660}.chrome .brand{width:20px;height:20px;margin-left:5px}
+.chrome .local{margin-left:auto;font-size:10px;color:#e1e3f4}
+.local::before{content:"";display:inline-block;width:5px;height:5px;border-radius:50%;background:#a9e3c2;margin-right:5px;vertical-align:2px}
+.app-body{display:grid;grid-template-columns:115px minmax(0,1fr)}
+.side{padding:13px 8px 14px;background:#0d0d171f;border-right:1px solid #ffffff15;font-size:11px;color:#c8c9dd}
+.side span{display:block;padding:8px 7px;margin-bottom:3px;border-radius:6px;white-space:nowrap}
+.side .selected{color:#fff;background:#fff2;box-shadow:inset 0 0 0 1px #fff2}
+.main{min-width:0;padding:20px 20px 18px}
+h1{font-size:27px;line-height:1.12;letter-spacing:-.045em;margin:0 0 7px}
+p{margin:0;color:#d3d4e6;font-size:12px;line-height:1.5}
+.shortcut{display:flex;align-items:center;gap:10px;margin:15px 0;padding:9px;border:1px solid #fff2;background:#0f11283b;border-radius:10px}
+kbd{font:600 13px -apple-system,BlinkMacSystemFont,sans-serif;display:inline-grid;place-items:center;min-width:34px;height:30px;background:#ffffff20;border:1px solid #fff4;border-radius:6px}
+.shortcut strong,.row strong{font-size:11px;display:block}
+.shortcut small,.row small{display:block;font-size:10px;color:#c8cce0}
+.primary{border:1px solid #ffffff6b;background:#d9e0ff;color:#202344;border-radius:7px;padding:6px 10px;font-size:11px;font-weight:700;white-space:nowrap}
+.shortcut .primary{margin-left:auto}
+.row{display:flex;align-items:center;justify-content:space-between;gap:8px;border-top:1px solid #fff2;padding:9px 0 2px}
+.row>span:last-child{font-size:10px;color:#e8ebff;text-align:right}
+.frost{width:min(100%,465px);color:#222039;background:linear-gradient(145deg,#fbf3ffbb,#dcd7ff9e);border-color:#fff9;box-shadow:0 24px 65px #45215164,inset 0 1px #fffd}
+.frost .chrome{border-color:#36224d20}.frost .chrome .local,.frost p,.frost .shortcut small,.frost .row small{color:#443a57}
+.frost .local::before{background:#347458}.frost .main{padding:19px 22px}.frost .shortcut{background:#fff4;border-color:#fff9}
+.frost kbd{background:#fffa;border-color:#fff}.frost .primary{background:#28264e;border-color:#534e7d;color:#fff}
+.frost .row{border-color:#3a245329}.frost .row>span:last-child{color:#342c53}
+.review-pair{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:13px 0}
+.sample{background:#fff5;border:1px solid #fff8;border-radius:8px;padding:9px;min-width:0}
+.sample strong{font-size:10px;display:block;margin-bottom:3px}.sample p{font-size:11px;color:#27223c;overflow-wrap:anywhere}
+.dock-window{width:min(100%,468px);background:linear-gradient(120deg,#111927ec,#142330b8)}
+.dock-window .main{padding:21px}
+.dock-window .shortcut{margin:14px 0 10px;background:#9ddaff12}
+.dock-actions{display:flex;gap:6px;flex-wrap:wrap}
+.dock-actions span{font-size:10px;color:#e3eff7;border:1px solid #ffffff2a;border-radius:6px;padding:5px 8px}
+.hud{position:absolute;bottom:17px;left:50%;transform:translateX(-50%);display:flex;align-items:center;justify-content:space-between;gap:11px;width:min(86%,315px);padding:9px 12px;border-radius:14px;color:#f8f9ff;
+background:#10131de0;border:1px solid #ffffff45;box-shadow:0 7px 25px #12122181;backdrop-filter:blur(16px)}
+.frost-scene .hud{border-radius:18px;background:#e9dfffde;color:#251d37;box-shadow:0 7px 24px #492f6d69}
+.dock-scene .hud{width:min(86%,254px);border-radius:22px;background:#0b1723ed}
+.hud-copy{min-width:0}.hud strong,.hud small{display:block}.hud strong{font-size:11px}.hud small{font-size:10px;opacity:.78}
+.signal{width:76px;height:33px;flex:none;position:relative;color:#b9ceff}
+.frost-scene .signal{color:#594394}.dock-scene .signal{color:#a5dfd7}
+.signal-art{position:absolute;inset:0;display:none}
+[data-signal=pixels] .pixels,[data-signal=ripple] .ripple,[data-signal=type] .type{display:block}
+.particle{position:absolute;left:0;top:0;width:2px;height:2px;border-radius:.4px;background:currentColor;color:inherit;opacity:var(--alpha);
+  transform:translate(var(--x),var(--y));transition:transform .38s cubic-bezier(.2,.75,.25,1),opacity .28s}
+.particle:nth-child(5n){color:#a9a5fc}.particle:nth-child(7n){color:#d4eaff}
+.frost-scene .particle:nth-child(5n),.frost-scene .particle:nth-child(7n){color:inherit}
+[data-state=listening] .particle{animation:drift 1.45s ease-in-out infinite alternate;animation-delay:var(--delay)}
+[data-state=transcribing] .particle{transform:translate(var(--line-x),var(--line-y));opacity:.95}
+[data-state=transcribing] .particle:nth-child(4n){animation:resolve 1.2s ease-in-out infinite}
+[data-state=ready] .particle{transform:translate(var(--check-x),var(--check-y));opacity:var(--check-alpha);color:#b5f0d3}
+[data-state=ready] .frost-scene .particle,.frost-scene[data-state=ready] .particle{color:#24603e}
+@keyframes drift{from{transform:translate(var(--x),var(--y));opacity:var(--alpha)}to{transform:translate(calc(var(--x) + var(--dx)),calc(var(--y) + var(--dy)));opacity:.82}}
+@keyframes resolve{50%{opacity:.42}}
+.ring{position:absolute;inset:50% auto auto 50%;width:var(--diameter);height:var(--diameter);transform:translate(-50%,-50%) scaleX(1.95);border:1px solid currentColor;border-radius:50%;opacity:var(--ring-opacity);transition:transform .35s,opacity .35s}
+[data-state=listening] .ring{animation:ring-breathe 1.8s ease-in-out infinite;animation-delay:var(--delay)}
+[data-state=transcribing] .ring{transform:translate(-50%,-50%) scaleX(2.5) scaleY(.24);animation:resolve 1.2s ease-in-out infinite;animation-delay:var(--delay)}
+[data-state=ready] .ring{transform:translate(-50%,-50%) scale(.68);opacity:.25}
+.ripple-core{position:absolute;left:34px;top:13px;width:8px;height:8px;border-radius:50%;background:currentColor;box-shadow:0 0 15px currentColor}
+[data-state=ready] .ripple-core{color:#b5f0d3;box-shadow:none}
+.frost-scene[data-state=ready] .ripple-core{color:#24603e}
+@keyframes ring-breathe{50%{transform:translate(-50%,-50%) scaleX(2.19) scaleY(.88);opacity:.25}}
+.type{font:600 14px/1 ui-monospace,monospace;letter-spacing:.04em}
+.glyph{font-style:normal;position:absolute;left:11px;top:9px;opacity:0;transform:translateY(5px);transition:opacity .2s,transform .2s}
+.glyph:nth-child(2){left:26px}.glyph:nth-child(3){left:41px}.glyph:nth-child(4){left:56px}
+[data-state=listening] .glyph{color:currentColor;animation:type-cue 1.6s ease-in-out infinite;animation-delay:var(--delay)}
+[data-state=transcribing] .glyph{opacity:.9;transform:none;animation:type-cue 1s ease-in-out infinite;animation-delay:var(--delay)}
+[data-state=ready] .glyph{opacity:0}
+.type-done{position:absolute;inset:9px 0 auto;text-align:center;opacity:0;transition:opacity .2s}
+[data-state=ready] .type-done{opacity:1;color:#b5f0d3}
+.frost-scene[data-state=ready] .type-done{color:#24603e}
+@keyframes type-cue{0%,12%{opacity:.35;transform:translateY(3px)}42%,78%{opacity:1;transform:none}100%{opacity:.55;transform:none}}
+.states{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:9px}.states span{font-size:11px;margin-right:4px}
+.states button{padding:5px 9px;font-size:11px}
+@media(max-width:520px){.scene{padding:18px 11px 78px;min-height:415px}.app-body{grid-template-columns:1fr}.side{display:none}.main,.frost .main,.dock-window .main{padding:15px}.review-pair{margin:9px 0}.selector button{padding:6px 9px}.shortcut{gap:6px}.chrome{padding:0 11px}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}[data-state=listening] .glyph{opacity:.9;transform:none}}
+</style>
+</head>
+<body>
+<main>
+  <nav class="selector" aria-label="Design concept">
+    <button type="button" data-choice="smoke" aria-pressed="true">Smoked Glass</button>
+    <button type="button" data-choice="frost" aria-pressed="false">Frosted Focus</button>
+    <button type="button" data-choice="dock" aria-pressed="false">Floating Dock</button>
+  </nav>
+  <section class="scene" data-concept="smoke" data-signal="pixels" data-state="listening" aria-label="Hewn concept preview">
+    <article class="window" data-window="smoke" aria-label="Smoked Glass concept">
+      <header class="chrome"><i></i><i></i><i></i><img class="brand" alt="" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjgwIDEyODAiPgogIDxyZWN0IHg9IjY0IiB5PSI2NCIgd2lkdGg9IjExNTIiIGhlaWdodD0iMTE1MiIgcng9IjI1NiIgZmlsbD0iIzAwMCIvPgogIDxwYXRoIGZpbGw9IiNmZmYiIGQ9Ik0yNzQgNzY1VjU2NmMwLTM1IDE2LTYxIDQ1LTgybDE1MS0xMDhjNDgtMzUgMTA4LTYgMTA4IDQ4djE1OGMwIDM4IDM1IDU0IDY5IDM0bDE1Ny0xMDVjMjUtMTcgMzYtMzkgMzYtNjR2LTE2YTcwIDcwIDAgMCAxIDE0MCAwdjMzNGE3MCA3MCAwIDAgMS0xNDAgMHYtNDdMNjUyIDgzNWMtNDQgMjgtMTAxLTItMTAxLTU1VjYzM2MwLTEzLTE0LTE4LTI1LTEwbC0xMDQgNzBjLTEyIDktMTkgMjMtMTkgMzh2MzRhNjQuNSA2NC41IDAgMCAxLTEyOSAwWiIvPgo8L3N2Zz4K"><strong>Hewn</strong><span class="local">On-device</span></header>
+      <div class="app-body">
+        <aside class="side"><span class="selected">Dictation</span><span>Languages</span><span>Local models</span><span>Settings</span></aside>
+        <div class="main">
+          <h1>Dictation</h1><p>Hold Option, speak, and release to paste.</p>
+          <div class="shortcut"><kbd>⌥</kbd><div><strong>Hold to talk</strong><small>Option</small></div><button type="button" class="primary" data-demo>Try recording</button></div>
+          <div class="row"><span><strong>Output</strong><small>Text appears at the original cursor</small></span><span>Paste automatically</span></div>
+          <div class="row"><span><strong>Speech model</strong><small>Installed on this Mac</small></span><span>Whisper Small</span></div>
+        </div>
+      </div>
+    </article>
+    <article class="window frost" data-window="frost" aria-label="Frosted Focus concept" hidden>
+      <header class="chrome"><i></i><i></i><i></i><img class="brand" alt="" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjgwIDEyODAiPgogIDxyZWN0IHg9IjY0IiB5PSI2NCIgd2lkdGg9IjExNTIiIGhlaWdodD0iMTE1MiIgcng9IjI1NiIgZmlsbD0iIzAwMCIvPgogIDxwYXRoIGZpbGw9IiNmZmYiIGQ9Ik0yNzQgNzY1VjU2NmMwLTM1IDE2LTYxIDQ1LTgybDE1MS0xMDhjNDgtMzUgMTA4LTYgMTA4IDQ4djE1OGMwIDM4IDM1IDU0IDY5IDM0bDE1Ny0xMDVjMjUtMTcgMzYtMzkgMzYtNjR2LTE2YTcwIDcwIDAgMCAxIDE0MCAwdjMzNGE3MCA3MCAwIDAgMS0xNDAgMHYtNDdMNjUyIDgzNWMtNDQgMjgtMTAxLTItMTAxLTU1VjYzM2MwLTEzLTE0LTE4LTI1LTEwbC0xMDQgNzBjLTEyIDktMTkgMjMtMTkgMzh2MzRhNjQuNSA2NC41IDAgMCAxLTEyOSAwWiIvPgo8L3N2Zz4K"><strong>Hewn</strong><span class="local">On-device</span></header>
+      <div class="main">
+        <h1>Review transcript</h1><p>Review the writing style before inserting.</p>
+        <div class="review-pair">
+          <div class="sample"><strong>Original</strong><p lang="hi">भाई कल meeting है।</p></div>
+          <div class="sample"><strong>Hinglish</strong><p lang="hi-Latn">Bhai kal meeting hai.</p></div>
+        </div>
+        <div class="shortcut"><kbd>⌥</kbd><div><strong>Hold to talk</strong><small>Dictate again</small></div><button type="button" class="primary" data-demo>Try recording</button></div>
+      </div>
+    </article>
+    <article class="window dock-window" data-window="dock" aria-label="Floating Dock concept" hidden>
+      <header class="chrome"><i></i><i></i><i></i><img class="brand" alt="" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjgwIDEyODAiPgogIDxyZWN0IHg9IjY0IiB5PSI2NCIgd2lkdGg9IjExNTIiIGhlaWdodD0iMTE1MiIgcng9IjI1NiIgZmlsbD0iIzAwMCIvPgogIDxwYXRoIGZpbGw9IiNmZmYiIGQ9Ik0yNzQgNzY1VjU2NmMwLTM1IDE2LTYxIDQ1LTgybDE1MS0xMDhjNDgtMzUgMTA4LTYgMTA4IDQ4djE1OGMwIDM4IDM1IDU0IDY5IDM0bDE1Ny0xMDVjMjUtMTcgMzYtMzkgMzYtNjR2LTE2YTcwIDcwIDAgMCAxIDE0MCAwdjMzNGE3MCA3MCAwIDAgMS0xNDAgMHYtNDdMNjUyIDgzNWMtNDQgMjgtMTAxLTItMTAxLTU1VjYzM2MwLTEzLTE0LTE4LTI1LTEwbC0xMDQgNzBjLTEyIDktMTkgMjMtMTkgMzh2MzRhNjQuNSA2NC41IDAgMCAxLTEyOSAwWiIvPgo8L3N2Zz4K"><strong>Hewn</strong><span class="local">On-device</span></header>
+      <div class="main">
+        <h1>Quick dictation</h1><p>Keep working in the app you’re already in.</p>
+        <div class="shortcut"><kbd>⌥</kbd><div><strong>Hold to talk</strong><small>Release to paste</small></div><button type="button" class="primary" data-demo>Try recording</button></div>
+        <div class="dock-actions"><span>Language · Auto</span><span>Hindi · Hinglish</span><span>Review · Off</span></div>
+      </div>
+    </article>
+    <div class="hud" role="status" aria-live="polite">
+      <div class="hud-copy"><strong id="status">Listening</strong><small id="hint">Release Option to transcribe</small></div>
+      <div class="signal" aria-hidden="true">
+        <div class="signal-art pixels"></div>
+        <div class="signal-art ripple">
+          <i class="ring" style="--diameter:12px;--ring-opacity:.8;--delay:0ms"></i>
+          <i class="ring" style="--diameter:21px;--ring-opacity:.58;--delay:-280ms"></i>
+          <i class="ring" style="--diameter:29px;--ring-opacity:.35;--delay:-560ms"></i>
+          <i class="ripple-core"></i>
+        </div>
+        <div class="signal-art type">
+          <i class="glyph" style="--delay:0ms">[</i>
+          <i class="glyph" style="--delay:-180ms">·</i>
+          <i class="glyph" style="--delay:-360ms">_</i>
+          <i class="glyph" style="--delay:-540ms">]</i>
+          <span class="type-done">✓</span>
+        </div>
+      </div>
+    </div>
+  </section>
+  <div class="states" aria-label="Recording motion"><span>Recording motion</span>
+    <button type="button" data-signal-choice="pixels" aria-pressed="true">Pixel Swarm</button>
+    <button type="button" data-signal-choice="ripple" aria-pressed="false">Glass Ripple</button>
+    <button type="button" data-signal-choice="type" aria-pressed="false">Type Pulse</button>
+  </div>
+  <div class="states" aria-label="Simulated overlay state"><span>Overlay preview</span>
+    <button type="button" data-state-choice="listening" aria-pressed="true">Listening</button>
+    <button type="button" data-state-choice="transcribing" aria-pressed="false">Transcribing</button>
+    <button type="button" data-state-choice="ready" aria-pressed="false">Inserted</button>
+  </div>
+</main>
+<script>
+const scene = document.querySelector('.scene');
+const designButtons = [...document.querySelectorAll('[data-choice]')];
+const stateButtons = [...document.querySelectorAll('[data-state-choice]')];
+const signalButtons = [...document.querySelectorAll('[data-signal-choice]')];
+const swarm = scene.querySelector('.pixels');
+const check = [[25,16],[28,19],[31,22],[34,25],[37,22],[40,19],[43,16],[46,13],[49,10],[52,7]];
+const swarmColumns = 15;
+const swarmRows = 5;
+for (let i = 0; i < swarmColumns * swarmRows; i++) {
+  const particle = document.createElement('i');
+  particle.className = 'particle';
+  const col = i % swarmColumns;
+  const row = Math.floor(i / swarmColumns);
+  const spread = Math.sqrt(1 - ((col - 7) / 8) ** 2);
+  const x = 9 + col * 4.05 + Math.sin(i * 2.4) * 1.5;
+  const y = 15.5 + (row - 2) * 5.2 * spread + Math.cos(i * 1.9) * 1.35;
+  const line = i % 3;
+  const indexInLine = Math.floor(i / 3);
+  const [checkX, checkY] = check[i] ?? [38, 16];
+  const vars = {
+    x: x + 'px', y: y + 'px', dx: (Math.cos(i * 1.9) * 3.4) + 'px', dy: (Math.sin(i * 2.1) * 2.8) + 'px',
+    alpha: .38 + ((i * 7) % 11) * .054, delay: (i * -67) + 'ms',
+    'line-x': (12 + indexInLine * (line === 2 ? 1.45 : 2.1)) + 'px',
+    'line-y': (8 + line * 8) + 'px',
+    'check-x': checkX + 'px', 'check-y': checkY + 'px', 'check-alpha': i < check.length ? 1 : 0
+  };
+  for (const [key, value] of Object.entries(vars)) particle.style.setProperty('--' + key, value);
+  swarm.append(particle);
+}
+signalButtons.forEach(button => button.addEventListener('click', () => {
+  scene.dataset.signal = button.dataset.signalChoice;
+  signalButtons.forEach(item => item.setAttribute('aria-pressed', item === button));
+}));
+const windows = document.querySelectorAll('[data-window]');
+const copy = {
+  listening: ['Listening', 'Release Option to transcribe'],
+  transcribing: ['Transcribing', 'Speech is processed on this Mac'],
+  ready: ['Inserted', 'The transcript is at your cursor']
+};
+let animationTimers = [];
+function clearDemo() {
+  animationTimers.forEach(clearTimeout);
+  animationTimers = [];
+}
+function selectState(next) {
+  scene.dataset.state = next;
+  document.getElementById('status').textContent = copy[next][0];
+  document.getElementById('hint').textContent = copy[next][1];
+  stateButtons.forEach(button => button.setAttribute('aria-pressed', button.dataset.stateChoice === next));
+}
+designButtons.forEach(button => button.addEventListener('click', () => {
+  const concept = button.dataset.choice;
+  scene.dataset.concept = concept;
+  scene.className = 'scene ' + concept + '-scene';
+  windows.forEach(window => {
+    window.hidden = window.dataset.window !== concept;
+    window.classList.toggle('is-entering', !window.hidden);
+  });
+  designButtons.forEach(item => item.setAttribute('aria-pressed', item === button));
+}));
+stateButtons.forEach(button => button.addEventListener('click', () => {
+  clearDemo();
+  selectState(button.dataset.stateChoice);
+}));
+document.querySelectorAll('[data-demo]').forEach(button => button.addEventListener('click', () => {
+  clearDemo();
+  selectState('listening');
+  animationTimers.push(setTimeout(() => selectState('transcribing'), 1050));
+  animationTimers.push(setTimeout(() => selectState('ready'), 2050));
+}));
+</script>
+</body>
+</html>
