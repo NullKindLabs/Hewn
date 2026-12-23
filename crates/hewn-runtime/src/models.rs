@@ -218,6 +218,16 @@ pub fn list_installed(paths: &HewnPaths) -> Vec<InstalledModel> {
     models
 }
 
+/// Curated multilingual speech model that is approved for the opt-in, one-pass English-only
+/// translation task. Imported or other speech models stay transcription-only.
+pub const ENGLISH_TRANSLATION_MODEL_ID: &str = "whisper-small-q5_1";
+
+pub fn supports_english_translation(model: &InstalledModel) -> bool {
+    model.kind == ModelKind::Speech
+        && model.id == ENGLISH_TRANSLATION_MODEL_ID
+        && model.source == ModelSource::Curated
+}
+
 /// Select the active model for a kind without letting user imports silently replace the
 /// curated default. Curated installs always take precedence (preferring Hewn's defaults, then
 /// the newest catalog sequence). If only user imports exist, the earliest-installed import stays

@@ -416,6 +416,19 @@ fn worker_threads() -> u32 {
         .clamp(2, 8) as u32
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SpeechTask {
+    Transcribe,
+    TranslateToEnglish,
+}
+
+impl Default for SpeechTask {
+    fn default() -> Self {
+        SpeechTask::Transcribe
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscriptionOutput {
@@ -475,25 +488,17 @@ fn clean_whisper_text(stdout: &str) -> String {
     joined.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Transcribe a 16 kHz mono 16-bit WAV file with whisper.cpp on CPU-only threads.
-/// Translation is never enabled; the language hint is one of Auto/en/es/fr/hi/kn.
-pub fn transcribe_wav(
-    whisper_cli: &Path,
+/// Build the whisper.cpp worker arguments for one captured speech task. `-l` always mirrors the
+/// captured spoken-language snapshot (including `auto`); `-tr` is added only for explicit
+/// `TranslateToEnglish` tasks.
+pub fn whisper_args(
     model_path: &Path,
     wav_path: &Path,
     language: SpokenLanguage,
-    timeout: Duration,
-    cancel: &AtomicBool,
-) -> Result<TranscriptionOutput, WorkerError> {
-    if !is_executable(whisper_cli) {
-        return Err(WorkerError::NotAvailable(format!(
-            "{} ({})",
-            WHISPER_BIN,
-            whisper_cli.display()
-        )));
-    }
-    let threads = worker_threads();
-    let args: Vec<String> = vec![
+    task: SpeechTask,
+    threads: u32,
+) -> Vec<String> {
+    let mut args: Vec<String> = vec![
         "-m".into(),
         model_path.display().to_string(),
         "-f".into(),
@@ -506,6 +511,53 @@ pub fn transcribe_wav(
         // `-np` is intentionally not passed: whisper.cpp logs the auto-detected language on
         // stderr, which we propagate as metadata. Stdout remains plain transcript text.
     ];
+    if task == SpeechTask::TranslateToEnglish {
+        args.push("-tr".into());
+    }
+    args
+}
+
+/// Transcribe a 16 kHz mono 16-bit WAV file with whisper.cpp on CPU-only threads.
+/// Translation is never enabled; the language hint is one of Auto/en/es/fr/hi/kn.
+pub fn transcribe_wav(
+    whisper_cli: &Path,
+    model_path: &Path,
+    wav_path: &Path,
+    language: SpokenLanguage,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<TranscriptionOutput, WorkerError> {
+    transcribe_wav_with_task(
+        whisper_cli,
+        model_path,
+        wav_path,
+        language,
+        SpeechTask::Transcribe,
+        timeout,
+        cancel,
+    )
+}
+
+/// Transcribe or explicitly translate a WAV file with whisper.cpp on CPU-only threads.
+/// `SpeechTask::TranslateToEnglish` adds whisper.cpp's `-tr` flag; `Transcribe` never does.
+pub fn transcribe_wav_with_task(
+    whisper_cli: &Path,
+    model_path: &Path,
+    wav_path: &Path,
+    language: SpokenLanguage,
+    task: SpeechTask,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<TranscriptionOutput, WorkerError> {
+    if !is_executable(whisper_cli) {
+        return Err(WorkerError::NotAvailable(format!(
+            "{} ({})",
+            WHISPER_BIN,
+            whisper_cli.display()
+        )));
+    }
+    let threads = worker_threads();
+    let args = whisper_args(model_path, wav_path, language, task, threads);
     let output = run_process(whisper_cli, &args, timeout, cancel)?;
     let detected_language = parse_detected_language(&output.stderr);
     let text = clean_whisper_text(&output.stdout);
@@ -622,6 +674,48 @@ mod tests {
         assert_eq!(parse_detected_language("read_audio_data: reading audio data\n"), None);
         assert_eq!(parse_detected_language("auto-detected language: (p = 0.1)"), None);
         assert_eq!(parse_detected_language("auto-detected language: <script>"), None);
+    }
+
+    fn whisper_lang_for(args: &[String]) -> Option<&str> {
+        args.windows(2)
+            .find(|pair| pair[0] == "-l")
+            .map(|pair| pair[1].as_str())
+    }
+
+    #[test]
+    fn whisper_args_keep_language_snapshot_and_only_add_tr_for_translation() {
+        let model = Path::new("/tmp/model.bin");
+        let wav = Path::new("/tmp/capture.wav");
+
+        let auto = whisper_args(model, wav, SpokenLanguage::Auto, SpeechTask::Transcribe, 4);
+        assert_eq!(whisper_lang_for(&auto), Some("auto"));
+        assert_eq!(auto.iter().filter(|a| a.as_str() == "-tr").count(), 0, "{auto:?}");
+        assert!(auto.iter().any(|a| a == "-nt"));
+
+        let fr = whisper_args(model, wav, SpokenLanguage::Fr, SpeechTask::Transcribe, 4);
+        assert_eq!(whisper_lang_for(&fr), Some("fr"));
+        assert_eq!(fr.iter().filter(|a| a.as_str() == "-tr").count(), 0, "{fr:?}");
+
+        let translated = whisper_args(model, wav, SpokenLanguage::Fr, SpeechTask::TranslateToEnglish, 4);
+        assert_eq!(whisper_lang_for(&translated), Some("fr"));
+        assert_eq!(translated.iter().filter(|a| a.as_str() == "-tr").count(), 1, "{translated:?}");
+
+        let auto_translated = whisper_args(model, wav, SpokenLanguage::Auto, SpeechTask::TranslateToEnglish, 4);
+        assert_eq!(whisper_lang_for(&auto_translated), Some("auto"));
+        assert_eq!(auto_translated.iter().filter(|a| a.as_str() == "-tr").count(), 1);
+    }
+
+    #[test]
+    fn speech_task_serializes_camel_case() {
+        assert_eq!(serde_json::to_string(&SpeechTask::Transcribe).unwrap(), "\"transcribe\"");
+        assert_eq!(
+            serde_json::to_string(&SpeechTask::TranslateToEnglish).unwrap(),
+            "\"translateToEnglish\""
+        );
+        assert_eq!(
+            serde_json::from_str::<SpeechTask>("\"translateToEnglish\"").unwrap(),
+            SpeechTask::TranslateToEnglish
+        );
     }
 
     #[cfg(target_os = "macos")]

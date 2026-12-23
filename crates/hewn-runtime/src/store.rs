@@ -361,6 +361,7 @@ mod tests {
                 spoken_language: Some(SpokenLanguage::Kn),
                 hi_script: None,
                 kn_script: Some(ScriptPreference::Romanized),
+                output_mode: None,
             },
         )
         .unwrap();
@@ -371,6 +372,73 @@ mod tests {
         assert_eq!(resolved.kn_script, ScriptPreference::Romanized);
         reset_app_override(&paths, "com.apple.TextEdit").unwrap();
         assert!(load_overrides(&paths).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn output_mode_persists_for_global_and_mode_only_override() {
+        use hewn_core::prefs::PreferenceOverride;
+        use hewn_core::OutputMode;
+        let paths = temp_root("output-mode");
+        let mut prefs = GlobalPreferences::default();
+        prefs.spoken_language = SpokenLanguage::Fr;
+        prefs.output_mode = Some(OutputMode::TranslateToEnglish);
+        save_preferences(&paths, &prefs).unwrap();
+        let raw = std::fs::read_to_string(paths.preferences_file()).unwrap();
+        assert!(raw.contains("\"outputMode\": \"translateToEnglish\""), "{raw}");
+        assert_eq!(load_preferences(&paths).unwrap(), prefs);
+
+        // An override containing only outputMode is non-empty and persists.
+        set_app_override(
+            &paths,
+            "com.apple.Notes",
+            Some("Notes".into()),
+            PreferenceOverride {
+                output_mode: Some(OutputMode::Plain),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let map = load_overrides(&paths).unwrap();
+        let saved = map.get("com.apple.Notes").expect("mode-only override persisted");
+        assert_eq!(saved.values.output_mode, Some(OutputMode::Plain));
+        assert!(saved.values.spoken_language.is_none());
+        assert!(saved.values.hi_script.is_none());
+        assert!(saved.values.kn_script.is_none());
+        let resolved = hewn_core::resolve_preferences(&prefs, &map, Some("com.apple.Notes"));
+        assert_eq!(resolved.output_mode, Some(OutputMode::Plain));
+        assert_eq!(resolved.hi_script, ScriptPreference::Native);
+        assert_eq!(resolved.kn_script, ScriptPreference::Native);
+        assert_eq!(resolved.spoken_language, SpokenLanguage::Fr);
+        let raw_over = std::fs::read_to_string(paths.overrides_file()).unwrap();
+        assert!(raw_over.contains("\"outputMode\": \"plain\""), "{raw_over}");
+
+        // Explicit mode toggling round-trips through update_global_preferences unchanged.
+        update_global_preferences(&paths, None, None, None).unwrap();
+        assert_eq!(load_preferences(&paths).unwrap().output_mode, Some(OutputMode::TranslateToEnglish));
+        let _ = std::fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn legacy_schema0_preferences_without_output_mode_migrate_and_newer_is_rejected() {
+        let paths = temp_root("legacy-mode");
+        paths.ensure().unwrap();
+        std::fs::write(
+            paths.preferences_file(),
+            r#"{"spokenLanguage":"hi","hiScript":"romanized","knScript":"native"}"#,
+        )
+        .unwrap();
+        let legacy = load_preferences(&paths).unwrap();
+        assert_eq!(legacy.schema_version, 1);
+        assert_eq!(legacy.output_mode, None);
+        assert_eq!(legacy.hi_script, ScriptPreference::Romanized);
+
+        std::fs::write(
+            paths.preferences_file(),
+            r#"{"schemaVersion":2,"spokenLanguage":"hi","hiScript":"native","knScript":"native","outputMode":"hinglish"}"#,
+        )
+        .unwrap();
+        assert!(matches!(load_preferences(&paths), Err(StoreError::Preferences(_))));
         let _ = std::fs::remove_dir_all(&paths.root);
     }
 

@@ -5,8 +5,7 @@ struct SettingsView: View {
     @State private var newOverrideAppId = ""
     @State private var newOverrideAppName = ""
     @State private var newOverrideLang: SpokenLanguage? = nil
-    @State private var newOverrideHi: ScriptPreference? = nil
-    @State private var newOverrideKn: ScriptPreference? = nil
+    @State private var newOverrideOutputMode: OutputMode? = nil
     @State private var newGlossaryTerm = ""
     @State private var newGlossaryNote = ""
 
@@ -113,6 +112,13 @@ struct SettingsView: View {
 
     // MARK: - Languages
 
+    private func saveOutputToggle(_ toggle: OutputModeToggle, _ isOn: Bool) {
+        let next = applyingOutputModeToggle(state.preferences, toggle: toggle, isOn: isOn)
+        // An off event for an already inactive toggle is a strict no-op.
+        guard next != state.preferences else { return }
+        state.savePreferences(next)
+    }
+
     private var languagesTab: some View {
         VStack(alignment: .leading, spacing: 18) {
             Text("Languages").font(.system(size: 24, weight: .semibold))
@@ -133,30 +139,66 @@ struct SettingsView: View {
                     }
                     .frame(maxWidth: 320)
 
-                    Text("One shared local multilingual speech model serves English, Spanish, French, and Hindi. Translation is disabled.")
+                    Text("One shared local multilingual speech model serves English, Spanish, French, and Hindi.")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
             }
 
-            GlassCard {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Write Hindi in English letters (Hinglish)")
+            // Output modes are mutually exclusive. Translate and Hinglish switches stay enabled
+            // so switching directly takes one click and one save.
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Translate")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+                    .tracking(0.6)
+                GlassCard {
+                    HStack(alignment: .top, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Translate to English")
                                 .font(.system(size: 13.5, weight: .semibold))
-                            Text("भाई कल meeting है → \(state.preferences.hiScript == .romanized ? "Bhai kal meeting hai" : "भाई कल meeting है")")
+                            HStack(spacing: 6) {
+                                Text("Target")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                                Text("To English")
+                                    .font(.system(size: 12, weight: .medium))
+                            }
+                            Text("Translates speech to English on this Mac using the local speech model.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { effectiveOutputMode(for: state.preferences) == .translateToEnglish },
+                            set: { on in saveOutputToggle(.translate, on) }
+                        ))
+                        .labelsHidden()
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Write in another script")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+                    .tracking(0.6)
+                GlassCard {
+                    HStack(alignment: .top, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Hinglish — Hindi in English letters")
+                                .font(.system(size: 13.5, weight: .semibold))
+                            Text("क्या कर रहे हो? → kya kar rahe ho?")
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
                         Toggle("", isOn: Binding(
-                            get: { state.preferences.hiScript == .romanized },
-                            set: { on in
-                                var next = state.preferences
-                                next.hiScript = on ? .romanized : .native
-                                state.savePreferences(next)
-                            }
+                            get: { effectiveOutputMode(for: state.preferences) == .hinglish },
+                            set: { on in saveOutputToggle(.hinglish, on) }
                         ))
                         .labelsHidden()
                     }
@@ -178,7 +220,7 @@ struct SettingsView: View {
                                 Text(ov.appId).font(.system(size: 11)).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Text("Lang: \(ov.spokenLanguage?.displayName ?? "Inherit") · HI: \(ov.hiScript?.rawValue ?? "Inherit")")
+                            Text("Lang: \(ov.spokenLanguage?.displayName ?? "Inherit") · Output: \(overrideOutputModeSummary(global: state.preferences, override: ov))")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(.secondary)
                             Button("Remove") { state.resetAppOverride(appId: ov.appId) }
@@ -188,24 +230,54 @@ struct SettingsView: View {
 
                     Divider().opacity(0.4)
 
-                    HStack(spacing: 8) {
-                        TextField("Bundle ID (e.g. com.apple.Notes)", text: $newOverrideAppId)
-                            .textFieldStyle(.roundedBorder)
-                        TextField("Display name", text: $newOverrideAppName)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 140)
-                        Button("Add") {
-                            let id = newOverrideAppId.trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard !id.isEmpty else { return }
-                            state.setAppOverride(AppOverride(
-                                appId: id,
-                                appName: newOverrideAppName.isEmpty ? nil : newOverrideAppName,
-                                spokenLanguage: newOverrideLang,
-                                hiScript: newOverrideHi ?? .romanized,
-                                knScript: newOverrideKn
-                            ))
-                            newOverrideAppId = ""
-                            newOverrideAppName = ""
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            TextField("Bundle ID (e.g. com.apple.Notes)", text: $newOverrideAppId)
+                                .textFieldStyle(.roundedBorder)
+                            TextField("Display name", text: $newOverrideAppName)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 140)
+                        }
+                        HStack(spacing: 12) {
+                            Picker("Spoken language override", selection: $newOverrideLang) {
+                                Text("Inherit").tag(SpokenLanguage?.none)
+                                ForEach(SpokenLanguage.allCases.filter { $0 != .kn }) { lang in
+                                    Text(lang.displayName).tag(SpokenLanguage?.some(lang))
+                                }
+                            }
+                            .frame(maxWidth: 230)
+
+                            Picker("Output mode override", selection: $newOverrideOutputMode) {
+                                Text("Inherit").tag(OutputMode?.none)
+                                Text("Plain transcription").tag(OutputMode?.some(.plain))
+                                Text("Translate to English").tag(OutputMode?.some(.translateToEnglish))
+                                Text("Hinglish").tag(OutputMode?.some(.hinglish))
+                            }
+                            .frame(maxWidth: 250)
+
+                            Spacer()
+
+                            Button("Add") {
+                                let id = newOverrideAppId.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !id.isEmpty else { return }
+                                guard newOverrideLang != nil || newOverrideOutputMode != nil else {
+                                    state.showToast("Choose an override", detail: "Pick a spoken language or an output mode; unset fields inherit global settings.", tone: .warn)
+                                    return
+                                }
+                                state.setAppOverride(AppOverride(
+                                    appId: id,
+                                    appName: newOverrideAppName.isEmpty ? nil : newOverrideAppName,
+                                    spokenLanguage: newOverrideLang,
+                                    hiScript: nil,
+                                    knScript: nil,
+                                    outputMode: newOverrideOutputMode
+                                ))
+                                newOverrideAppId = ""
+                                newOverrideAppName = ""
+                                newOverrideLang = nil
+                                newOverrideOutputMode = nil
+                            }
+                            .disabled(newOverrideAppId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
                 }

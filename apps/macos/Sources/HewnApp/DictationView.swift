@@ -129,7 +129,10 @@ struct DictationView: View {
             VStack(spacing: 0) {
                 statusRow(
                     title: "Output",
-                    value: "\(state.preferences.spokenLanguage.displayName) · HI \(state.preferences.hiScript == .romanized ? "Hinglish" : "Devanagari")",
+                    value: outputStatusSummary(
+                        spoken: state.preferences.spokenLanguage,
+                        mode: effectiveOutputMode(for: state.preferences)
+                    ),
                     badge: nil,
                     actionTitle: "Languages",
                     action: {

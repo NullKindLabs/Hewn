@@ -463,6 +463,30 @@ fn overrides_vec(map: &AppOverrideMap) -> Vec<AppOverride> {
     map.values().cloned().collect()
 }
 
+fn merge_stored_global_output_mode(
+    mut prefs: GlobalPreferences,
+    stored: Option<&GlobalPreferences>,
+) -> GlobalPreferences {
+    if prefs.output_mode.is_none() {
+        if let Some(mode) = stored.and_then(|s| s.output_mode) {
+            prefs.output_mode = Some(mode);
+        }
+    }
+    prefs
+}
+
+fn merge_stored_override_output_mode(
+    mut values: PreferenceOverride,
+    existing: Option<&AppOverride>,
+) -> PreferenceOverride {
+    if values.output_mode.is_none() {
+        if let Some(mode) = existing.and_then(|o| o.values.output_mode) {
+            values.output_mode = Some(mode);
+        }
+    }
+    values
+}
+
 #[tauri::command]
 fn set_preferences(state: State<'_, Arc<AppState>>, preferences: GlobalPreferences) -> Result<GlobalPreferences, String> {
     if preferences.schema_version != hewn_core::prefs::CURRENT_PREFS_SCHEMA {
@@ -470,6 +494,10 @@ fn set_preferences(state: State<'_, Arc<AppState>>, preferences: GlobalPreferenc
     }
     let mut prefs = preferences;
     prefs.schema_version = hewn_core::prefs::CURRENT_PREFS_SCHEMA;
+    // Legacy UI payloads do not include outputMode. Never silently erase an explicit mode
+    // saved by the native macOS app; only an explicit outputMode value changes it.
+    let stored = load_preferences(&state.paths).ok();
+    prefs = merge_stored_global_output_mode(prefs, stored.as_ref());
     save_preferences(&state.paths, &prefs).map_err(|e| e.to_string())?;
     state.lock().prefs = prefs.clone();
     Ok(prefs)
@@ -482,6 +510,13 @@ fn set_app_override_cmd(
     app_name: Option<String>,
     values: PreferenceOverride,
 ) -> Result<Vec<AppOverride>, String> {
+    // Preserve an explicit per-app outputMode saved by the native macOS app when the legacy
+    // UI sends only spokenLanguage / script fields. Reset still removes the whole record.
+    let existing = load_overrides(&state.paths).ok();
+    let values = merge_stored_override_output_mode(
+        values,
+        existing.as_ref().and_then(|map| map.get(app_id.trim())),
+    );
     let map = set_app_override(&state.paths, &app_id, app_name, values).map_err(|e| e.to_string())?;
     state.lock().overrides = map.clone();
     Ok(overrides_vec(&map))
@@ -3212,6 +3247,42 @@ mod tests {
         assert_eq!(ok.mode, ReceiptMode::ClipboardCopy);
         assert!(ok.copied_to_clipboard);
         assert_eq!(ok.clipboard_restored, None);
+    }
+
+    #[test]
+    fn legacy_preference_setters_preserve_stored_output_mode() {
+        use hewn_core::lang::OutputMode;
+
+        let mut incoming = GlobalPreferences::default();
+        incoming.spoken_language = SpokenLanguage::Fr;
+        let mut stored = GlobalPreferences::default();
+        stored.output_mode = Some(OutputMode::TranslateToEnglish);
+        let merged = merge_stored_global_output_mode(incoming, Some(&stored));
+        assert_eq!(merged.output_mode, Some(OutputMode::TranslateToEnglish));
+        assert_eq!(merged.spoken_language, SpokenLanguage::Fr);
+
+        let mut explicit = GlobalPreferences::default();
+        explicit.output_mode = Some(OutputMode::Plain);
+        assert_eq!(
+            merge_stored_global_output_mode(explicit, Some(&stored)).output_mode,
+            Some(OutputMode::Plain)
+        );
+
+        let existing = AppOverride {
+            app_id: "com.apple.Notes".into(),
+            app_name: None,
+            values: PreferenceOverride {
+                output_mode: Some(OutputMode::Hinglish),
+                ..Default::default()
+            },
+        };
+        let legacy_values = PreferenceOverride {
+            spoken_language: Some(SpokenLanguage::En),
+            ..Default::default()
+        };
+        let merged = merge_stored_override_output_mode(legacy_values, Some(&existing));
+        assert_eq!(merged.output_mode, Some(OutputMode::Hinglish));
+        assert_eq!(merged.spoken_language, Some(SpokenLanguage::En));
     }
 
     #[test]

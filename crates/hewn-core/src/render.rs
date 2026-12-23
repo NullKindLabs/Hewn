@@ -1267,6 +1267,7 @@ mod tests {
                     spoken_language: None,
                     hi_script: Some(ScriptPreference::Romanized),
                     kn_script: None,
+                    output_mode: None,
                 },
             },
         );
