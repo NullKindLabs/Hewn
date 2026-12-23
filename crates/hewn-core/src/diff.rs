@@ -548,7 +548,7 @@ fn script_words(
     let mut words: Vec<(String, usize, usize)> = Vec::new();
     let mut word_start: Option<usize> = None;
     let mut word_end = 0usize;
-    let mut flush = |start: usize, end: usize, words: &mut Vec<(String, usize, usize)>| {
+    let flush = |start: usize, end: usize, words: &mut Vec<(String, usize, usize)>| {
         let word = &text[start..end];
         if word.chars().any(is_target) && !excluded.iter().any(|(s, e)| start < *e && *s < end) {
             words.push((word.to_string(), start, end));

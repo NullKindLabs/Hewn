@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use hewn_core::packs::{file_sha256_hex, sha256_hex, ModelEntry, ModelFile, ModelKind};
+use hewn_core::packs::{file_sha256_hex, ModelEntry, ModelFile, ModelKind};
 use hewn_core::rewrite::PromptTemplate;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -731,6 +731,7 @@ pub fn curated_file_from_entry(file: &ModelFile) -> InstalledFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hewn_core::packs::sha256_hex;
     use crate::catalog::embedded_catalog;
 
     fn temp_paths(name: &str) -> HewnPaths {

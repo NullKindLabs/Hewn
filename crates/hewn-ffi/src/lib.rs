@@ -291,8 +291,6 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
                 kn_script: Option<ScriptPreference>,
                 #[serde(default)]
                 detected_language: Option<String>,
-                #[serde(default)]
-                model_id: Option<String>,
             }
             let req: RenderArgs = serde_json::from_value(args).map_err(|e| e.to_string())?;
             let global = load_preferences(&handle.paths).unwrap_or_default();

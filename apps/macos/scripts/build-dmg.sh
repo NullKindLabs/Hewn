@@ -6,27 +6,37 @@ MACOS_DIR="$ROOT/apps/macos"
 BUILD_DIR="$MACOS_DIR/dist"
 APP_BUNDLE="$BUILD_DIR/Hewn.app"
 DMG_STAGING="$BUILD_DIR/dmg-staging"
-DMG_PATH="$BUILD_DIR/Hewn_0.1.0_aarch64.dmg"
+VERSION="${HEWN_VERSION:-0.1.0-alpha.1}"
+DMG_NAME="Hewn-${VERSION}-macos-arm64-unsigned.dmg"
+ZIP_NAME="Hewn-${VERSION}-macos-arm64-unsigned.zip"
+DMG_PATH="$BUILD_DIR/$DMG_NAME"
+ZIP_PATH="$BUILD_DIR/$ZIP_NAME"
 WORKER_SRC="$ROOT/apps/desktop/src-tauri/resources/worker"
 ICON_SRC="$ROOT/apps/desktop/src-tauri/icons/icon.icns"
 
-echo "==> Building hewn-ffi static library (release)..."
+echo "==> Building hewn-ffi static library (release, macOS 13.0+)..."
 if [[ -f "$HOME/.cargo/env" ]]; then
   source "$HOME/.cargo/env"
 fi
-cargo build --manifest-path "$ROOT/Cargo.toml" -p hewn-ffi --release
+MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --manifest-path "$ROOT/Cargo.toml" -p hewn-ffi --release
 
-echo "==> Building native SwiftUI HewnApp (release)..."
+echo "==> Building native SwiftUI HewnApp (release, arm64)..."
 cd "$MACOS_DIR"
 swift build -c release --arch arm64
 BIN_PATH="$(swift build -c release --arch arm64 --show-bin-path)/Hewn"
 
 echo "==> Assembling Hewn.app..."
-rm -rf "$APP_BUNDLE" "$DMG_STAGING" "$DMG_PATH"
+rm -rf "$APP_BUNDLE" "$DMG_STAGING" "$DMG_PATH" "$ZIP_PATH" "$DMG_PATH.sha256" "$ZIP_PATH.sha256" "$BUILD_DIR/SHA256SUMS"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources/worker"
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/Hewn"
 chmod +x "$APP_BUNDLE/Contents/MacOS/Hewn"
 cp "$MACOS_DIR/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
+
+if [[ -n "${HEWN_VERSION:-}" ]]; then
+  SHORT_VERSION="${VERSION%%-*}"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $SHORT_VERSION" "$APP_BUNDLE/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$APP_BUNDLE/Contents/Info.plist"
+fi
 
 if [[ -f "$ICON_SRC" ]]; then
   cp "$ICON_SRC" "$APP_BUNDLE/Contents/Resources/icon.icns"
@@ -43,7 +53,13 @@ echo "==> Ad-hoc signing Hewn.app..."
 codesign --force --deep --sign - "$APP_BUNDLE"
 codesign --verify --deep --strict "$APP_BUNDLE"
 
-echo "==> Creating Hewn_0.1.0_aarch64.dmg..."
+echo "==> Verifying binary linkage..."
+if otool -L "$APP_BUNDLE/Contents/MacOS/Hewn" | tail -n +2 | grep -vE '^\s+(/System/|/usr/lib/)'; then
+  echo "ERROR: Hewn binary links non-system libraries!" >&2
+  exit 1
+fi
+
+echo "==> Creating $DMG_NAME..."
 mkdir -p "$DMG_STAGING"
 cp -R "$APP_BUNDLE" "$DMG_STAGING/"
 ln -s /Applications "$DMG_STAGING/Applications"
@@ -53,9 +69,19 @@ hdiutil create \
   -ov \
   -format UDZO \
   "$DMG_PATH"
-
 rm -rf "$DMG_STAGING"
 
+echo "==> Creating $ZIP_NAME..."
+ditto -c -k --keepParent "$APP_BUNDLE" "$ZIP_PATH"
+
+echo "==> Writing SHA-256 checksums..."
+(
+  cd "$BUILD_DIR"
+  shasum -a 256 "$DMG_NAME" > "$DMG_NAME.sha256"
+  shasum -a 256 "$ZIP_NAME" > "$ZIP_NAME.sha256"
+  shasum -a 256 "$DMG_NAME" "$ZIP_NAME" > SHA256SUMS
+)
+
 echo "==> Done!"
-ls -lh "$APP_BUNDLE" "$DMG_PATH"
-shasum -a 256 "$DMG_PATH"
+ls -lh "$BUILD_DIR/$DMG_NAME" "$BUILD_DIR/$ZIP_NAME" "$BUILD_DIR/SHA256SUMS"
+cat "$BUILD_DIR/SHA256SUMS"

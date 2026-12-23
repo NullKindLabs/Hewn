@@ -6,24 +6,26 @@ This repository currently delivers the **Apple silicon macOS preview** first. Wi
 
 ## Mac preview artifacts
 
-No packaged app or DMG is installed on this Mac right now: local Hewn was uninstalled and native app/DMG bundling is deferred for the Smoked Glass redesign pass. After interactive checks are allowed again, rebuild locally:
+The Apple silicon macOS app is now a **native SwiftUI + AppKit** app (`apps/macos`) linked against the shared Rust core and local runtime via a C ABI bridge (`crates/hewn-ffi`). The cross-platform Tauri 2 + React shell (`apps/desktop`) is preserved for future Windows and Linux builds.
 
 ```bash
-npm run build:web
-cd apps/desktop && npx tauri build --bundles app,dmg
+./apps/macos/Tests/run-tests.sh
+./apps/macos/scripts/build-dmg.sh
 ```
 
-| Expected artifact after rebuild | Path |
+| Artifact (`HEWN_VERSION=0.1.0-alpha.1`) | Path |
 | --- | --- |
-| App bundle | `/Users/saishwaranand/Desktop/DESKTOP/projects/nullkind/Hewn/apps/desktop/src-tauri/target/release/bundle/macos/Hewn.app` |
-| Installable DMG | `/Users/saishwaranand/Desktop/DESKTOP/projects/nullkind/Hewn/apps/desktop/src-tauri/target/release/bundle/dmg/Hewn_0.1.0_aarch64.dmg` |
-| Local data folder (not touched by source builds) | `/Users/saishwaranand/Library/Application Support/dev.nullkind.hewn` |
+| App bundle | `apps/macos/dist/Hewn.app` |
+| Installable DMG | `apps/macos/dist/Hewn-0.1.0-alpha.1-macos-arm64-unsigned.dmg` |
+| Zipped app | `apps/macos/dist/Hewn-0.1.0-alpha.1-macos-arm64-unsigned.zip` |
+| Checksums | `apps/macos/dist/SHA256SUMS` |
+| Local data folder | `~/Library/Application Support/dev.nullkind.hewn` |
 
-The app/DMG are ad-hoc signed (`signingIdentity: "-"`) for local use only. They are not Developer ID signed or notarized, so Gatekeeper assessment (`spctl`) rejects the bundle until it is launched locally or notarized in the later stable milestone. Model weights are **not** inside the app or DMG; a fresh install starts with no weights and shows the explicit Download / Import flow in Setup and Local models.
+The app/DMG are ad-hoc signed (`-`) for alpha use and are not Developer ID notarized yet. Model weights are **not** inside the app or DMG; a fresh install starts with no weights and shows the explicit Download / Import flow in Setup and Local models.
 
 ### Actual shortcut and behavior
 
-- **Hold `⌘⇧Space` (Command + Shift + Space)** in any app, speak, then release. **Esc** cancels while recording or transcribing.
+- **Hold `⌥ Option`** alone in any app, speak, then release. Option combinations (like `⌥C`) cancel dictation and pass through untouched. **Esc** cancels while recording or transcribing.
 - Default behavior is Hex-style: clean render, **no preview, no confirmation**; the transcript is pasted once into the field that had focus when dictation started.
 - The recording overlay is a separate click-through window shown with `orderFrontRegardless`; it does not become key or activate Hewn. Its Smoked Glass HUD carries a 75-particle Pixel Swarm: particles drift using local RMS amplitude only while listening, resolve into three short text rows during transcription/rendering, and form a check mark **only after a confirmed insertion**. Copy (⌘V keycaps), unconfirmed/manual fallback, error and cancellation each have distinct static or animated states, and Reduce Motion holds every state still. The swarm polls `get_audio_level` only while recording and stops entirely under Reduce Motion.
 - Before recording, Hewn captures the frontmost app, focused Accessibility element and caret/selection range. Before pasting, it re-checks all three. It never pastes if the app, field or caret changed, the field is secure, Accessibility is unavailable, or rendering failed. In those cases the transcript is copied to the clipboard and the overlay/Review makes the manual `⌘V` step explicit.
@@ -44,7 +46,7 @@ Hewn shows live Microphone and Accessibility states in Setup, Home and Privacy, 
 1. Welcome → **Set up Hewn**.
 2. Permissions: grant Microphone and Accessibility (or continue; each missing item stays actionable on Home).
 3. Local models: download the required shared speech model (190.1 MB, MIT, `ggerganov/whisper.cpp`, SHA-256 pinned) and optionally import/download the optional rewrite model (270.6 MB, Apache-2.0, `SmolLM2-360M-Instruct-Q4_K_M`, SHA-256 pinned). Nothing downloads without pressing Download.
-4. Try it: hold `⌘⇧Space` in TextEdit or any text field. Or type text on Home to exercise the real offline renderer and Review without using the microphone.
+4. Try it: hold `⌥ Option` in TextEdit or any text field. Or type text on Dictation to exercise the real offline renderer and Review without using the microphone.
 
 The current UI implements the approved **Smoked Glass** design from `docs/hewn-glass-concepts.html`: an ambient indigo-dusk scene, a translucent smoked-glass window, a quiet sidebar (Dictation, Languages, Local models, Settings, Setup), compact shortcut/status rows, and the inline folded-wave mark. Dark is the default; persisted **System / Light / Dark** choices remain respected before first paint, with Light rendered as Frosted Focus (light frosted glass with indigo ink). Earlier Ardia-style sketches/screenshots are kept only as a historical checkpoint under `docs/design/`.
 
