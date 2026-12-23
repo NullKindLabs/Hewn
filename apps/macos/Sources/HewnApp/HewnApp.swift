@@ -142,19 +142,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func makeTemplateIcon(size: NSSize) -> NSImage {
         let image = NSImage(size: size)
         image.lockFocus()
-        let path = NSBezierPath()
-        let w = size.width
-        let h = size.height
-        path.move(to: NSPoint(x: w * 0.14, y: h * 0.28))
-        path.line(to: NSPoint(x: w * 0.30, y: h * 0.72))
-        path.line(to: NSPoint(x: w * 0.50, y: h * 0.42))
-        path.line(to: NSPoint(x: w * 0.70, y: h * 0.72))
-        path.line(to: NSPoint(x: w * 0.86, y: h * 0.28))
-        path.lineWidth = 2.1
-        path.lineCapStyle = .round
-        path.lineJoinStyle = .round
-        NSColor.black.setStroke()
-        path.stroke()
+        if let ctx = NSGraphicsContext.current?.cgContext {
+            ctx.translateBy(x: 0, y: size.height)
+            ctx.scaleBy(x: 1, y: -1)
+            let insetRect = CGRect(x: -1.6, y: -1.6, width: size.width + 3.2, height: size.height + 3.2)
+            let cgPath = FoldedWaveShape.buildPath(in: insetRect).cgPath
+            ctx.addPath(cgPath)
+            ctx.setFillColor(NSColor.black.cgColor)
+            ctx.fillPath()
+        }
         image.unlockFocus()
         return image
     }
