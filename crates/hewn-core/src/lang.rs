@@ -124,6 +124,37 @@ impl ScriptPreference {
     }
 }
 
+/// Mutually exclusive output modes. `Plain` and `TranslateToEnglish` write native scripts;
+/// `Hinglish` writes Hindi in Romanized Latin letters while keeping Kannada native.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OutputMode {
+    Plain,
+    TranslateToEnglish,
+    Hinglish,
+}
+
+impl OutputMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OutputMode::Plain => "plain",
+            OutputMode::TranslateToEnglish => "translateToEnglish",
+            OutputMode::Hinglish => "hinglish",
+        }
+    }
+
+    /// Effective script preferences for an explicit mode. Resolved atomically so legacy
+    /// `hiScript` / `knScript` fields on disk cannot make a mode contradictory.
+    pub fn scripts(self) -> (ScriptPreference, ScriptPreference) {
+        match self {
+            OutputMode::Plain | OutputMode::TranslateToEnglish => {
+                (ScriptPreference::Native, ScriptPreference::Native)
+            }
+            OutputMode::Hinglish => (ScriptPreference::Romanized, ScriptPreference::Native),
+        }
+    }
+}
+
 pub fn is_devanagari_letter(c: char) -> bool {
     matches!(c as u32, 0x0904..=0x0939 | 0x0958..=0x0961 | 0x0972..=0x097F | 0x1CD0..=0x1CFF)
 }

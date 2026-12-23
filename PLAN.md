@@ -87,6 +87,10 @@ Expose only the five rows below, even if the installed speech model knows more l
 
 ### Settings and session behavior
 
+### Settings and session behavior
+
+- **macOS preview exception — opt-in English-only Translate.** The default and launch contract keep translation disabled. The macOS preview exposes an explicit, off-by-default **Translate to English** output mode for dictation using the curated local multilingual Whisper Small weights. It is an English-only, one-pass Whisper translation: whisper.cpp returns one English stream with no separate source-language transcript, so Hewn cannot verify protected spans or glossary terms against the original words the way deterministic script rendering does. This is an explicit fidelity boundary, not a silent substitution. Translation runs in the same network-denied local worker with zero egress; no audio or text leaves the Mac, and the mode is mutually exclusive with Hinglish and Plain. Other translation targets remain out of scope.
+
 - **Spoken language** offers Auto and the five languages. Use transcription mode with translation disabled. An explicit selection guides recognition and still allows English words. If Auto reports an unsupported language or cannot identify speech reliably, offer review and a manual language selection. Never silently substitute English.
 - **Writing preferences** has independent switches for “Write Hindi in English letters” and “Write Kannada in English letters”. Show a live native and Romanized example next to each. Both default off. Changing one leaves the other and the spoken language untouched. Keep both available under Auto.
 - Persist a versioned global preference record with `spokenLanguage`, `hiScript` and `knScript`. Allow optional per-app overrides keyed by a stable app identifier, with each unset field inheriting its global value. Resolve once at shortcut press using the destination app, never the preview window. Use global settings if app identity is unavailable. Provide Reset to global. Changes apply to the next session.

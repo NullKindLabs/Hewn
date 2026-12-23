@@ -144,7 +144,9 @@ final class HewnBridge: @unchecked Sendable {
         hiScript: ScriptPreference? = nil,
         knScript: ScriptPreference? = nil,
         detectedLanguage: String? = nil,
-        modelId: String? = nil
+        modelId: String? = nil,
+        preferences: ResolvedPreferences? = nil,
+        task: SpeechTask? = nil
     ) throws -> RenderResult {
         struct Args: Encodable {
             let text: String
@@ -154,6 +156,8 @@ final class HewnBridge: @unchecked Sendable {
             let knScript: ScriptPreference?
             let detectedLanguage: String?
             let modelId: String?
+            let preferences: ResolvedPreferences?
+            let task: SpeechTask?
         }
         return try invoke(
             "render",
@@ -165,15 +169,28 @@ final class HewnBridge: @unchecked Sendable {
                     hiScript: hiScript,
                     knScript: knScript,
                     detectedLanguage: detectedLanguage,
-                    modelId: modelId
+                    modelId: modelId,
+                    preferences: preferences,
+                    task: task
                 )
             )
         )
     }
 
-    func transcribeWav(path: String, language: SpokenLanguage) throws -> TranscriptionResponse {
-        struct Args: Encodable { let wavPath: String; let language: SpokenLanguage }
-        return try invoke("transcribe_wav", argsData: encodeJSON(Args(wavPath: path, language: language)))
+    func transcribeWav(
+        path: String,
+        language: SpokenLanguage,
+        task: SpeechTask? = nil
+    ) throws -> TranscriptionResponse {
+        struct Args: Encodable {
+            let wavPath: String
+            let language: SpokenLanguage
+            let task: SpeechTask?
+        }
+        return try invoke(
+            "transcribe_wav",
+            argsData: encodeJSON(Args(wavPath: path, language: language, task: task))
+        )
     }
 
     func rewriteText(renderedText: String, preferences: ResolvedPreferences) throws -> RewriteReview {

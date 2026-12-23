@@ -32,7 +32,7 @@ final class AppState: ObservableObject {
     @Published var toast: ToastMessage?
     @Published var settingsTab: SettingsTab = .dictation
     @Published var isBusyModelOp = false
-    @Published var typedInput = "भाई कल meeting है, please join at 5 PM."
+    @Published var typedInput = "क्या कर रहे हो?"
     @Published var systemIsDark: Bool = AppState.detectSystemDark()
 
     enum SettingsTab: String, CaseIterable, Identifiable {
@@ -534,8 +534,13 @@ final class AppState: ObservableObject {
             resolvedFromApp: nil,
             spokenLanguageOverridden: false,
             hiScriptOverridden: false,
-            knScriptOverridden: false
+            knScriptOverridden: false,
+            outputMode: preferences.outputMode,
+            outputModeOverridden: false
         )
+        // Capture one immutable preference snapshot and derived speech task for the whole
+        // session. Changing settings mid-recording only applies to the next session.
+        let task = speechTask(for: resolved)
 
         let sessionId = UUID().uuidString
         currentSessionId = sessionId
@@ -557,7 +562,8 @@ final class AppState: ObservableObject {
                 rewriteRunning: false,
                 rewriteError: nil,
                 receipt: nil,
-                errorMessage: "Allow Microphone access in Setup or System Settings."
+                errorMessage: "Allow Microphone access in Setup or System Settings.",
+                task: task
             )
             setOverlayVisible(true)
             scheduleOverlayHide(sessionId: sessionId, delay: 3.2)
@@ -581,7 +587,8 @@ final class AppState: ObservableObject {
                 rewriteRunning: false,
                 rewriteError: nil,
                 receipt: nil,
-                errorMessage: "No local speech model installed. Download one in Local models."
+                errorMessage: "No local speech model installed. Download one in Local models.",
+                task: task
             )
             setOverlayVisible(true)
             scheduleOverlayHide(sessionId: sessionId, delay: 3.5)
@@ -606,7 +613,8 @@ final class AppState: ObservableObject {
                 rewriteRunning: false,
                 rewriteError: nil,
                 receipt: nil,
-                errorMessage: nil
+                errorMessage: nil,
+                task: task
             )
             setOverlayVisible(true)
         } catch {
@@ -626,7 +634,8 @@ final class AppState: ObservableObject {
                 rewriteRunning: false,
                 rewriteError: nil,
                 receipt: nil,
-                errorMessage: error.localizedDescription
+                errorMessage: error.localizedDescription,
+                task: task
             )
             setOverlayVisible(true)
             scheduleOverlayHide(sessionId: sessionId, delay: 3.5)
@@ -639,8 +648,13 @@ final class AppState: ObservableObject {
         let target = capturedTarget
         let tmpDirURL = URL(fileURLWithPath: tmpDir.isEmpty ? NSTemporaryDirectory() : tmpDir)
         let language = session.preferences.spokenLanguage
-        let wantsRewrite = appSettings.rewriteEnabled && rewriteModelInstalled != nil && workerStatus.llamaAvailable
         let prefs = session.preferences
+        let task = session.task ?? speechTask(for: prefs)
+        let outputMode = task == .translateToEnglish ? OutputMode.translateToEnglish : effectiveOutputMode(for: prefs)
+        let wantsRewrite = appSettings.rewriteEnabled
+            && rewriteModelInstalled != nil
+            && workerStatus.llamaAvailable
+            && outputMode == .plain
 
         audioLevel = 0
         session.stage = .transcribing
@@ -661,15 +675,17 @@ final class AppState: ObservableObject {
                 }
                 do {
                     wavURL = try recorder.stopAndWriteWav(in: tmpDirURL)
-                    let transcription = try bridge.transcribeWav(path: wavURL!.path, language: language)
+                    let transcription = try bridge.transcribeWav(
+                        path: wavURL!.path,
+                        language: language,
+                        task: task
+                    )
                     let renderResult = try bridge.render(
                         text: transcription.text,
-                        appId: target?.bundleId,
-                        spokenLanguage: prefs.spokenLanguage,
-                        hiScript: prefs.hiScript,
-                        knScript: prefs.knScript,
                         detectedLanguage: transcription.detectedLanguage,
-                        modelId: transcription.modelId
+                        modelId: transcription.modelId,
+                        preferences: prefs,
+                        task: task
                     )
                     return .success((transcription, renderResult))
                 } catch {
@@ -693,7 +709,11 @@ final class AppState: ObservableObject {
                 self.activeSession?.elapsedMs = transcription.elapsedMs
                 self.activeSession?.renderResult = renderResult
 
-                let route = decideDeliveryRoute(wantsRewrite: wantsRewrite, renderResult: renderResult)
+                let route = decideDeliveryRoute(
+                    wantsRewrite: wantsRewrite,
+                    renderResult: renderResult,
+                    outputMode: outputMode
+                )
                 switch route {
                 case .openReview(let runRewrite):
                     self.activeSession?.stage = .review
@@ -803,7 +823,12 @@ final class AppState: ObservableObject {
         guard !input.isEmpty else { return }
         do {
             let resolved = try bridge.resolvePreferences(appId: nil)
-            let result = try bridge.render(text: input)
+            let plan = typedPreviewPlan(for: resolved)
+            let result = try bridge.render(
+                text: input,
+                preferences: plan.preferences,
+                task: plan.task
+            )
             let id = UUID().uuidString
             currentSessionId = id
             activeSession = ActiveSession(
@@ -812,7 +837,7 @@ final class AppState: ObservableObject {
                 triggerMode: "typed",
                 sourceAppId: nil,
                 sourceAppName: "Typed test",
-                preferences: resolved,
+                preferences: plan.preferences,
                 rawTranscript: input,
                 detectedLanguage: result.detectedLanguage,
                 elapsedMs: nil,
@@ -822,7 +847,8 @@ final class AppState: ObservableObject {
                 rewriteRunning: false,
                 rewriteError: nil,
                 receipt: nil,
-                errorMessage: nil
+                errorMessage: nil,
+                task: plan.task
             )
             destination = .review
         } catch {
@@ -835,13 +861,16 @@ final class AppState: ObservableObject {
         do {
             session.preferences.hiScript = hi
             session.preferences.knScript = kn
-            session.renderResult = try bridge.render(
+            let task = session.task ?? speechTask(for: session.preferences)
+            let result = try bridge.render(
                 text: session.rawTranscript,
-                spokenLanguage: session.preferences.spokenLanguage,
                 hiScript: hi,
                 knScript: kn,
-                detectedLanguage: session.detectedLanguage
+                detectedLanguage: session.detectedLanguage,
+                preferences: session.preferences,
+                task: task
             )
+            session.renderResult = result
             session.rewriteReview = nil
             session.acceptedHunkIds = []
             activeSession = session

@@ -18,7 +18,7 @@ pub mod translit;
 pub const APP_NAME: &str = "Hewn";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub use lang::{ScriptPreference, SpokenLanguage};
+pub use lang::{OutputMode, ScriptPreference, SpokenLanguage};
 pub use translit::IndicScript;
 pub use prefs::{
     resolve_preferences, AppOverride, GlobalPreferences, PreferenceOverride, ResolvedPreferences,

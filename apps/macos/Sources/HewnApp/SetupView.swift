@@ -311,12 +311,12 @@ struct SetupView: View {
 
             GlassCard {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Test offline Hinglish rendering")
+                    Text("Test offline rendering")
                         .font(.system(size: 13.5, weight: .semibold))
                     TextField("Enter a sample sentence", text: $state.typedInput)
                         .textFieldStyle(.roundedBorder)
                     HStack {
-                        Text("Current Hindi script: \(state.preferences.hiScript.label(for: .hi))")
+                        Text("Current output: \(effectiveOutputMode(for: state.preferences).displayName)")
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                         Spacer()

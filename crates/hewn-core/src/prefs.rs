@@ -3,20 +3,23 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::lang::{ScriptPreference, SpokenLanguage};
+use crate::lang::{OutputMode, ScriptPreference, SpokenLanguage};
 
 /// Current schema version of the global preference record.
 pub const CURRENT_PREFS_SCHEMA: u32 = 1;
 
 /// Versioned global preference record. Field names mirror PLAN.md:
-/// `spokenLanguage`, `hiScript`, `knScript`.
+/// `spokenLanguage`, `hiScript`, `knScript`; `outputMode` is the optional mutually exclusive
+/// mode added later. When absent, legacy script behavior applies unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct GlobalPreferences {
     pub schema_version: u32,
     pub spoken_language: SpokenLanguage,
     pub hi_script: ScriptPreference,
     pub kn_script: ScriptPreference,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_mode: Option<OutputMode>,
 }
 
 impl Default for GlobalPreferences {
@@ -26,6 +29,7 @@ impl Default for GlobalPreferences {
             spoken_language: SpokenLanguage::Auto,
             hi_script: ScriptPreference::Native,
             kn_script: ScriptPreference::Native,
+            output_mode: None,
         }
     }
 }
@@ -49,6 +53,7 @@ impl GlobalPreferences {
             spoken_language,
             hi_script,
             kn_script,
+            output_mode: None,
         }
     }
 
@@ -94,11 +99,16 @@ pub struct PreferenceOverride {
     pub hi_script: Option<ScriptPreference>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kn_script: Option<ScriptPreference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_mode: Option<OutputMode>,
 }
 
 impl PreferenceOverride {
     pub fn is_empty(&self) -> bool {
-        self.spoken_language.is_none() && self.hi_script.is_none() && self.kn_script.is_none()
+        self.spoken_language.is_none()
+            && self.hi_script.is_none()
+            && self.kn_script.is_none()
+            && self.output_mode.is_none()
     }
 }
 
@@ -123,11 +133,15 @@ pub struct ResolvedPreferences {
     pub spoken_language: SpokenLanguage,
     pub hi_script: ScriptPreference,
     pub kn_script: ScriptPreference,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_mode: Option<OutputMode>,
     /// `Some(app_id)` when an override entry for that app was found; `None` means global.
     pub resolved_from_app: Option<String>,
     pub spoken_language_overridden: bool,
     pub hi_script_overridden: bool,
     pub kn_script_overridden: bool,
+    #[serde(default)]
+    pub output_mode_overridden: bool,
 }
 
 impl Default for ResolvedPreferences {
@@ -138,16 +152,24 @@ impl Default for ResolvedPreferences {
 
 impl ResolvedPreferences {
     pub fn global(prefs: &GlobalPreferences) -> Self {
-        Self {
+        let mut resolved = Self {
             schema_version: prefs.schema_version,
             spoken_language: prefs.spoken_language,
             hi_script: prefs.hi_script,
             kn_script: prefs.kn_script,
+            output_mode: prefs.output_mode,
             resolved_from_app: None,
             spoken_language_overridden: false,
             hi_script_overridden: false,
             kn_script_overridden: false,
+            output_mode_overridden: false,
+        };
+        if let Some(mode) = resolved.output_mode {
+            let (hi, kn) = mode.scripts();
+            resolved.hi_script = hi;
+            resolved.kn_script = kn;
         }
+        resolved
     }
 
     /// Used for per-session script switching in Review: changes only the copied session
@@ -180,6 +202,10 @@ pub fn resolve_preferences(
         resolved.spoken_language = v;
         resolved.spoken_language_overridden = true;
     }
+    if let Some(v) = over.values.output_mode {
+        resolved.output_mode = Some(v);
+        resolved.output_mode_overridden = true;
+    }
     if let Some(v) = over.values.hi_script {
         resolved.hi_script = v;
         resolved.hi_script_overridden = true;
@@ -187,6 +213,13 @@ pub fn resolve_preferences(
     if let Some(v) = over.values.kn_script {
         resolved.kn_script = v;
         resolved.kn_script_overridden = true;
+    }
+    // An explicit mode (global or app override) resolves both scripts atomically. When no
+    // mode is set anywhere, legacy hiScript / knScript resolution above applies unchanged.
+    if let Some(mode) = resolved.output_mode {
+        let (hi, kn) = mode.scripts();
+        resolved.hi_script = hi;
+        resolved.kn_script = kn;
     }
     resolved
 }
@@ -258,6 +291,7 @@ mod tests {
                     spoken_language: Some(SpokenLanguage::Kn),
                     hi_script: None, // inherits Romanized
                     kn_script: Some(ScriptPreference::Romanized),
+                    output_mode: None,
                 },
             },
         );
@@ -306,5 +340,153 @@ mod tests {
         assert!(json.contains("\"spokenLanguage\": \"kn\""));
         assert!(json.contains("\"hiScript\": \"romanized\""));
         assert!(json.contains("\"knScript\": \"native\""));
+        assert!(!json.contains("outputMode"), "unset outputMode is omitted: {json}");
+    }
+
+    #[test]
+    fn schema_v1_decode_without_output_mode_preserves_legacy_scripts() {
+        let legacy_both = r#"{"schemaVersion":1,"spokenLanguage":"hi","hiScript":"romanized","knScript":"romanized"}"#;
+        let decoded = GlobalPreferences::from_json_str(legacy_both).unwrap();
+        assert_eq!(decoded.output_mode, None);
+        assert_eq!(decoded.hi_script, ScriptPreference::Romanized);
+        assert_eq!(decoded.kn_script, ScriptPreference::Romanized);
+        let resolved = ResolvedPreferences::global(&decoded);
+        assert_eq!(resolved.output_mode, None);
+        assert_eq!(resolved.hi_script, ScriptPreference::Romanized);
+        assert_eq!(resolved.kn_script, ScriptPreference::Romanized);
+        assert!(!resolved.output_mode_overridden);
+    }
+
+    #[test]
+    fn output_mode_roundtrips_with_camel_case_wire_values() {
+        for (mode, wire) in [
+            (OutputMode::Plain, "plain"),
+            (OutputMode::TranslateToEnglish, "translateToEnglish"),
+            (OutputMode::Hinglish, "hinglish"),
+        ] {
+            let mut prefs = GlobalPreferences::default();
+            prefs.output_mode = Some(mode);
+            let json = prefs.to_json_string();
+            assert!(json.contains(&format!("\"outputMode\": \"{wire}\"")), "{json}");
+            let decoded = GlobalPreferences::from_json_str(&json).unwrap();
+            assert_eq!(decoded.output_mode, Some(mode));
+            // Legacy script fields are still written on disk.
+            assert!(json.contains("\"hiScript\""));
+            assert!(json.contains("\"knScript\""));
+        }
+    }
+
+    #[test]
+    fn explicit_mode_resolves_scripts_atomically_and_overrides_inherit() {
+        let mut global = GlobalPreferences::new(
+            SpokenLanguage::Auto,
+            ScriptPreference::Romanized, // deliberately conflicting legacy field
+            ScriptPreference::Romanized,
+        );
+        global.output_mode = Some(OutputMode::TranslateToEnglish);
+        let plain_global = ResolvedPreferences::global(&global);
+        assert_eq!(plain_global.output_mode, Some(OutputMode::TranslateToEnglish));
+        assert_eq!(plain_global.hi_script, ScriptPreference::Native);
+        assert_eq!(plain_global.kn_script, ScriptPreference::Native);
+
+        let mut overrides = AppOverrideMap::new();
+        overrides.insert(
+            "only.spoken".into(),
+            AppOverride {
+                app_id: "only.spoken".into(),
+                app_name: None,
+                values: PreferenceOverride {
+                    spoken_language: Some(SpokenLanguage::Fr),
+                    ..Default::default()
+                },
+            },
+        );
+        let spoken_only = resolve_preferences(&global, &overrides, Some("only.spoken"));
+        assert_eq!(spoken_only.spoken_language, SpokenLanguage::Fr);
+        assert_eq!(spoken_only.output_mode, Some(OutputMode::TranslateToEnglish));
+        assert!(!spoken_only.output_mode_overridden);
+        assert_eq!(spoken_only.hi_script, ScriptPreference::Native);
+
+        overrides.insert(
+            "explicit.plain".into(),
+            AppOverride {
+                app_id: "explicit.plain".into(),
+                app_name: None,
+                values: PreferenceOverride {
+                    output_mode: Some(OutputMode::Plain),
+                    hi_script: Some(ScriptPreference::Romanized),
+                    ..Default::default()
+                },
+            },
+        );
+        let explicit_plain = resolve_preferences(&global, &overrides, Some("explicit.plain"));
+        assert_eq!(explicit_plain.output_mode, Some(OutputMode::Plain));
+        assert!(explicit_plain.output_mode_overridden);
+        assert_eq!(explicit_plain.hi_script, ScriptPreference::Native);
+        assert_eq!(explicit_plain.kn_script, ScriptPreference::Native);
+
+        overrides.insert(
+            "explicit.hinglish".into(),
+            AppOverride {
+                app_id: "explicit.hinglish".into(),
+                app_name: None,
+                values: PreferenceOverride {
+                    output_mode: Some(OutputMode::Hinglish),
+                    ..Default::default()
+                },
+            },
+        );
+        let explicit_hinglish = resolve_preferences(&global, &overrides, Some("explicit.hinglish"));
+        assert_eq!(explicit_hinglish.output_mode, Some(OutputMode::Hinglish));
+        assert_eq!(explicit_hinglish.hi_script, ScriptPreference::Romanized);
+        assert_eq!(explicit_hinglish.kn_script, ScriptPreference::Native);
+        assert!(explicit_hinglish.output_mode_overridden);
+
+        // Explicit JSON null (or absent field) inherits the global output mode.
+        let null_mode_override: AppOverride = serde_json::from_str(
+            r#"{"appId":"null.mode","spokenLanguage":"es","outputMode":null}"#,
+        )
+        .unwrap();
+        overrides.insert("null.mode".into(), null_mode_override);
+        let null_inherited = resolve_preferences(&global, &overrides, Some("null.mode"));
+        assert_eq!(null_inherited.output_mode, Some(OutputMode::TranslateToEnglish));
+        assert!(!null_inherited.output_mode_overridden);
+        assert_eq!(null_inherited.spoken_language, SpokenLanguage::Es);
+        assert_eq!(null_inherited.hi_script, ScriptPreference::Native);
+
+        // Legacy global mode absent: override modes still resolve atomically.
+        let legacy_global = GlobalPreferences::new(
+            SpokenLanguage::Auto,
+            ScriptPreference::Romanized,
+            ScriptPreference::Romanized,
+        );
+        let legacy_plain = resolve_preferences(&legacy_global, &overrides, Some("explicit.plain"));
+        assert_eq!(legacy_plain.output_mode, Some(OutputMode::Plain));
+        assert_eq!(legacy_plain.hi_script, ScriptPreference::Native);
+        assert_eq!(legacy_plain.kn_script, ScriptPreference::Native);
+    }
+
+    #[test]
+    fn legacy_resolved_preferences_json_decodes_without_new_fields() {
+        let legacy = r#"{
+            "schemaVersion": 1,
+            "spokenLanguage": "auto",
+            "hiScript": "native",
+            "knScript": "native",
+            "resolvedFromApp": null,
+            "spokenLanguageOverridden": false,
+            "hiScriptOverridden": false,
+            "knScriptOverridden": false
+        }"#;
+        let resolved: ResolvedPreferences = serde_json::from_str(legacy).unwrap();
+        assert_eq!(resolved.output_mode, None);
+        assert!(!resolved.output_mode_overridden);
+    }
+
+    #[test]
+    fn null_output_mode_is_tolerated_when_decoding() {
+        let with_null = r#"{"schemaVersion":1,"spokenLanguage":"en","hiScript":"native","knScript":"native","outputMode":null}"#;
+        let decoded = GlobalPreferences::from_json_str(with_null).unwrap();
+        assert_eq!(decoded.output_mode, None);
     }
 }

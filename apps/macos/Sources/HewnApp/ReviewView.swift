@@ -61,19 +61,22 @@ struct ReviewView: View {
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
-                        // Session script switches (never mutate global prefs).
-                        GlassCard {
-                            HStack(spacing: 24) {
-                                Picker("Hindi", selection: hiBinding) {
-                                    Text("Devanagari").tag(ScriptPreference.native)
-                                    Text("Hinglish").tag(ScriptPreference.romanized)
-                                }
-                                .frame(width: 210)
+                        // Session script switches (never mutate global prefs). A translated
+                        // session has one English stream and no source transcript to re-render.
+                        if scriptSwitchEligible(for: session) {
+                            GlassCard {
+                                HStack(spacing: 24) {
+                                    Picker("Hindi", selection: hiBinding) {
+                                        Text("Devanagari").tag(ScriptPreference.native)
+                                        Text("Hinglish").tag(ScriptPreference.romanized)
+                                    }
+                                    .frame(width: 210)
 
-                                Spacer()
-                                Text("Applies to this session only")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text("Applies to this session only")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
 
@@ -107,7 +110,7 @@ struct ReviewView: View {
                                         .fixedSize(horizontal: false, vertical: true)
 
                                 case .rendered:
-                                    Text("RENDERED DRAFT")
+                                    Text(sessionIsEnglishTranslation(session) ? "ENGLISH TRANSLATION" : "RENDERED DRAFT")
                                         .font(.system(size: 11, weight: .bold))
                                         .tracking(1)
                                         .foregroundStyle(.secondary)

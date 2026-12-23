@@ -11,19 +11,24 @@ enum DeliveryRoute: Equatable, Sendable {
 /// Routes a rendered dictation result.
 ///
 /// Rules:
-/// - An explicit local rewrite always opens Review (rewrites require explicit approval).
 /// - Failed renders / render errors never yank the user into Hewn; copy the transcript and
 ///   leave the overlay non-activating.
+/// - An explicit local rewrite opens Review only in Plain mode. Translate to English and
+///   Hinglish always deliver directly (no automatic Review hijacking).
 /// - Clean renders and warning-only `needsReview` renders deliver directly at the cursor.
 /// - Unknown statuses fall back to direct delivery with a warning hint.
-func decideDeliveryRoute(wantsRewrite: Bool, renderResult: RenderResult) -> DeliveryRoute {
-    if wantsRewrite {
-        return .openReview(runRewrite: true)
-    }
+func decideDeliveryRoute(
+    wantsRewrite: Bool,
+    renderResult: RenderResult,
+    outputMode: OutputMode = .plain
+) -> DeliveryRoute {
     if renderResult.status == "failed" || !renderResult.errors.isEmpty {
         let reason = renderResult.errors.first?.message
             ?? "Rendering failed. Transcript copied; review in Hewn if needed."
         return .copyOnlyNoFocusSteal(text: renderResult.originalText, reason: reason)
+    }
+    if wantsRewrite && outputMode == .plain {
+        return .openReview(runRewrite: true)
     }
     if renderResult.status == "rendered" {
         return .directDeliver(text: renderResult.renderedText, hasWarning: !renderResult.warnings.isEmpty)
@@ -34,6 +39,37 @@ func decideDeliveryRoute(wantsRewrite: Bool, renderResult: RenderResult) -> Deli
         return .directDeliver(text: renderResult.renderedText, hasWarning: true)
     }
     return .directDeliver(text: renderResult.renderedText, hasWarning: true)
+}
+
+/// Typed preview always renders with the local deterministic renderer (`.transcribe` task,
+/// never speech inference). Translate mode previews its Plain scripts; Hinglish previews
+/// Hinglish; Plain previews Plain.
+func typedPreviewPlan(
+    for resolved: ResolvedPreferences
+) -> (preferences: ResolvedPreferences, task: SpeechTask) {
+    var prefs = resolved
+    switch effectiveOutputMode(for: resolved) {
+    case .translateToEnglish, .plain:
+        prefs.outputMode = .plain
+        prefs.hiScript = .native
+        prefs.knScript = .native
+    case .hinglish:
+        prefs.outputMode = .hinglish
+        prefs.hiScript = .romanized
+        prefs.knScript = .native
+    }
+    return (prefs, .transcribe)
+}
+
+/// A translated session returns one English stream from Whisper; there is no source transcript
+/// to re-render, so Review labels it as an English translation and hides script switching.
+func sessionIsEnglishTranslation(_ session: ActiveSession) -> Bool {
+    if let task = session.task { return task == .translateToEnglish }
+    return effectiveOutputMode(for: session.preferences) == .translateToEnglish
+}
+
+func scriptSwitchEligible(for session: ActiveSession) -> Bool {
+    !sessionIsEnglishTranslation(session)
 }
 
 enum ElementMatch: Equatable, Sendable {

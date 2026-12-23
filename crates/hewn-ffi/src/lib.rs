@@ -15,20 +15,22 @@ use hewn_core::glossary::Glossary;
 use hewn_core::insertion::{
     confirmed_paste_clipboard_flags, expected_text_after_paste, unconfirmed_paste_clipboard_flags,
 };
-use hewn_core::lang::{ScriptPreference, SpokenLanguage};
+use hewn_core::lang::{OutputMode, ScriptPreference, SpokenLanguage};
 use hewn_core::packs::{ModelKind, VerifiedCatalog};
 use hewn_core::prefs::{
     resolve_preferences, AppOverride, AppSettings, GlobalPreferences, ResolvedPreferences,
 };
 use hewn_core::render::{
-    render_transcript, PackVersions, RecognitionMetadata, RenderInput,
+    baseline_mappings, render_transcript, LexiconVersions, PackVersions, RecognitionMetadata,
+    RenderInput, RenderResult, RenderStatus,
 };
 use hewn_core::rewrite::{build_rewrite_prompt, PromptTemplate, REWRITE_DEADLINE_MS};
 use hewn_runtime::catalog::embedded_catalog;
 use hewn_runtime::download::{fetch_catalog_model, DownloadProgress, DownloadService};
 use hewn_runtime::models::{
     active_model_for, check_entry_compatibility, import_rewrite_model, import_speech_model,
-    list_installed, remove_model, rollback_model, verify_model,
+    list_installed, remove_model, rollback_model, supports_english_translation, verify_model,
+    InstalledModel, ENGLISH_TRANSLATION_MODEL_ID,
 };
 use hewn_runtime::paths::HewnPaths;
 use hewn_runtime::store::{
@@ -38,13 +40,157 @@ use hewn_runtime::store::{
 };
 use hewn_runtime::temp::cleanup_stale_files;
 use hewn_runtime::workers::{
-    rewrite_with_llama, transcribe_wav, WorkerStatus, LLAMA_BIN, LLAMA_FALLBACK_BIN, WHISPER_BIN,
+    rewrite_with_llama, transcribe_wav_with_task, SpeechTask, WorkerStatus, LLAMA_BIN,
+    LLAMA_FALLBACK_BIN, WHISPER_BIN,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 const TRANSCRIBE_TIMEOUT_SECS: u64 = 120;
 const MAX_HISTORY_ENTRIES: usize = 200;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RenderArgs {
+    text: String,
+    #[serde(default)]
+    app_id: Option<String>,
+    #[serde(default)]
+    spoken_language: Option<SpokenLanguage>,
+    #[serde(default)]
+    hi_script: Option<ScriptPreference>,
+    #[serde(default)]
+    kn_script: Option<ScriptPreference>,
+    #[serde(default)]
+    detected_language: Option<String>,
+    #[serde(default)]
+    preferences: Option<ResolvedPreferences>,
+    #[serde(default)]
+    task: Option<SpeechTask>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TranscribeArgs {
+    wav_path: String,
+    language: SpokenLanguage,
+    #[serde(default)]
+    task: Option<SpeechTask>,
+}
+
+/// Validate that an explicitly requested speech task matches the resolved output mode.
+/// A transcription can never be labeled as translated, and a translation task cannot run
+/// under a non-translation mode.
+fn resolve_render_task(
+    requested: Option<SpeechTask>,
+    output_mode: Option<OutputMode>,
+) -> Result<SpeechTask, String> {
+    match requested {
+        Some(SpeechTask::TranslateToEnglish) => {
+            if output_mode != Some(OutputMode::TranslateToEnglish) {
+                return Err(
+                    "Speech task translateToEnglish requires output mode translateToEnglish; refusing mismatched task/mode."
+                        .into(),
+                );
+            }
+            Ok(SpeechTask::TranslateToEnglish)
+        }
+        Some(SpeechTask::Transcribe) => {
+            if output_mode == Some(OutputMode::TranslateToEnglish) {
+                return Err(
+                    "Output mode translateToEnglish requires speech task translateToEnglish; refusing to label a transcription as translated."
+                        .into(),
+                );
+            }
+            Ok(SpeechTask::Transcribe)
+        }
+        None => match output_mode {
+            Some(OutputMode::TranslateToEnglish) => Ok(SpeechTask::TranslateToEnglish),
+            _ => Ok(SpeechTask::Transcribe),
+        },
+    }
+}
+
+/// Apply the resolved explicit mode scripts atomically, while still honoring old per-call
+/// script overrides (used for legacy callers and per-session Review script switching).
+fn prepare_render_preferences(
+    base: ResolvedPreferences,
+    task: SpeechTask,
+    spoken_language: Option<SpokenLanguage>,
+    hi_script: Option<ScriptPreference>,
+    kn_script: Option<ScriptPreference>,
+) -> ResolvedPreferences {
+    let mut prefs = base;
+    if task != SpeechTask::TranslateToEnglish {
+        if let Some(mode) = prefs.output_mode {
+            let (hi, kn) = mode.scripts();
+            if hi_script.is_none() {
+                prefs.hi_script = hi;
+            }
+            if kn_script.is_none() {
+                prefs.kn_script = kn;
+            }
+        }
+    }
+    if let Some(v) = spoken_language {
+        prefs.spoken_language = v;
+    }
+    if let Some(v) = hi_script {
+        prefs.hi_script = v;
+    }
+    if let Some(v) = kn_script {
+        prefs.kn_script = v;
+    }
+    prefs
+}
+
+fn ensure_translation_model(task: SpeechTask, model: &InstalledModel) -> Result<(), String> {
+    if task == SpeechTask::TranslateToEnglish && !supports_english_translation(model) {
+        return Err(format!(
+            "Translate to English is only supported with the curated {ENGLISH_TRANSLATION_MODEL_ID} speech model; installed model {} is transcription-only. Install {ENGLISH_TRANSLATION_MODEL_ID} in Local models or choose Plain transcription.",
+            model.id
+        ));
+    }
+    Ok(())
+}
+
+fn render_with_glossary(
+    text: String,
+    prefs: ResolvedPreferences,
+    task: SpeechTask,
+    detected_language: Option<String>,
+    engine_hint: Option<SpokenLanguage>,
+    glossary_terms: Vec<String>,
+) -> RenderResult {
+    let pack_versions = PackVersions::default();
+    if task == SpeechTask::TranslateToEnglish {
+        // One-pass Whisper translation returns one English stream with no source transcript.
+        // It is a clean identity result over the returned English text: no native-script
+        // mismatch warnings are invented from a source-language hint or detection label.
+        return RenderResult {
+            original: text.clone(),
+            rendered: text.clone(),
+            status: RenderStatus::Rendered,
+            mappings: baseline_mappings(&text, &[]),
+            warnings: Vec::new(),
+            errors: Vec::new(),
+            preferences: prefs,
+            pack_versions,
+            lexicon_versions: LexiconVersions::builtin(),
+            automatic_insert_allowed: true,
+            fallback_available: true,
+        };
+    }
+    let mut input = RenderInput::new(text, prefs);
+    input.metadata = RecognitionMetadata {
+        detected_language,
+        engine_hint,
+        detection_unknown: false,
+    };
+    input.glossary_terms = glossary_terms;
+    input.pack_versions = pack_versions;
+    render_transcript(&input)
+}
 
 struct EventSink {
     ctx: usize,
@@ -277,69 +423,54 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
         }
 
         "render" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct RenderArgs {
-                text: String,
-                #[serde(default)]
-                app_id: Option<String>,
-                #[serde(default)]
-                spoken_language: Option<SpokenLanguage>,
-                #[serde(default)]
-                hi_script: Option<ScriptPreference>,
-                #[serde(default)]
-                kn_script: Option<ScriptPreference>,
-                #[serde(default)]
-                detected_language: Option<String>,
-            }
             let req: RenderArgs = serde_json::from_value(args).map_err(|e| e.to_string())?;
-            let global = load_preferences(&handle.paths).unwrap_or_default();
-            let overrides = load_overrides(&handle.paths).unwrap_or_default();
-            let mut prefs = resolve_preferences(&global, &overrides, req.app_id.as_deref());
-            if let Some(lang) = req.spoken_language {
-                prefs.spoken_language = lang;
-            }
-            if let Some(hi) = req.hi_script {
-                prefs.hi_script = hi;
-            }
-            if let Some(kn) = req.kn_script {
-                prefs.kn_script = kn;
-            }
+            let base = match req.preferences.clone() {
+                Some(snapshot) => snapshot,
+                None => {
+                    let global = load_preferences(&handle.paths).unwrap_or_default();
+                    let overrides = load_overrides(&handle.paths).unwrap_or_default();
+                    resolve_preferences(&global, &overrides, req.app_id.as_deref())
+                }
+            };
+            let task = resolve_render_task(req.task, base.output_mode)?;
+            let prefs = prepare_render_preferences(
+                base,
+                task,
+                req.spoken_language,
+                req.hi_script,
+                req.kn_script,
+            );
             let glossary = load_glossary(&handle.paths).unwrap_or_default();
             let terms: Vec<String> = glossary.entries.into_iter().map(|e| e.term).collect();
-            let mut input = RenderInput::new(req.text, prefs);
-            input.glossary_terms = terms;
-            input.pack_versions = PackVersions::default();
-            input.metadata = RecognitionMetadata {
-                detected_language: req.detected_language,
-                engine_hint: req.spoken_language,
-                ..RecognitionMetadata::default()
-            };
-            let result = render_transcript(&input);
+            let result = render_with_glossary(
+                req.text,
+                prefs,
+                task,
+                req.detected_language,
+                req.spoken_language,
+                terms,
+            );
             Ok(serde_json::to_value(result).map_err(|e| e.to_string())?)
         }
 
         "transcribe_wav" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct TranscribeArgs {
-                wav_path: String,
-                language: SpokenLanguage,
-            }
             let req: TranscribeArgs = serde_json::from_value(args).map_err(|e| e.to_string())?;
+            let task = req.task.unwrap_or_default();
             let whisper_cli = handle
                 .find_worker(WHISPER_BIN)
                 .ok_or_else(|| "Bundled whisper-cli worker is missing".to_string())?;
             let model = active_model_for(&handle.paths, ModelKind::Speech)
                 .ok_or_else(|| "No local speech model is installed. Download or import one in Local models.".to_string())?;
+            ensure_translation_model(task, &model)?;
             let model_path = model.primary_path(&handle.paths).map_err(|e| e.to_string())?;
 
             handle.worker_cancel.store(false, Ordering::SeqCst);
-            let output = transcribe_wav(
+            let output = transcribe_wav_with_task(
                 &whisper_cli,
                 &model_path,
                 Path::new(&req.wav_path),
                 req.language,
+                task,
                 Duration::from_secs(TRANSCRIBE_TIMEOUT_SECS),
                 &handle.worker_cancel,
             )
@@ -350,6 +481,7 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
                 "detectedLanguage": output.detected_language,
                 "elapsedMs": output.elapsed_ms,
                 "modelId": model.id,
+                "task": task,
             }))
         }
 
@@ -661,5 +793,394 @@ pub extern "C" fn hewn_free_string(ptr: *mut c_char) {
     }
     unsafe {
         let _ = CString::from_raw(ptr);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hewn_core::prefs::AppOverrideMap;
+    use hewn_core::render::MappingKind;
+    use hewn_core::ScriptPreference;
+
+    fn resolved(mode: OutputMode) -> ResolvedPreferences {
+        let mut global = GlobalPreferences::default();
+        global.output_mode = Some(mode);
+        let overrides = AppOverrideMap::new();
+        resolve_preferences(&global, &overrides, None)
+    }
+
+    fn legacy_resolved(hi: ScriptPreference, kn: ScriptPreference) -> ResolvedPreferences {
+        ResolvedPreferences::global(&GlobalPreferences::new(
+            SpokenLanguage::Auto,
+            hi,
+            kn,
+        ))
+    }
+
+    #[test]
+    fn task_mode_mismatches_are_rejected() {
+        assert!(resolve_render_task(Some(SpeechTask::TranslateToEnglish), Some(OutputMode::Hinglish)).is_err());
+        assert!(resolve_render_task(Some(SpeechTask::TranslateToEnglish), Some(OutputMode::Plain)).is_err());
+        assert!(resolve_render_task(Some(SpeechTask::TranslateToEnglish), None).is_err());
+        let err = resolve_render_task(Some(SpeechTask::Transcribe), Some(OutputMode::TranslateToEnglish)).unwrap_err();
+        assert!(err.to_lowercase().contains("translated"), "{err}");
+        assert_eq!(
+            resolve_render_task(Some(SpeechTask::TranslateToEnglish), Some(OutputMode::TranslateToEnglish)).unwrap(),
+            SpeechTask::TranslateToEnglish
+        );
+        assert_eq!(
+            resolve_render_task(Some(SpeechTask::Transcribe), Some(OutputMode::Hinglish)).unwrap(),
+            SpeechTask::Transcribe
+        );
+        assert_eq!(resolve_render_task(None, Some(OutputMode::TranslateToEnglish)).unwrap(), SpeechTask::TranslateToEnglish);
+        assert_eq!(resolve_render_task(None, Some(OutputMode::Plain)).unwrap(), SpeechTask::Transcribe);
+        assert_eq!(resolve_render_task(None, None).unwrap(), SpeechTask::Transcribe);
+    }
+
+    #[test]
+    fn translation_returns_clean_identity_mapping_even_with_hi_hints() {
+        let prefs = resolved(OutputMode::TranslateToEnglish);
+        assert_eq!(prefs.output_mode, Some(OutputMode::TranslateToEnglish));
+        let result = render_with_glossary(
+            "Hello from the local model.".into(),
+            prefs,
+            SpeechTask::TranslateToEnglish,
+            Some("hi".into()),
+            Some(SpokenLanguage::Hi),
+            vec!["Hello".into()],
+        );
+        assert_eq!(result.original, "Hello from the local model.");
+        assert_eq!(result.rendered, result.original);
+        assert_eq!(result.status, RenderStatus::Rendered);
+        assert!(result.errors.is_empty());
+        assert!(result.warnings.is_empty(), "translation must not invent native-script warnings: {:?}", result.warnings);
+        assert!(result.automatic_insert_allowed);
+        assert!(result.fallback_available);
+        assert_eq!(result.preferences.output_mode, Some(OutputMode::TranslateToEnglish));
+        assert!(!result.mappings.is_empty());
+        for m in &result.mappings {
+            assert_eq!(&result.original[m.source_start..m.source_end], m.source_text);
+            assert_eq!(&result.rendered[m.output_start..m.output_end], m.output_text);
+        }
+    }
+
+    #[test]
+    fn hinglish_render_matches_fixture_and_preserves_protected_spans() {
+        let prefs = resolved(OutputMode::Hinglish);
+        assert_eq!(prefs.hi_script, ScriptPreference::Romanized);
+        assert_eq!(prefs.kn_script, ScriptPreference::Native);
+        let text = "भाई कल meeting है, send PR_42 to https://example.com at 5:30.";
+        let result = render_with_glossary(
+            text.into(),
+            prefs,
+            SpeechTask::Transcribe,
+            None,
+            None,
+            Vec::new(),
+        );
+        assert_eq!(result.status, RenderStatus::Rendered, "{:?}", result.errors);
+        assert_eq!(
+            result.rendered,
+            "bhai kal meeting hai, send PR_42 to https://example.com at 5:30."
+        );
+        let protected: Vec<&str> = result
+            .mappings
+            .iter()
+            .filter(|m| m.kind == MappingKind::Protected)
+            .map(|m| m.source_text.as_str())
+            .collect();
+        for expected in ["PR_42", "https://example.com", "5:30"] {
+            assert!(protected.contains(&expected), "missing protected {expected}: {protected:?}");
+        }
+        for expected in ["PR_42", "https://example.com", "5:30"] {
+            assert!(result.rendered.contains(expected));
+        }
+    }
+
+    #[test]
+    fn french_and_spanish_accents_are_retained() {
+        for (text, expected) in [("déjà, ça", "déjà, ça"), ("sí, mañana", "sí, mañana")] {
+            let result = render_with_glossary(
+                text.into(),
+                resolved(OutputMode::Plain),
+                SpeechTask::Transcribe,
+                None,
+                None,
+                Vec::new(),
+            );
+            assert_eq!(result.status, RenderStatus::Rendered);
+            assert_eq!(result.rendered, expected);
+            assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+            let legacy = render_with_glossary(
+                text.into(),
+                legacy_resolved(ScriptPreference::Romanized, ScriptPreference::Native),
+                SpeechTask::Transcribe,
+                None,
+                None,
+                Vec::new(),
+            );
+            assert_eq!(legacy.rendered, expected);
+            assert_eq!(legacy.status, RenderStatus::Rendered);
+        }
+    }
+
+    #[test]
+    fn prepared_preferences_apply_mode_atomically_but_allow_explicit_script_override() {
+        let mut base = resolved(OutputMode::Hinglish);
+        base.hi_script = ScriptPreference::Native; // simulate stale/conflicting legacy field
+        let hinglish = prepare_render_preferences(base.clone(), SpeechTask::Transcribe, None, None, None);
+        assert_eq!(hinglish.hi_script, ScriptPreference::Romanized);
+        assert_eq!(hinglish.kn_script, ScriptPreference::Native);
+
+        let session_switched = prepare_render_preferences(
+            base,
+            SpeechTask::Transcribe,
+            Some(SpokenLanguage::Fr),
+            Some(ScriptPreference::Native),
+            Some(ScriptPreference::Native),
+        );
+        assert_eq!(session_switched.spoken_language, SpokenLanguage::Fr);
+        assert_eq!(session_switched.hi_script, ScriptPreference::Native);
+        assert_eq!(session_switched.kn_script, ScriptPreference::Native);
+    }
+
+    fn fake_model(id: &str, source: hewn_runtime::models::ModelSource) -> InstalledModel {
+        use hewn_runtime::models::InstalledFile;
+        InstalledModel {
+            id: id.into(),
+            kind: ModelKind::Speech,
+            display_name: "Fake speech".into(),
+            model_version: "1".into(),
+            source,
+            runtime: "whisper-cli".into(),
+            prompt_template: None,
+            installed_at_unix: 1,
+            verified_at_unix: None,
+            manifest_sequence: None,
+            files: vec![InstalledFile {
+                install_name: "m.bin".into(),
+                blob_sha256: "a".repeat(64),
+                size_bytes: 1,
+                source_name: "m.bin".into(),
+            }],
+            license_name: "MIT".into(),
+            context_tokens: None,
+            download_size_bytes: 1,
+            source_url: None,
+        }
+    }
+
+    #[test]
+    fn translation_model_gate_accepts_only_curated_whisper_small_q5_1() {
+        use hewn_runtime::models::ModelSource;
+        assert!(ensure_translation_model(
+            SpeechTask::Transcribe,
+            &fake_model("imported-speech-abc", ModelSource::Imported)
+        )
+        .is_ok());
+        let ok = fake_model("whisper-small-q5_1", ModelSource::Curated);
+        assert!(ensure_translation_model(SpeechTask::TranslateToEnglish, &ok).is_ok());
+        let err = ensure_translation_model(
+            SpeechTask::TranslateToEnglish,
+            &fake_model("imported-speech-deadbeef", ModelSource::Imported),
+        )
+        .unwrap_err();
+        assert!(err.contains("whisper-small-q5_1"), "{err}");
+        assert!(err.to_lowercase().contains("translate to english"), "{err}");
+        // Same id marked imported is still not the curated model.
+        let imported_same_id = fake_model("whisper-small-q5_1", ModelSource::Imported);
+        assert!(ensure_translation_model(SpeechTask::TranslateToEnglish, &imported_same_id).is_err());
+    }
+
+    #[test]
+    fn old_transcribe_args_default_to_transcribe_task() {
+        let old: TranscribeArgs = serde_json::from_value(serde_json::json!({
+            "wavPath": "/tmp/a.wav",
+            "language": "auto"
+        }))
+        .unwrap();
+        assert!(old.task.is_none());
+        assert_eq!(old.task.unwrap_or_default(), SpeechTask::Transcribe);
+
+        let new: RenderArgs = serde_json::from_value(serde_json::json!({
+            "text": "hello",
+            "task": "translateToEnglish"
+        }))
+        .unwrap();
+        assert_eq!(new.task, Some(SpeechTask::TranslateToEnglish));
+    }
+
+    #[cfg(target_os = "macos")]
+    fn temp_handle(name: &str, model_id: &str, source: hewn_runtime::models::ModelSource) -> (HewnHandle, PathBuf) {
+        use hewn_runtime::models::InstalledFile;
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "hewn-ffi-test-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let paths = HewnPaths::new(root.join("data"));
+        paths.ensure().unwrap();
+        let worker_dir = root.join("worker");
+        std::fs::create_dir_all(&worker_dir).unwrap();
+        let whisper = worker_dir.join("whisper-cli");
+        std::fs::write(&whisper, "#!/bin/sh\nprintf 'Bonjour le monde\\n'\n").unwrap();
+        std::fs::set_permissions(&whisper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let sha = "a".repeat(64);
+        let bytes = b"fake model bytes";
+        std::fs::write(paths.blob_path(&sha), bytes).unwrap();
+        let model = InstalledModel {
+            id: model_id.into(),
+            kind: ModelKind::Speech,
+            display_name: "Fake".into(),
+            model_version: "1".into(),
+            source,
+            runtime: "whisper-cli".into(),
+            prompt_template: None,
+            installed_at_unix: 1,
+            verified_at_unix: None,
+            manifest_sequence: Some(1),
+            files: vec![InstalledFile {
+                install_name: "m.bin".into(),
+                blob_sha256: sha,
+                size_bytes: bytes.len() as u64,
+                source_name: "m.bin".into(),
+            }],
+            license_name: "MIT".into(),
+            context_tokens: None,
+            download_size_bytes: bytes.len() as u64,
+            source_url: None,
+        };
+        let record_path = paths.installed_record_path(model_id).unwrap();
+        std::fs::write(&record_path, serde_json::to_string(&model).unwrap()).unwrap();
+        let handle = HewnHandle {
+            paths,
+            worker_dir: Some(worker_dir),
+            download_service: DownloadService::approved(),
+            download_cancel: Arc::new(AtomicBool::new(false)),
+            worker_cancel: Arc::new(AtomicBool::new(false)),
+            sink: Arc::new(Mutex::new(EventSink { ctx: 0, cb: None })),
+        };
+        (handle, root)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn old_ffi_transcribe_request_still_transcribes_and_translation_is_gated() {
+        use hewn_runtime::models::ModelSource;
+        let (handle, root) = temp_handle("old-transcribe", "whisper-small-q5_1", ModelSource::Curated);
+        // Old request with no task field defaults to Transcribe and returns task metadata.
+        let legacy = dispatch(
+            &handle,
+            "transcribe_wav",
+            serde_json::json!({"wavPath": "/tmp/does-not-exist.wav", "language": "fr"}),
+        )
+        .expect("legacy transcribe request works");
+        assert_eq!(legacy["text"], "Bonjour le monde");
+        assert_eq!(legacy["task"], "transcribe");
+        assert_eq!(legacy["modelId"], "whisper-small-q5_1");
+
+        let translated = dispatch(
+            &handle,
+            "transcribe_wav",
+            serde_json::json!({
+                "wavPath": "/tmp/does-not-exist.wav",
+                "language": "fr",
+                "task": "translateToEnglish"
+            }),
+        )
+        .expect("curated model translation request works");
+        assert_eq!(translated["task"], "translateToEnglish");
+        assert_eq!(translated["text"], "Bonjour le monde");
+        drop(handle);
+        let _ = std::fs::remove_dir_all(&root);
+
+        let (imported_handle, imported_root) =
+            temp_handle("imported-translate", "imported-speech-deadbeef", ModelSource::Imported);
+        let old_still_works = dispatch(
+            &imported_handle,
+            "transcribe_wav",
+            serde_json::json!({"wavPath": "/tmp/does-not-exist.wav", "language": "auto"}),
+        )
+        .expect("imported model still transcribes");
+        assert_eq!(old_still_works["task"], "transcribe");
+        let rejected = dispatch(
+            &imported_handle,
+            "transcribe_wav",
+            serde_json::json!({
+                "wavPath": "/tmp/does-not-exist.wav",
+                "language": "auto",
+                "task": "translateToEnglish"
+            }),
+        )
+        .unwrap_err();
+        assert!(rejected.contains("whisper-small-q5_1"), "{rejected}");
+        drop(imported_handle);
+        let _ = std::fs::remove_dir_all(&imported_root);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn ffi_render_translation_and_mode_mismatch_paths() {
+        let (handle, root) = temp_handle("render-mode", "whisper-small-q5_1", hewn_runtime::models::ModelSource::Curated);
+        // Explicit resolved preferences with translate mode and task returns identity mapping,
+        // even when the source hint/detected language is Hindi.
+        let prefs = resolved(OutputMode::TranslateToEnglish);
+        let data = dispatch(
+            &handle,
+            "render",
+            serde_json::json!({
+                "text": "Hello world",
+                "spokenLanguage": "hi",
+                "detectedLanguage": "hi",
+                "preferences": prefs,
+                "task": "translateToEnglish"
+            }),
+        )
+        .unwrap();
+        assert_eq!(data["original"], "Hello world");
+        assert_eq!(data["rendered"], "Hello world");
+        assert_eq!(data["status"], "rendered");
+        assert_eq!(data["warnings"].as_array().map(Vec::len), Some(0));
+
+        let mismatch = dispatch(
+            &handle,
+            "render",
+            serde_json::json!({
+                "text": "Hello world",
+                "preferences": resolved(OutputMode::Hinglish),
+                "task": "translateToEnglish"
+            }),
+        )
+        .unwrap_err();
+        assert!(mismatch.to_lowercase().contains("mismatch") || mismatch.contains("requires"), "{mismatch}");
+
+        let mismatch2 = dispatch(
+            &handle,
+            "render",
+            serde_json::json!({
+                "text": "Hello world",
+                "preferences": resolved(OutputMode::TranslateToEnglish),
+                "task": "transcribe"
+            }),
+        )
+        .unwrap_err();
+        assert!(mismatch2.contains("translateToEnglish"), "{mismatch2}");
+
+        // Old argument path (no preferences/task) keeps working against stored legacy prefs.
+        let old = dispatch(
+            &handle,
+            "render",
+            serde_json::json!({"text": "déjà, ça", "hiScript": "romanized", "knScript": "native"}),
+        )
+        .unwrap();
+        assert_eq!(old["rendered"], "déjà, ça");
+        assert_eq!(old["status"], "rendered");
+        drop(handle);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -39,6 +39,25 @@ enum ScriptPreference: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+enum OutputMode: String, Codable, Equatable, Sendable {
+    case plain
+    case translateToEnglish
+    case hinglish
+
+    var displayName: String {
+        switch self {
+        case .plain: return "Plain"
+        case .translateToEnglish: return "Translate to English"
+        case .hinglish: return "Hinglish"
+        }
+    }
+}
+
+enum SpeechTask: String, Codable, Equatable, Sendable {
+    case transcribe
+    case translateToEnglish
+}
+
 enum ThemePreference: String, Codable, CaseIterable, Identifiable, Sendable {
     case dark
     case light
@@ -68,12 +87,14 @@ struct GlobalPreferences: Codable, Equatable, Sendable {
     var spokenLanguage: SpokenLanguage
     var hiScript: ScriptPreference
     var knScript: ScriptPreference
+    var outputMode: OutputMode? = nil
 
     static let `default` = GlobalPreferences(
         schemaVersion: 1,
         spokenLanguage: .auto,
         hiScript: .native,
-        knScript: .native
+        knScript: .native,
+        outputMode: nil
     )
 }
 
@@ -86,6 +107,8 @@ struct ResolvedPreferences: Codable, Equatable, Sendable {
     var spokenLanguageOverridden: Bool
     var hiScriptOverridden: Bool
     var knScriptOverridden: Bool
+    var outputMode: OutputMode? = nil
+    var outputModeOverridden: Bool? = nil
 }
 
 struct AppOverride: Codable, Equatable, Identifiable, Sendable {
@@ -95,6 +118,7 @@ struct AppOverride: Codable, Equatable, Identifiable, Sendable {
     var spokenLanguage: SpokenLanguage?
     var hiScript: ScriptPreference?
     var knScript: ScriptPreference?
+    var outputMode: OutputMode? = nil
 }
 
 struct AppSettings: Codable, Equatable, Sendable {
@@ -257,6 +281,7 @@ struct TranscriptionResponse: Codable, Sendable {
     var detectedLanguage: String?
     var elapsedMs: UInt64
     var modelId: String
+    var task: SpeechTask? = nil
 }
 
 struct HunkFlag: Codable, Equatable, Sendable {
@@ -367,6 +392,84 @@ struct ActiveSession: Equatable, Sendable {
     var rewriteError: String?
     var receipt: DeliveryReceipt?
     var errorMessage: String?
+    var task: SpeechTask? = nil
+}
+
+// MARK: - Output mode resolution
+
+/// Explicit outputMode wins; legacy records with Romanized Hindi map to Hinglish, else Plain.
+func effectiveOutputMode(for prefs: ResolvedPreferences) -> OutputMode {
+    if let explicit = prefs.outputMode { return explicit }
+    return prefs.hiScript == .romanized ? .hinglish : .plain
+}
+
+func effectiveOutputMode(for prefs: GlobalPreferences) -> OutputMode {
+    if let explicit = prefs.outputMode { return explicit }
+    return prefs.hiScript == .romanized ? .hinglish : .plain
+}
+
+/// Preview an app override's effective output mode against the current global preferences.
+func effectiveOutputMode(global: GlobalPreferences, override: AppOverride?) -> OutputMode {
+    if let explicit = override?.outputMode { return explicit }
+    if let globalMode = global.outputMode { return globalMode }
+    let hi = override?.hiScript ?? global.hiScript
+    return hi == .romanized ? .hinglish : .plain
+}
+
+func speechTask(for prefs: ResolvedPreferences) -> SpeechTask {
+    effectiveOutputMode(for: prefs) == .translateToEnglish ? .translateToEnglish : .transcribe
+}
+
+enum OutputModeToggle {
+    case translate
+    case hinglish
+}
+
+/// Mutually exclusive Translate / Hinglish toggle transition. Turning one on turns the other
+/// off in the same save; turning the active toggle off resets to Plain; an off event for an
+/// already inactive toggle is a strict no-op. Spoken language is always preserved.
+func applyingOutputModeToggle(_ prefs: GlobalPreferences, toggle: OutputModeToggle, isOn: Bool) -> GlobalPreferences {
+    var next = prefs
+    let current = effectiveOutputMode(for: prefs)
+    if isOn {
+        switch toggle {
+        case .translate:
+            guard current != .translateToEnglish else { return next }
+            next.outputMode = .translateToEnglish
+        case .hinglish:
+            guard current != .hinglish else { return next }
+            next.outputMode = .hinglish
+        }
+    } else {
+        switch toggle {
+        case .translate:
+            guard current == .translateToEnglish else { return next }
+        case .hinglish:
+            guard current == .hinglish else { return next }
+        }
+        next.outputMode = .plain
+    }
+    switch effectiveOutputMode(for: next) {
+    case .translateToEnglish, .plain:
+        next.hiScript = .native
+        next.knScript = .native
+    case .hinglish:
+        next.hiScript = .romanized
+        next.knScript = .native
+    }
+    return next
+}
+
+func outputStatusSummary(spoken: SpokenLanguage, mode: OutputMode) -> String {
+    "\(spoken.displayName) · \(mode.displayName)"
+}
+
+func overrideOutputModeSummary(global: GlobalPreferences, override: AppOverride) -> String {
+    let active = effectiveOutputMode(global: global, override: override)
+    if override.outputMode != nil {
+        return active.displayName
+    }
+    return "Inherit (\(active.displayName))"
 }
 
 struct PermissionStatus: Equatable, Sendable {
