@@ -74,23 +74,44 @@ struct VisualEffectView: NSViewRepresentable {
     }
 }
 
-/// Exact Folded Wave brand mark (white-on-black tile or template mark).
+/// Exact sculpted Folded Wave brand mark matching `icon.icns` and `favicon.svg` (1280×1280 space).
 struct FoldedWaveShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        // Normalized from the 100x100 Folded Wave icon geometry.
-        let s = min(rect.width, rect.height)
-        let ox = rect.midX - s / 2
-        let oy = rect.midY - s / 2
+    static func buildPath(in rect: CGRect) -> Path {
+        let s = min(rect.width, rect.height) / 1280.0
+        let ox = rect.midX - 640.0 * s
+        let oy = rect.midY - 640.0 * s
         func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
             CGPoint(x: ox + x * s, y: oy + y * s)
         }
         var path = Path()
-        path.move(to: p(0.18, 0.72))
-        path.addLine(to: p(0.32, 0.28))
-        path.addLine(to: p(0.50, 0.56))
-        path.addLine(to: p(0.68, 0.28))
-        path.addLine(to: p(0.82, 0.72))
+        path.move(to: p(274, 765))
+        path.addLine(to: p(274, 566))
+        path.addCurve(to: p(319, 484), control1: p(274, 531), control2: p(290, 505))
+        path.addLine(to: p(470, 376))
+        path.addCurve(to: p(578, 424), control1: p(518, 341), control2: p(578, 370))
+        path.addLine(to: p(578, 582))
+        path.addCurve(to: p(647, 616), control1: p(578, 620), control2: p(613, 636))
+        path.addLine(to: p(804, 511))
+        path.addCurve(to: p(840, 447), control1: p(829, 494), control2: p(840, 472))
+        path.addLine(to: p(840, 431))
+        path.addArc(center: p(910, 431), radius: 70 * s, startAngle: .degrees(180), endAngle: .degrees(0), clockwise: false)
+        path.addLine(to: p(980, 765))
+        path.addArc(center: p(910, 765), radius: 70 * s, startAngle: .degrees(0), endAngle: .degrees(180), clockwise: false)
+        path.addLine(to: p(840, 718))
+        path.addLine(to: p(652, 835))
+        path.addCurve(to: p(551, 780), control1: p(608, 863), control2: p(551, 833))
+        path.addLine(to: p(551, 633))
+        path.addCurve(to: p(526, 623), control1: p(551, 620), control2: p(537, 615))
+        path.addLine(to: p(422, 693))
+        path.addCurve(to: p(403, 731), control1: p(410, 702), control2: p(403, 716))
+        path.addLine(to: p(403, 765))
+        path.addArc(center: p(338.5, 765), radius: 64.5 * s, startAngle: .degrees(0), endAngle: .degrees(180), clockwise: false)
+        path.closeSubpath()
         return path
+    }
+
+    func path(in rect: CGRect) -> Path {
+        Self.buildPath(in: rect)
     }
 }
 
@@ -101,23 +122,15 @@ struct BrandMark: View {
     var body: some View {
         ZStack {
             if showTile {
-                RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+                RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
                     .fill(Color.black)
                     .overlay(
-                        RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+                        RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
                             .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75)
                     )
             }
             FoldedWaveShape()
-                .stroke(
-                    showTile ? Color.white : Color.primary,
-                    style: StrokeStyle(
-                        lineWidth: max(1.8, size * 0.145),
-                        lineCap: .round,
-                        lineJoin: .round
-                    )
-                )
-                .padding(size * 0.10)
+                .fill(showTile ? Color.white : Color.primary)
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
