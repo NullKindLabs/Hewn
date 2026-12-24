@@ -1,12 +1,16 @@
 //! Windows platform adapter: Win32 foreground window/control capture and re-verification,
 //! bounded cross-process `SendMessageTimeoutW` waits, UI Automation (`IUIAutomation`) password,
-//! element RuntimeId, control-type and caret/selection verification for non-classic controls
-//! (Chromium/Electron/WinUI/etc.), classic Edit control readback, clipboard writes with
-//! `GetClipboardSequenceNumber` ownership checks (never auto-restored, never retried on failure),
-//! single `SendInput` Ctrl+V injection, microphone probe, and Windows Settings / Explorer launchers.
+//! element RuntimeId, positive writability, and exact UTF-16 selection-endpoint verification for
+//! non-classic controls (Chromium/Electron/WinUI/etc.), classic Edit control readback, clipboard
+//! writes with `GetClipboardSequenceNumber` ownership checks (never auto-restored, never retried
+//! on failure), single `SendInput` Ctrl+V injection, microphone probe, and Windows launchers.
 //!
-//! Safety rule: fail closed to clipboard copy whenever field identity, password state, or caret /
-//! selection cannot be affirmatively verified immediately before sending Ctrl+V.
+//! Safety rules:
+//! - Never query `ValuePattern` or `TextPattern` (`GetSelection`/`GetText`) on password fields.
+//! - Never treat empty selection text or unchanged full text as caret proof.
+//! - Never treat `UIA_DocumentControlTypeId` as editable unless affirmatively writable.
+//! - Separate pre-paste caret verification from post-paste identity/non-secure verification so
+//!   expected post-paste caret/value changes can confirm classic Edit insertion.
 
 #![cfg(target_os = "windows")]
 
@@ -17,9 +21,12 @@ use std::ptr;
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait};
-use hewn_core::insertion::{FocusChange, TargetRef};
+use hewn_core::insertion::{
+    windows_post_paste_identity_ok, windows_uia_capture_safe, windows_uia_pre_paste_change,
+    FocusChange, TargetRef, WindowsUiaGate,
+};
 use windows::core::BOOL;
-use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK, VARIANT_FALSE};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED, SAFEARRAY,
@@ -28,10 +35,12 @@ use windows::Win32::System::Ole::{
     SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound,
     SafeArrayUnaccessData,
 };
+use windows::Win32::System::Variant::{VARIANT, VT_BOOL};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern,
-    IUIAutomationValuePattern, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
-    UIA_TextPatternId, UIA_ValuePatternId,
+    IUIAutomationValuePattern, SupportedTextSelection_Single, TextPatternRangeEndpoint_End,
+    TextPatternRangeEndpoint_Start, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
+    UIA_IsReadOnlyAttributeId, UIA_TextPatternId, UIA_ValuePatternId,
 };
 use windows_sys::Win32::Foundation::{CloseHandle, GlobalFree, HWND, RECT};
 use windows_sys::Win32::System::DataExchange::{
@@ -59,6 +68,7 @@ const WM_GETTEXT: u32 = 0x000D;
 const WM_GETTEXTLENGTH: u32 = 0x000E;
 const EM_GETSEL: u32 = 0x00B0;
 const FOREIGN_MSG_TIMEOUT_MS: u32 = 250;
+const MAX_UIA_TEXT_UNITS: i32 = 256 * 1024;
 
 fn wide_null(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
@@ -98,7 +108,6 @@ impl ComGuard {
         if hr == S_OK || hr == S_FALSE {
             Some(Self { should_uninit: true })
         } else if hr == RPC_E_CHANGED_MODE {
-            // Thread already initialized with another COM apartment; usable without uninitializing.
             Some(Self { should_uninit: false })
         } else {
             None
@@ -140,20 +149,17 @@ fn read_safearray_i32(psa: *mut SAFEARRAY) -> Option<Vec<i32>> {
     result
 }
 
-#[derive(Debug, Clone)]
-struct UiaSnapshot {
-    pid: i32,
-    runtime_id: Vec<i32>,
-    control_type: i32,
-    is_password: bool,
-    is_enabled: bool,
-    editable_type: bool,
-    /// Snapshot of selected text / value presence from UIA TextPattern / ValuePattern.
-    selection_text: Option<String>,
-    value_text: Option<String>,
+fn variant_bool(v: &VARIANT) -> Option<bool> {
+    unsafe {
+        if v.Anonymous.Anonymous.vt == VT_BOOL {
+            Some(v.Anonymous.Anonymous.Anonymous.boolVal != VARIANT_FALSE)
+        } else {
+            None
+        }
+    }
 }
 
-fn probe_uia_focused() -> Option<UiaSnapshot> {
+fn probe_uia_focused() -> Option<WindowsUiaGate> {
     let _com = ComGuard::init()?;
     let automation: IUIAutomation =
         unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()? };
@@ -165,52 +171,107 @@ fn probe_uia_focused() -> Option<UiaSnapshot> {
         return None;
     }
     let control_type = unsafe { element.CurrentControlType().ok()? };
-    // Fail closed if CurrentIsPassword() returns an error instead of assuming non-password.
+    // Fail closed if CurrentIsPassword() errors.
     let is_password = unsafe { element.CurrentIsPassword().ok()? } != BOOL(0);
     let is_enabled = unsafe { element.CurrentIsEnabled().ok()? } != BOOL(0);
 
-    let editable_type =
-        control_type == UIA_EditControlTypeId || control_type == UIA_DocumentControlTypeId;
+    let is_edit_control = control_type == UIA_EditControlTypeId;
+    let is_document_control = control_type == UIA_DocumentControlTypeId;
 
-    let value_text = unsafe {
+    // Never inspect ValuePattern or TextPattern (GetSelection/GetText) on known password fields.
+    if is_password {
+        return Some(WindowsUiaGate {
+            pid,
+            runtime_id,
+            control_type: control_type.0,
+            is_password: true,
+            is_enabled,
+            is_edit_control,
+            is_document_control,
+            is_writable: Some(false),
+            selection_range_u16: None,
+        });
+    }
+
+    let vp_writable = unsafe {
         element
             .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
             .ok()
-            .and_then(|vp| {
-                let ro = vp.CurrentIsReadOnly().ok()? != BOOL(0);
-                if ro || is_password {
-                    return None;
-                }
-                let s = vp.CurrentValue().ok()?.to_string();
-                (s.len() <= 4 * 1024 * 1024).then_some(s)
-            })
+            .and_then(|vp| vp.CurrentIsReadOnly().ok().map(|ro| ro == BOOL(0)))
     };
 
-    let selection_text = unsafe {
-        element
-            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
-            .ok()
-            .and_then(|tp| {
-                let arr = tp.GetSelection().ok()?;
-                let len = arr.Length().ok()?;
-                if len <= 0 {
-                    return None;
+    // Inspect single TextPattern selection endpoints relative to DocumentRange (UTF-16 units)
+    // and check UIA_IsReadOnlyAttributeId when ValuePattern isn't present.
+    let mut text_writable: Option<bool> = None;
+    let mut selection_range_u16: Option<(i64, i64)> = None;
+    if let Ok(tp) =
+        unsafe { element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) }
+    {
+        if unsafe { tp.SupportedTextSelection().ok() } == Some(SupportedTextSelection_Single) {
+            if let Ok(arr) = unsafe { tp.GetSelection() } {
+                if unsafe { arr.Length().ok() } == Some(1) {
+                    if let Ok(sel_range) = unsafe { arr.GetElement(0) } {
+                        if let Ok(ro_var) =
+                            unsafe { sel_range.GetAttributeValue(UIA_IsReadOnlyAttributeId) }
+                        {
+                            if let Some(ro) = variant_bool(&ro_var) {
+                                text_writable = Some(!ro);
+                            }
+                        }
+                        if let (Ok(doc_range), Ok(sel_text)) = unsafe {
+                            (
+                                tp.DocumentRange(),
+                                sel_range.GetText(MAX_UIA_TEXT_UNITS + 1),
+                            )
+                        } {
+                            let sel_len = sel_text.len();
+                            if sel_len <= MAX_UIA_TEXT_UNITS as usize {
+                                if let Ok(prefix) = unsafe { doc_range.Clone() } {
+                                    if unsafe {
+                                        prefix
+                                            .MoveEndpointByRange(
+                                                TextPatternRangeEndpoint_End,
+                                                &sel_range,
+                                                TextPatternRangeEndpoint_Start,
+                                            )
+                                            .is_ok()
+                                    } {
+                                        if let Ok(prefix_text) =
+                                            unsafe { prefix.GetText(MAX_UIA_TEXT_UNITS + 1) }
+                                        {
+                                            let start_len = prefix_text.len();
+                                            if start_len <= MAX_UIA_TEXT_UNITS as usize {
+                                                selection_range_u16 =
+                                                    Some((start_len as i64, sel_len as i64));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-                let range = arr.GetElement(0).ok()?;
-                let s = range.GetText(4096).ok()?.to_string();
-                Some(s)
-            })
+            }
+        }
+    }
+
+    // Prefer explicit read-only from either pattern; only mark positively writable when known.
+    let is_writable = match (vp_writable, text_writable) {
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (None, None) => None,
     };
 
-    Some(UiaSnapshot {
+    Some(WindowsUiaGate {
         pid,
         runtime_id,
         control_type: control_type.0,
-        is_password,
+        is_password: false,
         is_enabled,
-        editable_type,
-        selection_text,
-        value_text,
+        is_edit_control,
+        is_document_control,
+        is_writable,
+        selection_range_u16,
     })
 }
 
@@ -300,7 +361,7 @@ fn read_edit_text(hwnd: HWND) -> Option<String> {
 }
 
 fn read_edit_selection(hwnd: HWND) -> Option<(i64, i64)> {
-    if !is_classic_edit(hwnd) {
+    if classic_edit_secure_state(hwnd) != Some(false) {
         return None;
     }
     let mut start: u32 = 0;
@@ -311,8 +372,10 @@ fn read_edit_selection(hwnd: HWND) -> Option<(i64, i64)> {
         &mut start as *mut u32 as usize,
         &mut end as *mut u32 as isize,
     )?;
-    let len = end.saturating_sub(start);
-    Some((start as i64, len as i64))
+    if end < start {
+        return None;
+    }
+    Some((start as i64, (end - start) as i64))
 }
 
 #[derive(Clone)]
@@ -320,12 +383,9 @@ pub struct CapturedTarget {
     pub info: TargetRef,
     pub hwnd: isize,
     pub focus_hwnd: isize,
-    pub caret_rect: Option<(i32, i32, i32, i32)>,
+    pub caret: Option<(isize, (i32, i32, i32, i32))>,
     pub classic_edit: bool,
-    pub uia_runtime_id: Option<Vec<i32>>,
-    pub uia_control_type: Option<i32>,
-    pub uia_selection_text: Option<String>,
-    pub uia_value_text: Option<String>,
+    pub uia: Option<WindowsUiaGate>,
     pub verifiable_nonsecure: bool,
 }
 
@@ -333,19 +393,19 @@ fn rect_tuple(r: &RECT) -> (i32, i32, i32, i32) {
     (r.left, r.top, r.right, r.bottom)
 }
 
-fn gui_thread_focus(thread_id: u32) -> Option<(HWND, Option<(i32, i32, i32, i32)>)> {
+fn gui_thread_focus(thread_id: u32) -> Option<(HWND, Option<(isize, (i32, i32, i32, i32))>)> {
     let mut info: GUITHREADINFO = unsafe { std::mem::zeroed() };
     info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
     let ok = unsafe { GetGUIThreadInfo(thread_id, &mut info) };
     if ok == 0 {
         return None;
     }
-    let rect = if !info.hwndCaret.is_null() {
-        Some(rect_tuple(&info.rcCaret))
+    let caret = if !info.hwndCaret.is_null() {
+        Some((info.hwndCaret as isize, rect_tuple(&info.rcCaret)))
     } else {
         None
     };
-    Some((info.hwndFocus, rect))
+    Some((info.hwndFocus, caret))
 }
 
 pub fn capture_target() -> Option<CapturedTarget> {
@@ -358,7 +418,8 @@ pub fn capture_target() -> Option<CapturedTarget> {
     if pid == 0 || pid == std::process::id() {
         return None;
     }
-    let (focus_hwnd, caret_rect) = gui_thread_focus(thread_id).unwrap_or((hwnd, None));
+    let (focus_hwnd, caret) = gui_thread_focus(thread_id).unwrap_or((hwnd, None));
+    let caret_matches_focus = caret.is_some_and(|(ch, _)| ch == focus_hwnd as isize);
     let classic = is_classic_edit(focus_hwnd);
     let classic_sec = if classic {
         classic_edit_secure_state(focus_hwnd)
@@ -368,22 +429,17 @@ pub fn capture_target() -> Option<CapturedTarget> {
     let uia = probe_uia_focused().filter(|u| u.pid == pid as i32);
     let uia_sec = uia.as_ref().map(|u| u.is_password);
 
-    // Affirmatively secure if either Win32 or UIA reports password.
     let secure = classic_sec == Some(true) || uia_sec == Some(true);
-    let selected_range = if classic {
+    let selected_range = if classic && classic_sec == Some(false) {
         read_edit_selection(focus_hwnd)
     } else {
-        None
+        uia.as_ref().and_then(|u| u.selection_range_u16)
     };
 
-    // Fail-closed rule: verifiable non-secure requires affirmative non-password + field/caret proof.
     let classic_ok = classic && classic_sec == Some(false) && uia_sec != Some(true) && selected_range.is_some();
-    let uia_ok = uia.as_ref().is_some_and(|u| {
-        !u.is_password
-            && u.is_enabled
-            && u.editable_type
-            && (caret_rect.is_some() || u.selection_text.is_some() || u.value_text.is_some())
-    });
+    let uia_ok = uia
+        .as_ref()
+        .is_some_and(|u| windows_uia_capture_safe(u, caret_matches_focus));
     let verifiable_nonsecure = !secure && (classic_ok || uia_ok);
 
     let exe = process_exe_name(pid).unwrap_or_else(|| format!("pid:{pid}"));
@@ -405,12 +461,9 @@ pub fn capture_target() -> Option<CapturedTarget> {
         info,
         hwnd: hwnd as isize,
         focus_hwnd: focus_hwnd as isize,
-        caret_rect,
+        caret,
         classic_edit: classic,
-        uia_runtime_id: uia.as_ref().map(|u| u.runtime_id.clone()),
-        uia_control_type: uia.as_ref().map(|u| u.control_type),
-        uia_selection_text: uia.as_ref().and_then(|u| u.selection_text.clone()),
-        uia_value_text: uia.as_ref().and_then(|u| u.value_text.clone()),
+        uia,
         verifiable_nonsecure,
     })
 }
@@ -423,6 +476,8 @@ pub struct FocusCheck {
     pub readable_baseline: bool,
 }
 
+/// Pre-paste check: requires identical foreground/focus HWND, PID, non-password, affirmative
+/// writability, identical UIA RuntimeId (if captured), and unchanged caret/selection endpoints.
 pub fn verify_target(before: &CapturedTarget) -> FocusCheck {
     let hwnd = unsafe { GetForegroundWindow() };
     if hwnd.is_null() {
@@ -466,9 +521,9 @@ pub fn verify_target(before: &CapturedTarget) -> FocusCheck {
         };
     }
 
-    // If we had a UIA RuntimeId at capture, the live UIA element must still match exactly.
-    if let Some(ref prev_rid) = before.uia_runtime_id {
-        let Some(ref u) = uia_now else {
+    let mut uia_verified = false;
+    if let Some(ref prev_u) = before.uia {
+        let Some(ref now_u) = uia_now else {
             return FocusCheck {
                 change: FocusChange::Unknown,
                 secure_now: false,
@@ -477,53 +532,21 @@ pub fn verify_target(before: &CapturedTarget) -> FocusCheck {
                 readable_baseline: false,
             };
         };
-        if u.runtime_id != *prev_rid || Some(u.control_type) != before.uia_control_type {
+        let (change, sec) = windows_uia_pre_paste_change(prev_u, now_u, before.caret, now_caret);
+        if sec || change != FocusChange::Same {
             return FocusCheck {
-                change: FocusChange::TargetChanged,
-                secure_now: false,
+                change,
+                secure_now: sec,
                 accessible: true,
                 verifiable_field: false,
                 readable_baseline: false,
             };
         }
-        if !u.is_enabled || !u.editable_type {
-            return FocusCheck {
-                change: FocusChange::Unknown,
-                secure_now: false,
-                accessible: true,
-                verifiable_field: false,
-                readable_baseline: false,
-            };
-        }
-        if let (Some(prev_sel), Some(curr_sel)) =
-            (before.uia_selection_text.as_deref(), u.selection_text.as_deref())
-        {
-            if prev_sel != curr_sel {
-                return FocusCheck {
-                    change: FocusChange::CaretMoved,
-                    secure_now: false,
-                    accessible: true,
-                    verifiable_field: false,
-                    readable_baseline: false,
-                };
-            }
-        }
-        if let (Some(prev_val), Some(curr_val)) =
-            (before.uia_value_text.as_deref(), u.value_text.as_deref())
-        {
-            if prev_val != curr_val {
-                return FocusCheck {
-                    change: FocusChange::CaretMoved,
-                    secure_now: false,
-                    accessible: true,
-                    verifiable_field: false,
-                    readable_baseline: false,
-                };
-            }
-        }
+        let caret_matches_focus = now_caret.is_some_and(|(ch, _)| ch == focus_hwnd as isize);
+        uia_verified = windows_uia_capture_safe(now_u, caret_matches_focus);
     }
 
-    if let (Some(prev), Some(curr)) = (before.caret_rect, now_caret) {
+    if let (Some(prev), Some(curr)) = (before.caret, now_caret) {
         if prev != curr {
             return FocusCheck {
                 change: FocusChange::CaretMoved,
@@ -559,16 +582,6 @@ pub fn verify_target(before: &CapturedTarget) -> FocusCheck {
 
     let classic_verified =
         before.classic_edit && classic_sec == Some(false) && before.info.selected_range.is_some();
-    let uia_verified = before.uia_runtime_id.is_some()
-        && uia_now.as_ref().is_some_and(|u| {
-            !u.is_password
-                && u.is_enabled
-                && u.editable_type
-                && ((before.caret_rect.is_some() && now_caret == before.caret_rect)
-                    || (before.uia_selection_text.is_some() && u.selection_text == before.uia_selection_text)
-                    || (before.uia_value_text.is_some() && u.value_text == before.uia_value_text))
-        });
-
     let verifiable_field = before.verifiable_nonsecure && (classic_verified || uia_verified);
     let readable_baseline =
         classic_verified && read_edit_text(focus_hwnd).is_some() && before.info.selected_range.is_some();
@@ -581,9 +594,51 @@ pub fn verify_target(before: &CapturedTarget) -> FocusCheck {
     }
 }
 
-pub fn observed_value(before: &CapturedTarget) -> Option<String> {
+/// Post-paste identity & security check: verifies the same foreground/focus HWND, PID, UIA
+/// RuntimeId (when captured), and non-password state WITHOUT rejecting expected caret/value moves.
+pub fn verify_same_secure_target(before: &CapturedTarget) -> bool {
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_null() {
+        return false;
+    }
+    let mut pid: u32 = 0;
+    let thread_id = unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    let (focus_hwnd, _) = gui_thread_focus(thread_id).unwrap_or((hwnd, None));
+    let classic_sec = if before.classic_edit {
+        classic_edit_secure_state(focus_hwnd)
+    } else {
+        None
+    };
+    let uia_now = if before.uia.is_some() {
+        probe_uia_focused().filter(|u| u.pid == pid as i32)
+    } else {
+        None
+    };
+    let secure_now = (before.classic_edit && classic_sec != Some(false))
+        || uia_now.as_ref().is_some_and(|u| u.is_password);
+    windows_post_paste_identity_ok(
+        hwnd as isize == before.hwnd,
+        pid as i32 == before.info.pid,
+        focus_hwnd as isize == before.focus_hwnd,
+        secure_now,
+        before.uia.as_ref().map(|u| u.runtime_id.as_slice()),
+        uia_now.as_ref(),
+    )
+}
+
+/// Read classic Edit baseline BEFORE sending paste (enforces strict caret/selection check).
+pub fn observed_value_pre_paste(before: &CapturedTarget) -> Option<String> {
     let check = verify_target(before);
     if check.change != FocusChange::Same || check.secure_now || !check.verifiable_field {
+        return None;
+    }
+    read_edit_text(before.focus_hwnd as HWND)
+}
+
+/// Read classic Edit value AFTER sending paste (checks target identity + non-secure state only,
+/// allowing the expected caret/value change caused by the paste itself).
+pub fn observed_value_after_paste(before: &CapturedTarget) -> Option<String> {
+    if !verify_same_secure_target(before) {
         return None;
     }
     read_edit_text(before.focus_hwnd as HWND)
@@ -712,7 +767,6 @@ pub fn open_data_folder(path: &Path) -> Result<(), String> {
         .arg(path)
         .status()
         .map_err(|e| format!("Could not open Explorer: {e}"))?;
-    // Explorer returns 0 or 1 even when opening a folder successfully.
     if status.success() || status.code() == Some(1) {
         Ok(())
     } else {

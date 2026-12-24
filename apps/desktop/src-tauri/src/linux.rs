@@ -27,7 +27,9 @@ use gtk::gio::{
     self, BusType, Cancellable, DBusCallFlags, DBusConnection, DBusConnectionFlags, DBusSignalFlags,
 };
 use gtk::glib::{self, prelude::ToVariant};
-use hewn_core::insertion::{FocusChange, TargetRef};
+use hewn_core::insertion::{
+    atspi_caret_valid, classify_atspi_selection, FocusChange, SelectionReadResult, TargetRef,
+};
 use tauri::AppHandle;
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, Window};
@@ -93,30 +95,64 @@ pub fn command_exists(name: &str) -> bool {
     false
 }
 
-pub fn clipboard_tool_name() -> &'static str {
-    match display_session() {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipboardBackend {
+    WlCopy,
+    Xclip,
+    Xsel,
+    Gtk,
+    Unavailable,
+}
+
+impl ClipboardBackend {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ClipboardBackend::WlCopy => "wl-copy",
+            ClipboardBackend::Xclip => "xclip",
+            ClipboardBackend::Xsel => "xsel",
+            ClipboardBackend::Gtk => "gtk",
+            ClipboardBackend::Unavailable => "unavailable",
+        }
+    }
+}
+
+/// Choose exactly ONE clipboard backend before performing a write so a timed-out GTK main-thread
+/// write is never followed by a second destructive xclip/xsel write.
+pub fn select_clipboard_backend(
+    session: DisplaySession,
+    has_wl_copy: bool,
+    has_xclip: bool,
+    has_xsel: bool,
+) -> ClipboardBackend {
+    match session {
         DisplaySession::Wayland => {
-            if command_exists("wl-copy") {
-                "wl-copy"
-            } else if command_exists("xclip") {
-                "xclip"
-            } else if command_exists("xsel") {
-                "xsel"
+            if has_wl_copy {
+                ClipboardBackend::WlCopy
             } else {
-                "gtk"
+                ClipboardBackend::Gtk
             }
         }
         DisplaySession::X11 => {
-            if command_exists("xclip") {
-                "xclip"
-            } else if command_exists("xsel") {
-                "xsel"
+            if has_xclip {
+                ClipboardBackend::Xclip
+            } else if has_xsel {
+                ClipboardBackend::Xsel
             } else {
-                "gtk"
+                ClipboardBackend::Gtk
             }
         }
-        DisplaySession::Headless => "unavailable",
+        DisplaySession::Headless => ClipboardBackend::Unavailable,
     }
+}
+
+pub fn clipboard_tool_name() -> &'static str {
+    select_clipboard_backend(
+        display_session(),
+        command_exists("wl-copy"),
+        command_exists("xclip"),
+        command_exists("xsel"),
+    )
+    .as_str()
 }
 
 /// Probe microphone availability without starting a full capture stream.
@@ -148,7 +184,7 @@ pub struct AtSpiObject {
     pub read_only: bool,
     pub is_password: bool,
     pub caret_offset: Option<i32>,
-    pub selection: Option<(i32, i32)>,
+    pub selection: SelectionReadResult,
     pub text_baseline: Option<String>,
 }
 
@@ -314,13 +350,19 @@ fn atspi_read_object(conn: &DBusConnection, bus_name: &str, path: &str, read_bas
     let is_password = role == ATSPI_ROLE_PASSWORD_TEXT;
 
     let mut caret_offset = None;
-    let mut selection = None;
+    let mut selection = SelectionReadResult::Invalid;
     let mut text_baseline = None;
 
     if !is_password {
         let ifaces = atspi_get_interfaces(conn, bus_name, path);
         if ifaces.iter().any(|i| i == "org.a11y.atspi.Text") {
-            caret_offset = atspi_get_prop_i32(conn, bus_name, path, "org.a11y.atspi.Text", "CaretOffset");
+            caret_offset = atspi_caret_valid(atspi_get_prop_i32(
+                conn,
+                bus_name,
+                path,
+                "org.a11y.atspi.Text",
+                "CaretOffset",
+            ));
             let n_sel = conn
                 .call_sync(
                     Some(bus_name),
@@ -334,10 +376,9 @@ fn atspi_read_object(conn: &DBusConnection, bus_name: &str, path: &str, read_bas
                     Cancellable::NONE,
                 )
                 .ok()
-                .and_then(|r| r.child_value(0).get::<i32>())
-                .unwrap_or(0);
-            if n_sel > 0 {
-                if let Ok(sr) = conn.call_sync(
+                .and_then(|r| r.child_value(0).get::<i32>());
+            let first_sel = if n_sel == Some(1) {
+                conn.call_sync(
                     Some(bus_name),
                     path,
                     "org.a11y.atspi.Text",
@@ -347,15 +388,21 @@ fn atspi_read_object(conn: &DBusConnection, bus_name: &str, path: &str, read_bas
                     DBusCallFlags::NONE,
                     DBUS_TIMEOUT_MS,
                     Cancellable::NONE,
-                ) {
-                    let s = sr.child_value(0).get::<i32>();
-                    let e = sr.child_value(1).get::<i32>();
-                    if let (Some(a), Some(b)) = (s, e) {
-                        selection = Some((a, b));
+                )
+                .ok()
+                .and_then(|sr| {
+                    if sr.n_children() < 2 {
+                        return None;
                     }
-                }
-            }
-            if read_baseline && editable && !read_only {
+                    let s = sr.child_value(0).get::<i32>()?;
+                    let e = sr.child_value(1).get::<i32>()?;
+                    Some((s, e))
+                })
+            } else {
+                None
+            };
+            selection = classify_atspi_selection(n_sel, first_sel);
+            if read_baseline && editable && !read_only && selection != SelectionReadResult::Invalid {
                 let char_count = atspi_get_prop_i32(conn, bus_name, path, "org.a11y.atspi.Text", "CharacterCount")
                     .unwrap_or(-1);
                 if (0..=ATSPI_MAX_TEXT_BYTES as i32).contains(&char_count) {
@@ -443,6 +490,8 @@ pub struct CapturedTarget {
     pub active_window: u32,
     pub focus_window: u32,
     pub atspi: Option<AtSpiObject>,
+    /// AT-SPI2 Unicode scalar (`char`) range `[start, end)` to convert to UTF-16 against live baseline.
+    pub char_range: Option<(i32, i32)>,
     pub verifiable_nonsecure: bool,
 }
 
@@ -562,15 +611,22 @@ pub fn capture_target() -> Option<CapturedTarget> {
     let atspi = atspi_find_focused(pid);
     let secure = atspi.as_ref().is_some_and(|a| a.is_password);
     let verifiable_nonsecure = atspi.as_ref().is_some_and(|a| {
-        !a.is_password && a.focused && a.editable && !a.read_only && a.caret_offset.is_some()
+        !a.is_password
+            && a.focused
+            && a.editable
+            && !a.read_only
+            && a.caret_offset.is_some()
+            && a.selection != SelectionReadResult::Invalid
     });
-    let selected_range = atspi.as_ref().and_then(|a| {
-        if let Some((start, end)) = a.selection {
-            Some((start as i64, end.saturating_sub(start).max(0) as i64))
-        } else {
-            a.caret_offset.map(|c| (c as i64, 0))
-        }
+    let char_range = atspi.as_ref().and_then(|a| match a.selection {
+        SelectionReadResult::Single(start, end) => Some((start, end)),
+        SelectionReadResult::None => a.caret_offset.map(|c| (c, c)),
+        SelectionReadResult::Invalid => None,
     });
+    let selected_range = match (atspi.as_ref().and_then(|a| a.text_baseline.as_deref()), char_range) {
+        (Some(base), Some((s, e))) => hewn_core::insertion::atspi_char_range_to_utf16(base, s, e),
+        _ => None,
+    };
     let element_token = if let Some(ref a) = atspi {
         format!("x11:{active_window:#x}:{focus_window:#x}:atspi:{}:{}", a.bus_name, a.path)
     } else {
@@ -590,6 +646,7 @@ pub fn capture_target() -> Option<CapturedTarget> {
         active_window,
         focus_window,
         atspi,
+        char_range,
         verifiable_nonsecure,
     })
 }
@@ -707,16 +764,16 @@ pub fn verify_target(before: &CapturedTarget) -> FocusCheck {
             readable_baseline: false,
         };
     }
-    if prev_a.caret_offset.is_some() && now_a.caret_offset != prev_a.caret_offset {
+    if now_a.selection == SelectionReadResult::Invalid || now_a.caret_offset.is_none() {
         return FocusCheck {
-            change: FocusChange::CaretMoved,
+            change: FocusChange::Unknown,
             secure_now: false,
-            accessible: true,
+            accessible: false,
             verifiable_field: false,
             readable_baseline: false,
         };
     }
-    if prev_a.selection != now_a.selection {
+    if prev_a.caret_offset != now_a.caret_offset || prev_a.selection != now_a.selection {
         return FocusCheck {
             change: FocusChange::CaretMoved,
             secure_now: false,
@@ -737,11 +794,38 @@ pub fn verify_target(before: &CapturedTarget) -> FocusCheck {
     }
 }
 
-pub fn observed_value(before: &CapturedTarget) -> Option<String> {
+/// Pre-paste AT-SPI2 baseline read (enforces strict caret/selection check).
+pub fn observed_value_pre_paste(before: &CapturedTarget) -> Option<String> {
+    let check = verify_target(before);
+    if check.change != FocusChange::Same || check.secure_now || !check.verifiable_field {
+        return None;
+    }
     let prev_a = before.atspi.as_ref()?;
     let conn = atspi_connect()?;
     let now_a = atspi_read_object(&conn, &prev_a.bus_name, &prev_a.path, true)?;
-    if now_a.is_password || !now_a.focused || !now_a.editable || now_a.read_only {
+    if now_a.is_password
+        || !now_a.focused
+        || !now_a.editable
+        || now_a.read_only
+        || now_a.selection == SelectionReadResult::Invalid
+    {
+        return None;
+    }
+    now_a.text_baseline
+}
+
+/// Post-paste AT-SPI2 value read (checks same object identity and non-password/editable state
+/// without rejecting expected caret/selection changes caused by the paste itself).
+pub fn observed_value_after_paste(before: &CapturedTarget) -> Option<String> {
+    let prev_a = before.atspi.as_ref()?;
+    let conn = atspi_connect()?;
+    let now_a = atspi_read_object(&conn, &prev_a.bus_name, &prev_a.path, true)?;
+    if now_a.is_password
+        || !now_a.focused
+        || !now_a.editable
+        || now_a.read_only
+        || now_a.role != prev_a.role
+    {
         return None;
     }
     now_a.text_baseline
@@ -810,64 +894,42 @@ fn gtk_read_clipboard(app: &AppHandle) -> Option<String> {
     rx.recv_timeout(Duration::from_secs(2)).ok().flatten()
 }
 
-/// Write plain text to the clipboard once and return a local monotonic sequence counter.
-/// Never retries blindly on failure and never auto-restores previous clipboard contents.
+/// Write plain text to the clipboard using ONE backend chosen before writing so a timed-out
+/// GTK main-thread write is never followed by a second destructive xclip/xsel write.
+/// Never auto-restores previous clipboard contents.
 pub fn write_clipboard_text(app: &AppHandle, text: &str) -> Result<u64, String> {
-    let session = display_session();
-    let result = match session {
-        DisplaySession::Wayland => {
-            if command_exists("wl-copy") {
-                spawn_clipboard_writer("wl-copy", &[], text)
-            } else {
-                gtk_write_clipboard(app, text).or_else(|_| {
-                    if command_exists("xclip") {
-                        spawn_clipboard_writer("xclip", &["-selection", "clipboard"], text)
-                    } else if command_exists("xsel") {
-                        spawn_clipboard_writer("xsel", &["--clipboard", "--input"], text)
-                    } else {
-                        Err("No Wayland/X11 clipboard helper available (install wl-clipboard or xclip).".into())
-                    }
-                })
-            }
+    let backend = select_clipboard_backend(
+        display_session(),
+        command_exists("wl-copy"),
+        command_exists("xclip"),
+        command_exists("xsel"),
+    );
+    let result = match backend {
+        ClipboardBackend::WlCopy => spawn_clipboard_writer("wl-copy", &[], text),
+        ClipboardBackend::Xclip => spawn_clipboard_writer("xclip", &["-selection", "clipboard"], text),
+        ClipboardBackend::Xsel => spawn_clipboard_writer("xsel", &["--clipboard", "--input"], text),
+        ClipboardBackend::Gtk => gtk_write_clipboard(app, text),
+        ClipboardBackend::Unavailable => {
+            Err("No display session is available for clipboard access.".into())
         }
-        DisplaySession::X11 => {
-            if command_exists("xclip") {
-                spawn_clipboard_writer("xclip", &["-selection", "clipboard"], text)
-            } else if command_exists("xsel") {
-                spawn_clipboard_writer("xsel", &["--clipboard", "--input"], text)
-            } else {
-                gtk_write_clipboard(app, text)
-            }
-        }
-        DisplaySession::Headless => Err("No display session is available for clipboard access.".into()),
     };
     result?;
     Ok(CLIPBOARD_SEQ.fetch_add(1, Ordering::SeqCst) + 1)
 }
 
 pub fn read_clipboard_text(app: &AppHandle) -> Option<String> {
-    match display_session() {
-        DisplaySession::Wayland => {
-            if command_exists("wl-paste") {
-                read_clipboard_cmd("wl-paste", &["--no-newline"])
-            } else {
-                gtk_read_clipboard(app).or_else(|| {
-                    command_exists("xclip")
-                        .then(|| read_clipboard_cmd("xclip", &["-selection", "clipboard", "-o"]))
-                        .flatten()
-                })
-            }
-        }
-        DisplaySession::X11 => {
-            if command_exists("xclip") {
-                read_clipboard_cmd("xclip", &["-selection", "clipboard", "-o"])
-            } else if command_exists("xsel") {
-                read_clipboard_cmd("xsel", &["--clipboard", "--output"])
-            } else {
-                gtk_read_clipboard(app)
-            }
-        }
-        DisplaySession::Headless => None,
+    let backend = select_clipboard_backend(
+        display_session(),
+        command_exists("wl-paste"),
+        command_exists("xclip"),
+        command_exists("xsel"),
+    );
+    match backend {
+        ClipboardBackend::WlCopy => read_clipboard_cmd("wl-paste", &["--no-newline"]),
+        ClipboardBackend::Xclip => read_clipboard_cmd("xclip", &["-selection", "clipboard", "-o"]),
+        ClipboardBackend::Xsel => read_clipboard_cmd("xsel", &["--clipboard", "--output"]),
+        ClipboardBackend::Gtk => gtk_read_clipboard(app),
+        ClipboardBackend::Unavailable => None,
     }
 }
 
@@ -1309,5 +1371,18 @@ mod tests {
         let ro = [1u32 << ATSPI_STATE_EDITABLE, 1u32 << (ATSPI_STATE_READ_ONLY - 32)];
         assert!(state_has_bit(&ro, ATSPI_STATE_EDITABLE));
         assert!(state_has_bit(&ro, ATSPI_STATE_READ_ONLY));
+    }
+
+    #[test]
+    fn clipboard_backend_selector_commits_to_single_writer_without_fallback() {
+        // Wayland chooses wl-copy when available, else GTK directly — never xclip/xsel after GTK.
+        assert_eq!(select_clipboard_backend(DisplaySession::Wayland, true, true, true), ClipboardBackend::WlCopy);
+        assert_eq!(select_clipboard_backend(DisplaySession::Wayland, false, true, true), ClipboardBackend::Gtk);
+        assert_eq!(select_clipboard_backend(DisplaySession::Wayland, false, false, false), ClipboardBackend::Gtk);
+        // X11 picks one tool in priority order.
+        assert_eq!(select_clipboard_backend(DisplaySession::X11, false, true, true), ClipboardBackend::Xclip);
+        assert_eq!(select_clipboard_backend(DisplaySession::X11, false, false, true), ClipboardBackend::Xsel);
+        assert_eq!(select_clipboard_backend(DisplaySession::X11, false, false, false), ClipboardBackend::Gtk);
+        assert_eq!(select_clipboard_backend(DisplaySession::Headless, true, true, true), ClipboardBackend::Unavailable);
     }
 }

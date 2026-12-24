@@ -360,6 +360,183 @@ pub fn effective_output_mode(
     }
 }
 
+/// Result of reading a target control's selection via AT-SPI2 (or equivalent).
+/// Failed, negative, inverted, or multi-selection reads are `Invalid`, never mapped to `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionReadResult {
+    None,
+    Single(i32, i32),
+    Invalid,
+}
+
+/// Validate an AT-SPI2 `CaretOffset` (must be present and non-negative).
+pub fn atspi_caret_valid(caret: Option<i32>) -> Option<i32> {
+    caret.filter(|&c| c >= 0)
+}
+
+/// Strictly classify AT-SPI2 `GetNSelections` + `GetSelection(0)` without treating failures or
+/// multi-selection as "no selection".
+pub fn classify_atspi_selection(
+    n_sel: Option<i32>,
+    first_sel: Option<(i32, i32)>,
+) -> SelectionReadResult {
+    match n_sel {
+        Some(0) => SelectionReadResult::None,
+        Some(1) => match first_sel {
+            Some((start, end)) if start >= 0 && end >= start => {
+                SelectionReadResult::Single(start, end)
+            }
+            _ => SelectionReadResult::Invalid,
+        },
+        _ => SelectionReadResult::Invalid,
+    }
+}
+
+/// Convert an AT-SPI2 Unicode scalar (`char`) range `[char_start, char_end)` into a UTF-16
+/// `(utf16_start, utf16_len)` range compatible with `expected_text_after_paste`.
+/// Returns `None` on negative, inverted, or out-of-bounds offsets.
+pub fn atspi_char_range_to_utf16(
+    text: &str,
+    char_start: i32,
+    char_end: i32,
+) -> Option<(i64, i64)> {
+    if char_start < 0 || char_end < char_start {
+        return None;
+    }
+    let start_idx = char_start as usize;
+    let end_idx = char_end as usize;
+    let mut char_pos = 0usize;
+    let mut u16_pos = 0usize;
+    let mut start_u16 = None;
+    let mut end_u16 = None;
+    for ch in text.chars() {
+        if char_pos == start_idx {
+            start_u16 = Some(u16_pos);
+        }
+        if char_pos == end_idx {
+            end_u16 = Some(u16_pos);
+        }
+        u16_pos += ch.len_utf16();
+        char_pos += 1;
+    }
+    if char_pos == start_idx {
+        start_u16 = Some(u16_pos);
+    }
+    if char_pos == end_idx {
+        end_u16 = Some(u16_pos);
+    }
+    let s = start_u16?;
+    let e = end_u16?;
+    Some((s as i64, e.checked_sub(s)? as i64))
+}
+
+/// Pure summary of Windows UI Automation properties for pre-paste safety gating.
+/// `is_edit_control` must be true for `UIA_EditControlTypeId`; `UIA_DocumentControlTypeId`
+/// alone is NOT treated as writable unless `is_writable == Some(true)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowsUiaGate {
+    pub pid: i32,
+    pub runtime_id: Vec<i32>,
+    pub control_type: i32,
+    pub is_password: bool,
+    pub is_enabled: bool,
+    pub is_edit_control: bool,
+    pub is_document_control: bool,
+    /// Affirmatively determined writability: `Some(true)` writable, `Some(false)` read-only,
+    /// `None` unknown (fails closed).
+    pub is_writable: Option<bool>,
+    /// Reliable UTF-16 selection endpoints `(start, len)` from a single TextPattern selection.
+    pub selection_range_u16: Option<(i64, i64)>,
+}
+
+/// Determine whether a UIA control snapshot affirmatively permits automatic paste at capture.
+/// Never treats empty selection text or unchanged full text as caret proof.
+pub fn windows_uia_capture_safe(snap: &WindowsUiaGate, caret_matches_focus: bool) -> bool {
+    if snap.is_password || !snap.is_enabled || snap.runtime_id.is_empty() {
+        return false;
+    }
+    let supported_role = snap.is_edit_control || snap.is_document_control;
+    if !supported_role || snap.is_writable != Some(true) {
+        return false;
+    }
+    // Must have reliable position proof: either exact TextPattern UTF-16 selection endpoints or
+    // a Win32 caret owned by the focused HWND.
+    snap.selection_range_u16.is_some() || caret_matches_focus
+}
+
+/// Pre-paste UIA comparison requiring identical element, still writable, non-password, and
+/// identical caret/selection endpoints.
+pub fn windows_uia_pre_paste_change(
+    before: &WindowsUiaGate,
+    now: &WindowsUiaGate,
+    caret_before: Option<(isize, (i32, i32, i32, i32))>,
+    caret_now: Option<(isize, (i32, i32, i32, i32))>,
+) -> (FocusChange, bool) {
+    if now.is_password {
+        return (FocusChange::Same, true);
+    }
+    if now.pid != before.pid
+        || now.runtime_id != before.runtime_id
+        || now.control_type != before.control_type
+    {
+        return (FocusChange::TargetChanged, false);
+    }
+    if !now.is_enabled || now.is_writable != Some(true) {
+        return (FocusChange::Unknown, false);
+    }
+    let range_checked = match (before.selection_range_u16, now.selection_range_u16) {
+        (Some(prev), Some(curr)) => {
+            if prev != curr {
+                return (FocusChange::CaretMoved, false);
+            }
+            true
+        }
+        (Some(_), None) => return (FocusChange::Unknown, false),
+        _ => false,
+    };
+    let caret_checked = match (caret_before, caret_now) {
+        (Some(prev), Some(curr)) => {
+            if prev != curr {
+                return (FocusChange::CaretMoved, false);
+            }
+            true
+        }
+        (Some(_), None) => return (FocusChange::Unknown, false),
+        _ => false,
+    };
+    if !range_checked && !caret_checked {
+        return (FocusChange::Unknown, false);
+    }
+    (FocusChange::Same, false)
+}
+
+/// Post-paste identity & non-secure check that intentionally ALLOWS expected caret/value movement
+/// after a successful paste so readback confirmation can succeed.
+pub fn windows_post_paste_identity_ok(
+    hwnd_same: bool,
+    pid_same: bool,
+    focus_hwnd_same: bool,
+    secure_now: bool,
+    uia_before_rid: Option<&[i32]>,
+    uia_now: Option<&WindowsUiaGate>,
+) -> bool {
+    if !hwnd_same || !pid_same || !focus_hwnd_same || secure_now {
+        return false;
+    }
+    if let Some(prev_rid) = uia_before_rid {
+        let Some(now) = uia_now else {
+            return false;
+        };
+        if now.is_password || !now.is_enabled || now.runtime_id.as_slice() != prev_rid {
+            return false;
+        }
+        if now.is_writable == Some(false) {
+            return false;
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -678,5 +855,148 @@ mod tests {
                 has_warning: true,
             }
         );
+    }
+
+    #[test]
+    fn atspi_selection_and_caret_validation_reject_unknown_negative_and_multi_selections() {
+        assert_eq!(atspi_caret_valid(Some(0)), Some(0));
+        assert_eq!(atspi_caret_valid(Some(7)), Some(7));
+        assert_eq!(atspi_caret_valid(Some(-1)), None);
+        assert_eq!(atspi_caret_valid(None), None);
+
+        assert_eq!(classify_atspi_selection(Some(0), None), SelectionReadResult::None);
+        assert_eq!(
+            classify_atspi_selection(Some(1), Some((2, 5))),
+            SelectionReadResult::Single(2, 5)
+        );
+        // Collapsed single selection at an explicit offset is valid; inverted/negative is not.
+        assert_eq!(
+            classify_atspi_selection(Some(1), Some((3, 3))),
+            SelectionReadResult::Single(3, 3)
+        );
+        assert_eq!(classify_atspi_selection(Some(1), Some((5, 2))), SelectionReadResult::Invalid);
+        assert_eq!(classify_atspi_selection(Some(1), Some((-1, 2))), SelectionReadResult::Invalid);
+        assert_eq!(classify_atspi_selection(Some(1), None), SelectionReadResult::Invalid);
+        // Failed GetNSelections, negative count, or multi-selection must NEVER map to None.
+        assert_eq!(classify_atspi_selection(None, None), SelectionReadResult::Invalid);
+        assert_eq!(classify_atspi_selection(Some(-1), None), SelectionReadResult::Invalid);
+        assert_eq!(classify_atspi_selection(Some(2), Some((0, 1))), SelectionReadResult::Invalid);
+    }
+
+    #[test]
+    fn atspi_char_range_converts_emoji_and_indic_to_utf16_for_expected_paste() {
+        // "a😀b": chars [a(0), 😀(1), b(2), end(3)]; UTF-16 [a(0), hi(1), lo(2), b(3), end(4)].
+        let baseline = "a😀b";
+        assert_eq!(atspi_char_range_to_utf16(baseline, 2, 2), Some((3, 0)));
+        assert_eq!(
+            expected_text_after_paste(baseline, atspi_char_range_to_utf16(baseline, 2, 2).unwrap(), "!")
+                .as_deref(),
+            Some("a😀!b")
+        );
+        // Replacing the emoji itself: char [1, 2) -> UTF-16 (1, 2).
+        assert_eq!(atspi_char_range_to_utf16(baseline, 1, 2), Some((1, 2)));
+        assert_eq!(
+            expected_text_after_paste(baseline, atspi_char_range_to_utf16(baseline, 1, 2).unwrap(), "ok")
+                .as_deref(),
+            Some("aokb")
+        );
+        // Out-of-bounds / negative / inverted char offsets rejected.
+        assert_eq!(atspi_char_range_to_utf16(baseline, 4, 4), None);
+        assert_eq!(atspi_char_range_to_utf16(baseline, -1, 1), None);
+        assert_eq!(atspi_char_range_to_utf16(baseline, 2, 1), None);
+        // Devanagari + emoji at end.
+        let hi = "🙂 कल";
+        let end_char = hi.chars().count() as i32;
+        assert_eq!(end_char, 4);
+        assert_eq!(atspi_char_range_to_utf16(hi, end_char, end_char), Some((5, 0)));
+        assert_eq!(
+            expected_text_after_paste(hi, atspi_char_range_to_utf16(hi, end_char, end_char).unwrap(), "!")
+                .as_deref(),
+            Some("🙂 कल!")
+        );
+    }
+
+    #[test]
+    fn windows_uia_requires_positive_writability_and_real_position_proof_and_allows_post_paste_move() {
+        let base = WindowsUiaGate {
+            pid: 42,
+            runtime_id: vec![1, 2, 3],
+            control_type: 50004, // Edit
+            is_password: false,
+            is_enabled: true,
+            is_edit_control: true,
+            is_document_control: false,
+            is_writable: Some(true),
+            selection_range_u16: Some((4, 0)),
+        };
+        assert!(windows_uia_capture_safe(&base, false));
+
+        // Document control without affirmative writability MUST be rejected.
+        let readonly_doc = WindowsUiaGate {
+            control_type: 50030,
+            is_edit_control: false,
+            is_document_control: true,
+            is_writable: None,
+            ..base.clone()
+        };
+        assert!(!windows_uia_capture_safe(&readonly_doc, true));
+        let explicit_ro_doc = WindowsUiaGate {
+            is_writable: Some(false),
+            ..readonly_doc.clone()
+        };
+        assert!(!windows_uia_capture_safe(&explicit_ro_doc, true));
+        let writable_doc = WindowsUiaGate {
+            is_writable: Some(true),
+            ..readonly_doc
+        };
+        assert!(windows_uia_capture_safe(&writable_doc, false));
+
+        // Neither selection endpoints nor caret matching focused HWND -> rejected (no empty-selection/value fallback!).
+        let no_pos = WindowsUiaGate {
+            selection_range_u16: None,
+            ..base.clone()
+        };
+        assert!(!windows_uia_capture_safe(&no_pos, false));
+        assert!(windows_uia_capture_safe(&no_pos, true));
+
+        // Password or unknown writability always rejected.
+        assert!(!windows_uia_capture_safe(&WindowsUiaGate { is_password: true, ..base.clone() }, true));
+        assert!(!windows_uia_capture_safe(&WindowsUiaGate { is_writable: None, ..base.clone() }, true));
+
+        // Pre-paste rejects moved selection endpoints even if text value were unchanged.
+        let moved = WindowsUiaGate {
+            selection_range_u16: Some((9, 0)),
+            ..base.clone()
+        };
+        assert_eq!(
+            windows_uia_pre_paste_change(&base, &moved, None, None),
+            (FocusChange::CaretMoved, false)
+        );
+        // Pre-paste rejects missing selection endpoint when capture had one.
+        assert_eq!(
+            windows_uia_pre_paste_change(&base, &no_pos, None, None),
+            (FocusChange::Unknown, false)
+        );
+        // Pre-paste rejects turning into a password control.
+        let pw_now = WindowsUiaGate { is_password: true, ..base.clone() };
+        assert_eq!(
+            windows_uia_pre_paste_change(&base, &pw_now, None, None),
+            (FocusChange::Same, true)
+        );
+        // Pre-paste passes when endpoints and writability match.
+        assert_eq!(
+            windows_uia_pre_paste_change(&base, &base, None, None),
+            (FocusChange::Same, false)
+        );
+
+        // Post-paste identity check ALLOWS moved caret/selection after paste, while STILL
+        // rejecting window/pid/focus changes, password transitions, and changed RuntimeId.
+        assert!(windows_post_paste_identity_ok(true, true, true, false, Some(&[1, 2, 3]), Some(&moved)));
+        assert!(windows_post_paste_identity_ok(true, true, true, false, None, None));
+        assert!(!windows_post_paste_identity_ok(true, true, true, true, Some(&[1, 2, 3]), Some(&moved)));
+        assert!(!windows_post_paste_identity_ok(false, true, true, false, Some(&[1, 2, 3]), Some(&moved)));
+        assert!(!windows_post_paste_identity_ok(true, true, true, false, Some(&[1, 2, 3]), Some(&pw_now)));
+        let other_el = WindowsUiaGate { runtime_id: vec![9, 9], ..moved };
+        assert!(!windows_post_paste_identity_ok(true, true, true, false, Some(&[1, 2, 3]), Some(&other_el)));
     }
 }
