@@ -11,11 +11,16 @@ const outDir = join(root, "docs/screenshots");
 mkdirSync(outDir, { recursive: true });
 
 const chromeCandidates = [
+  process.env.HEWN_CHROME_PATH,
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   "/Applications/Chromium.app/Contents/MacOS/Chromium",
   "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+  "/usr/bin/google-chrome",
+  "/usr/bin/chromium",
+  "/usr/bin/chromium-browser",
+  chromium.executablePath(),
 ];
-const executablePath = chromeCandidates.find((p) => existsSync(p));
+const executablePath = chromeCandidates.find((p) => p && existsSync(p));
 if (!executablePath) {
   console.error("No local Chromium-based browser found for screenshots.");
   process.exit(1);
@@ -75,8 +80,8 @@ await withPage({ patch: { settings: { theme: "system", onboardingComplete: false
   await page.getByRole("heading", { name: /Dictate on your Mac/ }).waitFor();
   await page.waitForTimeout(240);
   await shot(page, "setup-welcome-light.png");
-  await page.getByRole("button", { name: "Set up Hewn" }).click();
-  await page.getByRole("heading", { name: /Hewn permissions/ }).waitFor();
+  await page.getByRole("button", { name: "Set up Afterquill" }).click();
+  await page.getByRole("heading", { name: /Afterquill permissions/ }).waitFor();
   await page.waitForTimeout(240);
   await shot(page, "setup-permissions-light.png");
   await page.getByRole("button", { name: "Continue", exact: true }).click();
