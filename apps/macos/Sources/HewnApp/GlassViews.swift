@@ -145,66 +145,47 @@ struct VisualEffectView: NSViewRepresentable {
     }
 }
 
-/// Exact sculpted Folded Wave brand mark matching `icon.icns` and `favicon.svg` (1280×1280 space).
-struct FoldedWaveShape: Shape {
-    static func buildPath(in rect: CGRect) -> Path {
-        let s = min(rect.width, rect.height) / 1280.0
-        let ox = rect.midX - 640.0 * s
-        let oy = rect.midY - 640.0 * s
-        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-            CGPoint(x: ox + x * s, y: oy + y * s)
-        }
-        var path = Path()
-        path.move(to: p(274, 765))
-        path.addLine(to: p(274, 566))
-        path.addCurve(to: p(319, 484), control1: p(274, 531), control2: p(290, 505))
-        path.addLine(to: p(470, 376))
-        path.addCurve(to: p(578, 424), control1: p(518, 341), control2: p(578, 370))
-        path.addLine(to: p(578, 582))
-        path.addCurve(to: p(647, 616), control1: p(578, 620), control2: p(613, 636))
-        path.addLine(to: p(804, 511))
-        path.addCurve(to: p(840, 447), control1: p(829, 494), control2: p(840, 472))
-        path.addLine(to: p(840, 431))
-        path.addArc(center: p(910, 431), radius: 70 * s, startAngle: .degrees(180), endAngle: .degrees(0), clockwise: false)
-        path.addLine(to: p(980, 765))
-        path.addArc(center: p(910, 765), radius: 70 * s, startAngle: .degrees(0), endAngle: .degrees(180), clockwise: false)
-        path.addLine(to: p(840, 718))
-        path.addLine(to: p(652, 835))
-        path.addCurve(to: p(551, 780), control1: p(608, 863), control2: p(551, 833))
-        path.addLine(to: p(551, 633))
-        path.addCurve(to: p(526, 623), control1: p(551, 620), control2: p(537, 615))
-        path.addLine(to: p(422, 693))
-        path.addCurve(to: p(403, 731), control1: p(410, 702), control2: p(403, 716))
-        path.addLine(to: p(403, 765))
-        path.addArc(center: p(338.5, 765), radius: 64.5 * s, startAngle: .degrees(0), endAngle: .degrees(180), clockwise: false)
-        path.closeSubpath()
-        return path
-    }
-
-    func path(in rect: CGRect) -> Path {
-        Self.buildPath(in: rect)
-    }
-}
-
+/// Afterquill app mark: approved quill-A tile (#191B20 with #F5F6F9 mark, 768 × 768
+/// design with the 552 × 448 mark at translate(108 160)). Inline vector keeps the sidebar,
+/// Setup and Review independent of remote or generated assets.
 struct BrandMark: View {
     var size: CGFloat = 24
     var showTile: Bool = true
 
     var body: some View {
-        ZStack {
+        let side = max(1, size)
+        let scale = side / 768.0
+        let markRect = showTile
+            ? CGRect(x: 108 * scale, y: 160 * scale, width: 552 * scale, height: 448 * scale)
+            : aspectFitRect(in: CGRect(x: 0, y: 0, width: side, height: side))
+        ZStack(alignment: .topLeading) {
             if showTile {
-                RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
-                    .fill(Color.black)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75)
-                    )
+                RoundedRectangle(cornerRadius: 172 * scale, style: .continuous)
+                    .fill(Color(red: 25.0 / 255.0, green: 27.0 / 255.0, blue: 32.0 / 255.0))
+                    .frame(width: side, height: side)
             }
-            FoldedWaveShape()
-                .fill(showTile ? Color.white : Color.primary)
+            AfterquillMarkShape()
+                .fill(showTile ? markColor : Color.primary, style: FillStyle(eoFill: true))
+                .frame(width: markRect.width, height: markRect.height)
+                .offset(x: markRect.minX, y: markRect.minY)
+            AfterquillMarkDotShape()
+                .fill(showTile ? markColor : Color.primary)
+                .frame(width: markRect.width, height: markRect.height)
+                .offset(x: markRect.minX, y: markRect.minY)
         }
-        .frame(width: size, height: size)
+        .frame(width: side, height: side)
         .accessibilityHidden(true)
+    }
+
+    private var markColor: Color {
+        Color(red: 245.0 / 255.0, green: 246.0 / 255.0, blue: 249.0 / 255.0)
+    }
+
+    private func aspectFitRect(in rect: CGRect) -> CGRect {
+        let scale = min(rect.width / AfterquillMark.viewBox.width, rect.height / AfterquillMark.viewBox.height)
+        let width = AfterquillMark.viewBox.width * scale
+        let height = AfterquillMark.viewBox.height * scale
+        return CGRect(x: rect.midX - width / 2, y: rect.midY - height / 2, width: width, height: height)
     }
 }
 

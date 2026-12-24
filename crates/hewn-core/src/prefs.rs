@@ -36,7 +36,7 @@ impl Default for GlobalPreferences {
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum PrefsError {
-    #[error("preferences were written by a newer Hewn version (schema {found}, supported {supported})")]
+    #[error("preferences were written by a newer Afterquill version (schema {found}, supported {supported})")]
     NewerSchema { found: u32, supported: u32 },
     #[error("preferences JSON is invalid: {0}")]
     Invalid(String),
@@ -235,7 +235,7 @@ pub enum ThemePreference {
 }
 
 /// Primary button and recording-indicator accent. Independent of Light/Dark appearance;
-/// standard system controls keep the user's macOS accent until Hewn replaces them.
+/// standard system controls keep the user's macOS accent until Afterquill replaces them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum AccentPreference {

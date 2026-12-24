@@ -1,4 +1,4 @@
-# Hewn · NullKind Labs desktop dictation plan
+# Afterquill · NullKind Labs desktop dictation plan
 
 ## Implementation handoff for DeepSeek
 
@@ -8,7 +8,7 @@ Start with the Mac preview below, then continue in milestone order. Report chang
 
 The macOS push-to-talk default is Option alone. Hold it to record and release it to transcribe. Option combinations cancel the pending dictation and pass through to macOS. Enable Input Monitoring if macOS requires it for the global shortcut.
 
-Provide a runnable Apple silicon `Hewn.app` and a local DMG if the package build succeeds. With the cursor in TextEdit, hold the global shortcut, speak, and release. Hewn transcribes using installed local speech weights and automatically inserts the text at the original cursor. Ordinary dictation requires no confirmation. The recording overlay must leave the target focused. When the original destination changes or automatic paste is unavailable, copy the transcript and tell the user how to paste it manually. On macOS, leave the transcript on the clipboard after automatic paste and disclose that this replaces the previous clipboard contents. Local rewriting is opt-in.
+Provide a runnable Apple silicon `Afterquill.app` and a local DMG if the package build succeeds. With the cursor in TextEdit, hold the global shortcut, speak, and release. Afterquill transcribes using installed local speech weights and automatically inserts the text at the original cursor. Ordinary dictation requires no confirmation. The recording overlay must leave the target focused. When the original destination changes or automatic paste is unavailable, copy the transcript and tell the user how to paste it manually. On macOS, leave the transcript on the clipboard after automatic paste and disclose that this replaces the previous clipboard contents. Local rewriting is opt-in.
 
 Verify the installed app with the real inference engine, including an offline run after model setup. Report the artifact path, shortcut, microphone and Accessibility permission flow, and which real microphone, TextEdit, clipboard fallback and focus-change checks ran. Identify any checks that need user interaction. Deliver this preview before Windows or Linux packaging. The launch requirements below apply to the later cross-platform milestones.
 
@@ -89,7 +89,7 @@ Expose only the five rows below, even if the installed speech model knows more l
 
 ### Settings and session behavior
 
-- **macOS preview exception — opt-in English-only Translate.** The default and launch contract keep translation disabled. The macOS preview exposes an explicit, off-by-default **Translate to English** output mode for dictation using the curated local multilingual Whisper Small weights. It is an English-only, one-pass Whisper translation: whisper.cpp returns one English stream with no separate source-language transcript, so Hewn cannot verify protected spans or glossary terms against the original words the way deterministic script rendering does. This is an explicit fidelity boundary, not a silent substitution. Translation runs in the same network-denied local worker with zero egress; no audio or text leaves the Mac, and the mode is mutually exclusive with Hinglish and Plain. Other translation targets remain out of scope.
+- **macOS preview exception — opt-in English-only Translate.** The default and launch contract keep translation disabled. The macOS preview exposes an explicit, off-by-default **Translate to English** output mode for dictation using the curated local multilingual Whisper Small weights. It is an English-only, one-pass Whisper translation: whisper.cpp returns one English stream with no separate source-language transcript, so Afterquill cannot verify protected spans or glossary terms against the original words the way deterministic script rendering does. This is an explicit fidelity boundary, not a silent substitution. Translation runs in the same network-denied local worker with zero egress; no audio or text leaves the Mac, and the mode is mutually exclusive with Hinglish and Plain. Other translation targets remain out of scope.
 
 - **Spoken language** offers Auto and the five languages. Use transcription mode with translation disabled. An explicit selection guides recognition and still allows English words. If Auto reports an unsupported language or cannot identify speech reliably, offer review and a manual language selection. Never silently substitute English.
 - **Writing preferences** has independent switches for “Write Hindi in English letters” and “Write Kannada in English letters”. Show a live native and Romanized example next to each. Both default off. Changing one leaves the other and the spoken language untouched. Keep both available under Auto.
@@ -156,7 +156,7 @@ Keep protected release credentials out of pull-request jobs. Mount the actual DM
 
 ## Product name
 
-Use **Hewn** (pronounced “hyoon”) in app copy, installer display names and release notes. Domain and trademark availability for Hewn are unverified.
+Use **Afterquill** with the approved quill-A mark in app copy, installer display names, icons and release notes. The repository URL (`NullKindLabs/Hewn`), bundle ID (`dev.nullkind.hewn`), local data paths and internal crate names remain unchanged for compatibility. Domain and trademark availability for Afterquill are unverified.
 
 ## Independent review of the earlier draft
 

@@ -67,13 +67,13 @@ export default function Setup({ boot, onBootChange, onRefresh, onFinish, onHome,
     setWorking("mic");
     try {
       if (!tauri) {
-        onToast({ headline: "Browser preview", detail: "Microphone permission can only be requested in the installed Hewn app. This preview reports synthetic permission states.", tone: "info" });
+        onToast({ headline: "Browser preview", detail: "Microphone permission can only be requested in the installed Afterquill app. This preview reports synthetic permission states.", tone: "info" });
         return;
       }
       const next = await invoke<Bootstrap["permissions"]>("request_microphone");
       onBootChange({ permissions: next });
       if (!next.microphoneAuthorized) {
-        onToast({ headline: "Approve microphone access", detail: "macOS may show a permission prompt. If it does not appear, open Microphone settings and enable Hewn.", tone: "info" });
+        onToast({ headline: "Approve microphone access", detail: "macOS may show a permission prompt. If it does not appear, open Microphone settings and enable Afterquill.", tone: "info" });
       }
     } catch (err) {
       onToast({ headline: "Could not request microphone", detail: errorMessage(err), tone: "error" });
@@ -94,14 +94,14 @@ export default function Setup({ boot, onBootChange, onRefresh, onFinish, onHome,
     setWorking("ax");
     try {
       if (!tauri) {
-        onToast({ headline: "Browser preview", detail: "Accessibility permission can only be requested in the installed Hewn app. This preview reports synthetic permission states.", tone: "info" });
+        onToast({ headline: "Browser preview", detail: "Accessibility permission can only be requested in the installed Afterquill app. This preview reports synthetic permission states.", tone: "info" });
         return;
       }
       const next = await invoke<Bootstrap["permissions"]>("request_accessibility");
       onBootChange({ permissions: next });
       if (!next.accessibilityTrusted) {
         await invoke("open_privacy_pane", { pane: "accessibility" }).catch(() => undefined);
-        onToast({ headline: "Enable Hewn in Accessibility", detail: "Turn Hewn on under Privacy & Security › Accessibility, then return here. Until then, transcripts are copied to the clipboard instead of pasted automatically.", tone: "info" });
+        onToast({ headline: "Enable Afterquill in Accessibility", detail: "Turn Afterquill on under Privacy & Security › Accessibility, then return here. Until then, transcripts are copied to the clipboard instead of pasted automatically.", tone: "info" });
       }
     } catch (err) {
       onToast({ headline: "Could not request Accessibility", detail: errorMessage(err), tone: "error" });
@@ -126,7 +126,7 @@ export default function Setup({ boot, onBootChange, onRefresh, onFinish, onHome,
   const startDownload = async (modelId: string) => {
     setDownloadError(null);
     if (!tauri) {
-      setDownloadError("Model downloads run only in the installed Hewn app. The preview uses static fixtures and never downloads weights.");
+      setDownloadError("Model downloads run only in the installed Afterquill app. The preview uses static fixtures and never downloads weights.");
       return;
     }
     try {
@@ -140,7 +140,7 @@ export default function Setup({ boot, onBootChange, onRefresh, onFinish, onHome,
 
   const importModel = async (kind: ModelKind) => {
     if (!tauri) {
-      onToast({ headline: "Browser preview", detail: "Model import runs only in the installed Hewn app.", tone: "info" });
+      onToast({ headline: "Browser preview", detail: "Model import runs only in the installed Afterquill app.", tone: "info" });
       return;
     }
     try {
@@ -173,7 +173,7 @@ export default function Setup({ boot, onBootChange, onRefresh, onFinish, onHome,
       <div className="setup-top" data-tauri-drag-region>
         <div className="setup-brand">
           <BrandMark size={24} />
-          <span className="brand-word" data-tauri-drag-region>Hewn</span>
+          <span className="brand-word" data-tauri-drag-region>Afterquill</span>
         </div>
         <ol className="stepper" aria-label="Setup progress">
           {STEPS.map((label, i) => (
@@ -193,11 +193,11 @@ export default function Setup({ boot, onBootChange, onRefresh, onFinish, onHome,
           <div className="welcome-copy">
             <h1 id="welcome-heading" className="display-heading">Dictate on your Mac</h1>
             <p className="lede">
-              Hold the shortcut in any app, speak, and release. Hewn turns your voice into text locally.
+              Hold the shortcut in any app, speak, and release. Afterquill turns your voice into text locally.
             </p>
             <div className="button-row">
               <button className="button primary" onClick={() => setStep(1)}>
-                Set up Hewn
+                Set up Afterquill
               </button>
               <button className="button quiet" onClick={onHome}>
                 I’ll set it up later
@@ -223,9 +223,9 @@ export default function Setup({ boot, onBootChange, onRefresh, onFinish, onHome,
       {step === 1 && (
         <section className="setup-panel" aria-labelledby="perm-heading">
           <p className="eyebrow">Step 2 · Permissions</p>
-          <h1 id="perm-heading" className="step-heading">Hewn permissions</h1>
+          <h1 id="perm-heading" className="step-heading">Afterquill permissions</h1>
           <p className="lede narrow">
-            Hewn only records while you hold the shortcut, and only pastes after re-checking that the same field is still
+            Afterquill only records while you hold the shortcut, and only pastes after re-checking that the same field is still
             focused. You can grant these now or later.
           </p>
 
@@ -233,7 +233,7 @@ export default function Setup({ boot, onBootChange, onRefresh, onFinish, onHome,
             <div className={`permission-row ${boot.shortcut.registered ? "is-ready" : ""}`}>
               <div className="permission-main">
                 <div className="permission-title-line"><h2>Input Monitoring</h2></div>
-                <p>Allows Hewn to detect when you hold and release Option in another app. If macOS asks you to quit and reopen Hewn, do that before trying the shortcut.</p>
+                <p>Allows Afterquill to detect when you hold and release Option in another app. If macOS asks you to quit and reopen Afterquill, do that before trying the shortcut.</p>
               </div>
               <div className="permission-actions">
                 {boot.shortcut.registered ? <span className="done-mark">Ready</span> : (
@@ -255,7 +255,7 @@ export default function Setup({ boot, onBootChange, onRefresh, onFinish, onHome,
                 </p>
                 {permissions.microphone !== "notDetermined" && !micReady && tauri && (
                   <p className="field-hint">
-                    If macOS has stopped asking, enable Hewn under System Settings › Privacy &amp; Security › Microphone.
+                    If macOS has stopped asking, enable Afterquill under System Settings › Privacy &amp; Security › Microphone.
                   </p>
                 )}
               </div>
@@ -288,7 +288,7 @@ export default function Setup({ boot, onBootChange, onRefresh, onFinish, onHome,
                   </span>
                 </div>
                 <p>
-                  Lets Hewn verify the original text field and paste once at your cursor. Without it, Hewn still transcribes
+                  Lets Afterquill verify the original text field and paste once at your cursor. Without it, Afterquill still transcribes
                   locally, copies the finished text to your clipboard, and asks you to press <kbd>⌘</kbd><kbd>V</kbd>.
                 </p>
               </div>
@@ -333,7 +333,7 @@ export default function Setup({ boot, onBootChange, onRefresh, onFinish, onHome,
           <h1 id="model-heading" className="step-heading">Speech and rewrites run on this device.</h1>
           <p className="lede narrow">
             One shared speech model covers all five languages and both script switches. The rewrite model is optional and
-            off until you enable it. Hewn downloads only the static files you explicitly request, from allowlisted hosts.
+            off until you enable it. Afterquill downloads only the static files you explicitly request, from allowlisted hosts.
           </p>
 
           <div className="model-choice-list">
@@ -362,7 +362,7 @@ export default function Setup({ boot, onBootChange, onRefresh, onFinish, onHome,
               {speechInstalled ? (
                 <p className="installed-note">
                   Installed and verified locally{speechModel ? ` · ${formatBytes(speechModel.downloadSizeBytes)}` : ""}.
-                  {!whisperReady && " The bundled whisper-cli worker was not found; reinstall Hewn."}
+                  {!whisperReady && " The bundled whisper-cli worker was not found; reinstall Afterquill."}
                 </p>
               ) : (
                 <>
@@ -467,7 +467,7 @@ export default function Setup({ boot, onBootChange, onRefresh, onFinish, onHome,
           <h1 id="try-heading" className="step-heading">Hold the shortcut, speak, release.</h1>
           <p className="lede narrow">
             Open any text field on your Mac — for example, a new TextEdit document — hold the shortcut, speak one sentence,
-            and let go. Hewn shows a small non-activating overlay while listening, transcribes on this Mac, then pastes the
+            and let go. Afterquill shows a small non-activating overlay while listening, transcribes on this Mac, then pastes the
             clean transcript at your cursor with no preview or extra click.
           </p>
 

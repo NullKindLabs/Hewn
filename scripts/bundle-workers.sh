@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Build and bundle fully self-contained static llama.cpp + whisper.cpp workers for Hewn.
+# Build and bundle fully self-contained static llama.cpp + whisper.cpp workers for Afterquill.
 #
 # - Pinned upstream commits and source tarball SHA-256 values.
 # - Static ggml (BUILD_SHARED_LIBS=OFF, GGML_BACKEND_DL=OFF) with Accelerate and no OpenMP;
@@ -67,7 +67,7 @@ echo "== Configuring whisper.cpp (static, no backend dl, embedded Metal, no Open
 rm -rf "$SRC/whisper/examples/hewn-whisper-helper"
 cp -R "$ROOT/scripts/worker-helper" "$SRC/whisper/examples/hewn-whisper-helper"
 if ! grep -q "add_subdirectory(hewn-whisper-helper)" "$SRC/whisper/examples/CMakeLists.txt"; then
-  printf '\n# Hewn optional warm speech helper prototype\nadd_subdirectory(hewn-whisper-helper)\n' >> "$SRC/whisper/examples/CMakeLists.txt"
+  printf '\n# Afterquill optional warm speech helper prototype\nadd_subdirectory(hewn-whisper-helper)\n' >> "$SRC/whisper/examples/CMakeLists.txt"
 fi
 rm -rf "$BUILD_ROOT/build-whisper"
 cmake -S "$SRC/whisper" -B "$BUILD_ROOT/build-whisper" \
@@ -117,7 +117,7 @@ codesign --force --sign - "$OUT/hewn-whisper-helper" >/dev/null 2>&1
 codesign --force --sign - "$OUT/llama-completion" >/dev/null 2>&1
 
 {
-  echo "Bundled static workers for Hewn (relocated; no Homebrew dylibs or dynamic backends):"
+  echo "Bundled static workers for Afterquill (relocated; no Homebrew dylibs or dynamic backends):"
   echo "- whisper-cli from whisper.cpp v1.9.6 (commit $WHISPER_COMMIT), MIT"
   echo "  https://github.com/ggml-org/whisper.cpp"
   echo "- hewn-whisper-helper prototype from the same pinned whisper.cpp source, MIT"

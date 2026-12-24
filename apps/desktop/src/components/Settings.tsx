@@ -83,7 +83,7 @@ function DictationSection({ boot, onBootChange, onToast }: Pick<SettingsProps, "
       onBootChange({ shortcut: { ...boot.shortcut, registered } });
       if (!registered) {
         await invoke("open_privacy_pane", { pane: "inputMonitoring" });
-        onToast({ headline: "Allow Input Monitoring", detail: "Enable Hewn in System Settings, then return and click Enable Option shortcut again. If macOS asks you to quit and reopen Hewn, do that first.", tone: "info" });
+        onToast({ headline: "Allow Input Monitoring", detail: "Enable Afterquill in System Settings, then return and click Enable Option shortcut again. If macOS asks you to quit and reopen Afterquill, do that first.", tone: "info" });
       }
     } catch (err) {
       onToast({ headline: "Could not enable the shortcut", detail: errorMessage(err), tone: "error" });
@@ -116,7 +116,7 @@ function DictationSection({ boot, onBootChange, onToast }: Pick<SettingsProps, "
       <header className="section-head">
         <p className="eyebrow">Dictation</p>
         <h1>One shortcut, then your words at the cursor.</h1>
-        <p className="lede narrow">Hewn stays out of the way by default. Review is only involved when you turn on local rewrites or when the renderer asks for a human check.</p>
+        <p className="lede narrow">Afterquill stays out of the way by default. Review is only involved when you turn on local rewrites or when the renderer asks for a human check.</p>
       </header>
 
       <section className="setting-block" aria-labelledby="shortcut-heading">
@@ -128,7 +128,7 @@ function DictationSection({ boot, onBootChange, onToast }: Pick<SettingsProps, "
           <div className="shortcut-setting-copy">
             <strong>{boot.shortcut.registered ? "Hold to talk is active" : "Shortcut is not registered"}</strong>
             <p>
-              Hold Option on its own, speak, then release. Hewn transcribes locally and pastes once at the cursor with no
+              Hold Option on its own, speak, then release. Afterquill transcribes locally and pastes once at the cursor with no
               preview or extra click. While listening, <kbd>Esc</kbd> cancels.
             </p>
             {!boot.shortcut.registered && (
@@ -180,16 +180,16 @@ function DictationSection({ boot, onBootChange, onToast }: Pick<SettingsProps, "
         <h2 id="delivery-heading">How finished text is delivered</h2>
         <ol className="policy-list">
           <li>
-            <strong>Clean render, rewrites off:</strong> Hewn re-checks the frontmost app, the focused field and the cursor
+            <strong>Clean render, rewrites off:</strong> Afterquill re-checks the frontmost app, the focused field and the cursor
             position captured when you pressed the shortcut. Only if all still match does it paste once with <kbd>⌘</kbd><kbd>V</kbd>.
           </li>
           <li>
             <strong>Clipboard care:</strong> auto-paste replaces your clipboard with the transcript. After a verified
-            paste the transcript stays on your clipboard — Hewn does not automatically restore your previous clipboard. If
-            another app changed the clipboard, Hewn leaves the newer contents alone.
+            paste the transcript stays on your clipboard — Afterquill does not automatically restore your previous clipboard. If
+            another app changed the clipboard, Afterquill leaves the newer contents alone.
           </li>
           <li>
-            <strong>Target changed, cursor moved, secure field, or Accessibility unavailable:</strong> Hewn never pastes into a
+            <strong>Target changed, cursor moved, secure field, or Accessibility unavailable:</strong> Afterquill never pastes into a
             new target. It copies the transcript to the clipboard and shows a clear <kbd>⌘</kbd><kbd>V</kbd> prompt.
           </li>
           <li>
@@ -222,7 +222,7 @@ const SPOKEN_OPTIONS: Array<{ value: SpokenLanguage; label: string; native?: str
 function spokenHelp(code: SpokenLanguage): string {
   switch (code) {
     case "auto":
-      return "The recognizer detects the language on this Mac. English words are always allowed. If it reports a language outside the five supported ones, Hewn keeps the text and asks for review instead of substituting English.";
+      return "The recognizer detects the language on this Mac. English words are always allowed. If it reports a language outside the five supported ones, Afterquill keeps the text and asks for review instead of substituting English.";
     case "en":
       return "Guides recognition toward English. Existing Latin text, accents, emoji and punctuation are preserved.";
     case "es":
@@ -230,9 +230,9 @@ function spokenHelp(code: SpokenLanguage): string {
     case "fr":
       return "Guides recognition toward French. Accents and French punctuation (ç é à œ) are preserved exactly.";
     case "hi":
-      return "Guides recognition toward Hindi and still allows English words. If native Devanagari is on but the recognizer returns Latin text, Hewn flags it for review and never guesses a conversion.";
+      return "Guides recognition toward Hindi and still allows English words. If native Devanagari is on but the recognizer returns Latin text, Afterquill flags it for review and never guesses a conversion.";
     case "kn":
-      return "Guides recognition toward Kannada and still allows English words. If native Kannada is on but the recognizer returns Latin text, Hewn flags it for review and never guesses a conversion.";
+      return "Guides recognition toward Kannada and still allows English words. If native Kannada is on but the recognizer returns Latin text, Afterquill flags it for review and never guesses a conversion.";
   }
 }
 
@@ -513,7 +513,7 @@ function LanguagesSection({
         <h2 id="overrides-heading">Per-app overrides</h2>
         <p>
           Optional overrides keyed by a stable app identifier. Each field left on “Inherit global” follows the global setting.
-          Hewn resolves this once when dictation starts using the destination app — never the preview window.
+          Afterquill resolves this once when dictation starts using the destination app — never the preview window.
         </p>
 
         {boot.overrides.length > 0 ? (
@@ -670,7 +670,7 @@ function ModelsSection({ boot, onBootChange, onRefreshModels, onToast }: Pick<Se
   const startDownload = async (modelId: string) => {
     setLocalError(null);
     if (!tauri) {
-      setLocalError("Model downloads run only in the installed Hewn app. The browser preview never downloads weights.");
+      setLocalError("Model downloads run only in the installed Afterquill app. The browser preview never downloads weights.");
       return;
     }
     try {
@@ -685,7 +685,7 @@ function ModelsSection({ boot, onBootChange, onRefreshModels, onToast }: Pick<Se
   const runModelAction = async (action: "remove" | "verify" | "rollback", modelId: string, label: string) => {
     setLocalError(null);
     if (!tauri) {
-      setLocalError(`${label} runs only in the installed Hewn app.`);
+      setLocalError(`${label} runs only in the installed Afterquill app.`);
       return;
     }
     setWorking(`${action}:${modelId}`);
@@ -700,7 +700,7 @@ function ModelsSection({ boot, onBootChange, onRefreshModels, onToast }: Pick<Se
             ? "Unreferenced weight blobs were removed. A new download happens only if you explicitly ask for one."
             : action === "verify"
               ? "Every local weight file matched its recorded size and SHA-256."
-              : "Hewn restored the previous working version of this model.",
+              : "Afterquill restored the previous working version of this model.",
         tone: "success",
       });
     } catch (err) {
@@ -713,7 +713,7 @@ function ModelsSection({ boot, onBootChange, onRefreshModels, onToast }: Pick<Se
   const importModel = async (kind: ModelKind) => {
     setLocalError(null);
     if (!tauri) {
-      setLocalError("Model import runs only in the installed Hewn app.");
+      setLocalError("Model import runs only in the installed Afterquill app.");
       return;
     }
     try {
@@ -743,7 +743,7 @@ function ModelsSection({ boot, onBootChange, onRefreshModels, onToast }: Pick<Se
         <p className="eyebrow">Local models</p>
         <h1>Weights you choose. Inference that stays here.</h1>
         <p className="lede narrow">
-          Model weights are downloaded only after you press Download. Hewn shows the source, size, required storage, license and
+          Model weights are downloaded only after you press Download. Afterquill shows the source, size, required storage, license and
           worker before fetching anything, verifies the catalog signature and every SHA-256 hash, and installs atomically.
         </p>
       </header>
@@ -928,8 +928,8 @@ function ModelsSection({ boot, onBootChange, onRefreshModels, onToast }: Pick<Se
         <h2 id="import-heading">User-supplied imports</h2>
         <p>
           Bring a compatible local file instead of using the catalog. Speech imports must be whisper.cpp <code>ggml</code>{" "}
-          <code>.bin</code> files; rewrite imports must be GGUF chat models with ChatML or Llama 3 templates. Hewn validates
-          the header and template before copying the file into local storage, and labels it user-supplied. Hewn does not verify
+          <code>.bin</code> files; rewrite imports must be GGUF chat models with ChatML or Llama 3 templates. Afterquill validates
+          the header and template before copying the file into local storage, and labels it user-supplied. Afterquill does not verify
           your rights to use imported weights.
         </p>
         <div className="button-row">
@@ -1062,7 +1062,7 @@ function AppearanceSection({ boot, onBootChange, onToast }: Pick<SettingsProps, 
           </div>
         </div>
         <p className="field-hint">
-          Hewn follows the system Reduce Motion setting automatically: the recording HUD’s Pixel Swarm holds its resolved
+          Afterquill follows the system Reduce Motion setting automatically: the recording HUD’s Pixel Swarm holds its resolved
           state without drifting, and transitions are removed.
         </p>
       </section>
@@ -1128,7 +1128,7 @@ function PrivacySection({
         <p className="eyebrow">Privacy</p>
         <h1>The network is for weights you ask for. Nothing else.</h1>
         <p className="lede narrow">
-          All speech recognition, script rendering, transliteration and rewriting run on this Mac. Hewn has no hosted model
+          All speech recognition, script rendering, transliteration and rewriting run on this Mac. Afterquill has no hosted model
           option, API keys, proxy setting, remote logging, telemetry or crash uploader.
         </p>
       </header>
@@ -1144,7 +1144,7 @@ function PrivacySection({
           <li>
             <strong>Only explicit downloads use the network.</strong> Pressing Download in Local models or Setup sends an HTTPS
             request to an allowlisted static asset host: <code>huggingface.co</code>, <code>*.hf.co</code> or{" "}
-            <code>*.huggingface.co</code>. Requests carry only a generic Hewn user agent and the asset path — no cookies,
+            <code>*.huggingface.co</code>. Requests carry only a generic Afterquill user agent and the asset path — no cookies,
             transcript, audio, clipboard, glossary, account or device identifier.
           </li>
           <li>
@@ -1154,14 +1154,14 @@ function PrivacySection({
           </li>
           <li>
             <strong>Insertion is narrow and verified.</strong> A clean dictation is pasted once only if the same original app,
-            focused field and cursor position are still present. Otherwise Hewn copies the text and shows a <kbd>⌘</kbd><kbd>V</kbd>{" "}
+            focused field and cursor position are still present. Otherwise Afterquill copies the text and shows a <kbd>⌘</kbd><kbd>V</kbd>{" "}
             prompt — it never pastes into a different target or a secure field. After a confirmed paste the transcript
-            remains on your clipboard; Hewn does not automatically restore previous clipboard contents and never overwrites
+            remains on your clipboard; Afterquill does not automatically restore previous clipboard contents and never overwrites
             a newer clipboard written by another app.
           </li>
           <li>
             <strong>Receiving apps have their own rules.</strong> Where the destination app or the OS clipboard sync keeps or
-            syncs text is controlled by that app and your system settings, not by Hewn.
+            syncs text is controlled by that app and your system settings, not by Afterquill.
           </li>
         </ul>
       </section>
@@ -1170,7 +1170,7 @@ function PrivacySection({
         <h2 id="diagnostics-heading">Diagnostics</h2>
         <dl className="kv-list">
           <div><dt>Telemetry</dt><dd><span className="status-tag ok">Off</span> No analytics client is included.</dd></div>
-          <div><dt>Crash uploads</dt><dd><span className="status-tag ok">Off</span> Hewn includes no crash reporter or uploader.</dd></div>
+          <div><dt>Crash uploads</dt><dd><span className="status-tag ok">Off</span> Afterquill includes no crash reporter or uploader.</dd></div>
           <div><dt>Remote logging</dt><dd><span className="status-tag ok">Off</span> No log drain, proxy or network logging exists.</dd></div>
           <div><dt>Transcript in diagnostics</dt><dd><span className="status-tag ok">Never</span> Diagnostics never include audio, transcripts, clipboard or glossary contents.</dd></div>
         </dl>
@@ -1326,7 +1326,7 @@ export default function Settings(props: SettingsProps) {
         {section === "privacy" && <PrivacySection {...props} onRefreshBootstrap={onRefreshBootstrap} />}
       </main>
       <p className="settings-foot">
-        Hewn {boot.app.version} · {boot.app.os === "browser-preview" ? "local-only preview" : "local-only"} · {boot.app.os}/{boot.app.arch}
+        Afterquill {boot.app.version} · {boot.app.os === "browser-preview" ? "local-only preview" : "local-only"} · {boot.app.os}/{boot.app.arch}
       </p>
     </div>
   );

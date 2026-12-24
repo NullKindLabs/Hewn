@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-/// File-system layout for Hewn's local data. All user data stays under this root; nothing here
+/// File-system layout for Afterquill's local data. All user data stays under this root; nothing here
 /// is uploaded anywhere.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HewnPaths {

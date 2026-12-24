@@ -119,7 +119,7 @@ def main():
         default="hewn",
         help="Path to the release hewn CLI binary (default: hewn on PATH)",
     )
-    parser.add_argument("--data-dir", default=None, help="Hewn local data folder")
+    parser.add_argument("--data-dir", default=None, help="Afterquill local data folder")
     parser.add_argument("--wav", action="append", required=True, help="16 kHz mono WAV clip; repeat for short/medium/long")
     parser.add_argument("--runs", type=int, default=31, help="Runs per clip (default 31: 1 cold + 30 warm)")
     parser.add_argument("--mode", choices=["both", "cli", "helper"], default="both")

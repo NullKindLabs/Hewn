@@ -79,34 +79,34 @@ impl FallbackReason {
                 "No destination field was captured when dictation started."
             }
             FallbackReason::AccessibilityNotGranted => {
-                "Accessibility access is not granted, so Hewn cannot verify or paste into the destination."
+                "Accessibility access is not granted, so Afterquill cannot verify or paste into the destination."
             }
             FallbackReason::DirectPasteUnsupported => {
                 "Direct paste is not supported on this platform build."
             }
             FallbackReason::TargetChanged => {
-                "The destination changed during dictation, so Hewn did not paste into the new target."
+                "The destination changed during dictation, so Afterquill did not paste into the new target."
             }
             FallbackReason::CaretMoved => {
-                "The cursor moved during dictation, so Hewn did not paste at a different position."
+                "The cursor moved during dictation, so Afterquill did not paste at a different position."
             }
             FallbackReason::FocusUnknown => {
-                "Hewn could not re-verify the original field, so it did not paste."
+                "Afterquill could not re-verify the original field, so it did not paste."
             }
             FallbackReason::SecureField => {
-                "The focused field is a secure field, so Hewn did not paste into it."
+                "The focused field is a secure field, so Afterquill did not paste into it."
             }
             FallbackReason::ClipboardUnavailable => {
                 "The clipboard is unavailable, so the transcript is only shown on screen."
             }
             FallbackReason::ClipboardOwnershipLost => {
-                "Another app changed the clipboard before Hewn could paste, so Hewn did not paste."
+                "Another app changed the clipboard before Afterquill could paste, so Afterquill did not paste."
             }
             FallbackReason::FieldVerificationUnavailable => {
-                "Hewn could not read the field's text and cursor position before pasting, so it copied the transcript instead of pasting unverified."
+                "Afterquill could not read the field's text and cursor position before pasting, so it copied the transcript instead of pasting unverified."
             }
             FallbackReason::PasteNotObservable => {
-                "Pasting would not change the field's text, so Hewn could not confirm that a paste landed and copied the transcript instead."
+                "Pasting would not change the field's text, so Afterquill could not confirm that a paste landed and copied the transcript instead."
             }
             FallbackReason::SessionInvalidated => {
                 "This dictation session is no longer current."
@@ -119,7 +119,7 @@ impl FallbackReason {
 #[serde(rename_all = "camelCase")]
 pub enum InsertionPlan {
     /// Paste once into the verified original field. The transcript remains on the clipboard
-    /// afterwards: Hewn does not automatically restore the previous clipboard because
+    /// afterwards: Afterquill does not automatically restore the previous clipboard because
     /// NSPasteboard has no ownership-conditioned replace primitive (a check-then-clear restore
     /// would race another app's newer clipboard write).
     DirectPaste,
@@ -171,8 +171,8 @@ pub enum ClaimError {
 impl ClaimError {
     pub fn message(self) -> &'static str {
         match self {
-            ClaimError::AlreadyDelivered => "This dictation was already delivered. Hewn never inserts the same dictation twice.",
-            ClaimError::InProgress => "This dictation is already being delivered. Hewn will not dispatch it twice.",
+            ClaimError::AlreadyDelivered => "This dictation was already delivered. Afterquill never inserts the same dictation twice.",
+            ClaimError::InProgress => "This dictation is already being delivered. Afterquill will not dispatch it twice.",
             ClaimError::Cancelled => "This dictation was cancelled and cannot be delivered.",
         }
     }
@@ -203,7 +203,7 @@ pub struct ReceiptClipboardFlags {
 }
 
 /// Flags after a paste was confirmed in the target field. `transcript_on_clipboard` is the
-/// verified actual clipboard state after the paste. Hewn never automatically restores the
+/// verified actual clipboard state after the paste. Afterquill never automatically restores the
 /// previous clipboard (there is no ownership-conditioned replace primitive for NSPasteboard),
 /// so `clipboard_restored` is always `None` here and a confirmed paste never needs a manual
 /// paste; `copied_to_clipboard` reports only whether the transcript is actually on the clipboard.
@@ -216,7 +216,7 @@ pub fn confirmed_paste_clipboard_flags(transcript_on_clipboard: bool) -> Receipt
 }
 
 /// Flags after a paste was dispatched but its result could not be confirmed. No restore is
-/// attempted; the transcript is only reported as copied when Hewn still owns it on the
+/// attempted; the transcript is only reported as copied when Afterquill still owns it on the
 /// clipboard (if another app replaced the clipboard, its new contents are preserved).
 pub fn unconfirmed_paste_clipboard_flags(transcript_on_clipboard: bool) -> ReceiptClipboardFlags {
     ReceiptClipboardFlags {
@@ -453,7 +453,7 @@ mod tests {
 
     #[test]
     fn paste_receipt_flags_report_actual_clipboard_without_restore_claims() {
-        // Confirmed paste while Hewn still owns the clipboard: the transcript remains there and
+        // Confirmed paste while Afterquill still owns the clipboard: the transcript remains there and
         // no automatic restore is claimed; a confirmed insertion never needs a manual paste.
         let kept = confirmed_paste_clipboard_flags(true);
         assert!(kept.copied_to_clipboard);

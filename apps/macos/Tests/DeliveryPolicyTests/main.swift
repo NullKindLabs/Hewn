@@ -97,7 +97,7 @@ let failedFallback = decideDeliveryRoute(
 expect(
     failedFallback == .copyOnlyNoFocusSteal(
         text: "raw fallback",
-        reason: "Rendering failed. Transcript copied; review in Hewn if needed."
+        reason: "Rendering failed. Transcript copied; review in Afterquill if needed."
     ),
     "failed with no errors -> copyOnlyNoFocusSteal with default reason"
 )
@@ -167,19 +167,19 @@ expect(
 
 expect(
     paste(selfApp: true)
-        == .fallbackCopy("Started inside Hewn. Switch to your destination app and press ⌘V."),
+        == .fallbackCopy("Started inside Afterquill. Switch to your destination app and press ⌘V."),
     "isSelfApp true -> fallbackCopy"
 )
 
 expect(
     paste(targetSecure: true)
-        == .fallbackCopy("Secure field detected. Hewn never auto-pastes into password fields."),
+        == .fallbackCopy("Secure field detected. Afterquill never auto-pastes into password fields."),
     "targetIsSecure true -> fallbackCopy"
 )
 
 expect(
     paste(currentSecure: true)
-        == .fallbackCopy("Secure field detected. Hewn never auto-pastes into password fields."),
+        == .fallbackCopy("Secure field detected. Afterquill never auto-pastes into password fields."),
     "currentIsSecure true -> fallbackCopy"
 )
 
@@ -236,13 +236,13 @@ expect(
 
 expect(
     paste(currentSecure: true, element: .same, range: .same, readableBaseline: true)
-        == .fallbackCopy("Secure field detected. Hewn never auto-pastes into password fields."),
+        == .fallbackCopy("Secure field detected. Afterquill never auto-pastes into password fields."),
     "secure live field still blocks even when baseline was readable"
 )
 
 expect(
     paste(selfApp: true, trusted: false, samePid: false, element: .different)
-        == .fallbackCopy("Started inside Hewn. Switch to your destination app and press ⌘V."),
+        == .fallbackCopy("Started inside Afterquill. Switch to your destination app and press ⌘V."),
     "fallback reason ordering prefers isSelfApp"
 )
 

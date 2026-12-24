@@ -261,7 +261,7 @@ struct DictationView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Offline renderer test")
                     .font(.system(size: 13.5, weight: .semibold))
-                Text("Exercise Hewn's real local Rust renderer and Review view without using the microphone.")
+                Text("Exercise Afterquill's real local Rust renderer and Review view without using the microphone.")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                 HStack(spacing: 10) {

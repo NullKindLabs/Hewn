@@ -500,7 +500,7 @@
       "warnings": [
         {
           "code": "ambiguousScriptMismatch",
-          "message": "Hindi is set to native Devanagari, but the recognizer returned Latin-script text. It was left unchanged for review; Hewn does not guess a Latin-to-Devanagari conversion.",
+          "message": "Hindi is set to native Devanagari, but the recognizer returned Latin-script text. It was left unchanged for review; Afterquill does not guess a Latin-to-Devanagari conversion.",
           "sourceRange": [
             0,
             16
@@ -944,7 +944,7 @@
         "warnings": [
           {
             "code": "ambiguousScriptMismatch",
-            "message": "Hindi is set to native Devanagari, but the recognizer returned Latin-script text. It was left unchanged for review; Hewn does not guess a Latin-to-Devanagari conversion.",
+            "message": "Hindi is set to native Devanagari, but the recognizer returned Latin-script text. It was left unchanged for review; Afterquill does not guess a Latin-to-Devanagari conversion.",
             "sourceRange": [
               0,
               16

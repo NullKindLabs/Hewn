@@ -1,4 +1,4 @@
-# Hewn model catalog
+# Afterquill model catalog
 
 `catalog/catalog.json` is the signed static catalog embedded in the app (`include_str!` in `crates/hewn-runtime/src/catalog.rs`). It is validated at runtime before any download is offered.
 

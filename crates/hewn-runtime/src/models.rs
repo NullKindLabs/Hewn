@@ -174,7 +174,7 @@ pub(crate) fn lock_model_store_cancelable(
 }
 
 impl InstalledModel {
-    /// Primary weight file. Hewn's curated models and tested imports are single-file models.
+    /// Primary weight file. Afterquill's curated models and tested imports are single-file models.
     pub fn primary_path(&self, paths: &HewnPaths) -> Result<PathBuf, ModelError> {
         let first = self
             .files
@@ -229,7 +229,7 @@ pub fn supports_english_translation(model: &InstalledModel) -> bool {
 }
 
 /// Select the active model for a kind without letting user imports silently replace the
-/// curated default. Curated installs always take precedence (preferring Hewn's defaults, then
+/// curated default. Curated installs always take precedence (preferring Afterquill's defaults, then
 /// the newest catalog sequence). If only user imports exist, the earliest-installed import stays
 /// active so importing another file does not change which model dictation uses.
 pub fn select_active_model(models: &[InstalledModel], kind: ModelKind) -> Option<InstalledModel> {
@@ -444,7 +444,7 @@ pub fn check_entry_compatibility(entry: &ModelEntry) -> Result<(), ModelError> {
     }
     if !hewn_core::packs::app_version_supports(hewn_core::APP_VERSION, &entry.min_app_version) {
         return Err(ModelError::Incompatible(format!(
-            "{} needs Hewn {} or newer",
+            "{} needs Afterquill {} or newer",
             entry.id, entry.min_app_version
         )));
     }
@@ -619,7 +619,7 @@ fn import_model_locked(
             let info = inspect_gguf(source_path).map_err(ModelError::InvalidFile)?;
             let Some(template) = info.prompt_template() else {
                 return Err(ModelError::Incompatible(
-                    "GGUF chat template is not supported; Hewn can import ChatML or Llama 3 chat models"
+                    "GGUF chat template is not supported; Afterquill can import ChatML or Llama 3 chat models"
                         .into(),
                 ));
             };
@@ -711,7 +711,7 @@ fn import_model_locked(
             size_bytes: len,
             source_name: file_name,
         }],
-        license_name: "User-supplied (license not verified by Hewn)".into(),
+        license_name: "User-supplied (license not verified by Afterquill)".into(),
         context_tokens: (kind == ModelKind::Rewrite).then_some(hewn_core::rewrite::REWRITE_CONTEXT_CAP_TOKENS as u32),
         download_size_bytes: len,
         source_url: None,
@@ -837,7 +837,7 @@ mod tests {
         let restored = rollback_model(&paths, "m").unwrap();
         assert_eq!(restored.files[0].blob_sha256, old.files[0].blob_sha256);
         verify_model(&paths, "m").unwrap();
-        // The corrupt newer record is now in `previous/`; Hewn refuses to roll back to a record
+        // The corrupt newer record is now in `previous/`; Afterquill refuses to roll back to a record
         // whose files do not verify.
         assert!(matches!(rollback_model(&paths, "m"), Err(ModelError::SizeMismatch { .. }) | Err(ModelError::MissingBlob(_)) | Err(ModelError::Io(_))));
         verify_model(&paths, "m").unwrap();
@@ -1036,7 +1036,7 @@ mod tests {
         assert!(probe.try_lock().is_ok(), "store lock must be free after verify_model returns");
         drop(probe);
 
-        // The lock file is owner-private when created, like other Hewn state files.
+        // The lock file is owner-private when created, like other Afterquill state files.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

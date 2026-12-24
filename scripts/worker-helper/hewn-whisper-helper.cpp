@@ -1,4 +1,4 @@
-// Optional warm local speech helper for Hewn. Built from the same pinned whisper.cpp source,
+// Optional warm local speech helper for Afterquill. Built from the same pinned whisper.cpp source,
 // linked statically, and launched through the OS network-denial wrapper. One active
 // line-delimited JSON request at a time over private stdin/stdout pipes; no listening port.
 // Reuses only the loaded model/backend and creates a fresh whisper_state per request.
@@ -56,7 +56,7 @@ uint32_t read_u32_le(const unsigned char * p) {
            (static_cast<uint32_t>(p[3]) << 24);
 }
 
-// Hewn always writes private 16 kHz mono 16-bit PCM WAV files. Read only that exact format so
+// Afterquill always writes private 16 kHz mono 16-bit PCM WAV files. Read only that exact format so
 // the helper uses identical audio samples to whisper-cli's 16 kHz mono input path.
 bool read_hewn_wav(const std::string & path, std::vector<float> & samples, const char *& code) {
     std::ifstream file(path, std::ios::binary);

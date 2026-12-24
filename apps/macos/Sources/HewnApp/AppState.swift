@@ -366,7 +366,7 @@ final class AppState: ObservableObject {
             Permissions.openInputMonitoringSettings()
             showToast(
                 "Allow Input Monitoring",
-                detail: "Enable Hewn in System Settings → Privacy & Security → Input Monitoring, then re-check.",
+                detail: "Enable Afterquill in System Settings → Privacy & Security → Input Monitoring, then re-check.",
                 tone: .info
             )
         }
@@ -888,7 +888,7 @@ final class AppState: ObservableObject {
                     return
 
                 case .copyOnlyNoFocusSteal(let text, let reason):
-                    // Never activate Hewn or jump to Review; fallback stays in-app and on clipboard.
+                    // Never activate Afterquill or jump to Review; fallback stays in-app and on clipboard.
                     self.activeSession?.stage = .inserting
                     let capture = latencyEnabled ? DeliveryTimingCapture() : nil
                     let timing: (@Sendable (DeliveryTimingMark) -> Void)? = capture.map { box in
@@ -924,7 +924,7 @@ final class AppState: ObservableObject {
                     self.refreshIndicatorVisibility()
 
                 case .directDeliver(let text, let hasWarning):
-                    // Never activate Hewn or switch destination to Review automatically.
+                    // Never activate Afterquill or switch destination to Review automatically.
                     self.activeSession?.stage = .inserting
                     let capture = latencyEnabled ? DeliveryTimingCapture() : nil
                     let timing: (@Sendable (DeliveryTimingMark) -> Void)? = capture.map { box in
@@ -949,7 +949,7 @@ final class AppState: ObservableObject {
                     if hasWarning {
                         // renderResult warnings stay attached so Review remains available on demand.
                         self.activeSession?.errorMessage = renderResult.warnings.first?.message
-                            ?? "Review note available in Hewn."
+                            ?? "Review note available in Afterquill."
                     }
                     self.activeSession?.receipt = receipt
                     self.activeSession?.stage = receipt.outcome == .manualOnly ? .error : .ready

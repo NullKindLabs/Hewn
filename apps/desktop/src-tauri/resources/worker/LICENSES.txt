@@ -1,10 +1,12 @@
-Bundled static workers for Hewn (relocated; no Homebrew dylibs or dynamic backends):
+Bundled static workers for Afterquill (relocated; no Homebrew dylibs or dynamic backends):
 - whisper-cli from whisper.cpp v1.9.6 (commit 96ec4d9823e9d0211944172da35f9f29134af990), MIT
   https://github.com/ggml-org/whisper.cpp
+- hewn-whisper-helper prototype from the same pinned whisper.cpp source, MIT
 - llama-completion from llama.cpp b12977 (commit 1579b02545274244eb159d204218d8dfab37baf0), MIT
   https://github.com/ggml-org/llama.cpp
 - ggml built statically with GGML_BACKEND_DL=OFF, GGML_ACCELERATE=ON, GGML_OPENMP=OFF.
   whisper-cli: GGML_METAL=ON with embedded Metal library (warm runs ~0.6 s; first run compiles shaders once).
+  hewn-whisper-helper: same static whisper/ggml build and decode settings; disabled by default.
   llama-completion: GGML_METAL=OFF CPU-only so the optional rewrite never pays cold shader compilation.
 
 whisper.cpp and llama.cpp are MIT licensed. See upstream LICENSE files.

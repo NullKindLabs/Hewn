@@ -11,7 +11,7 @@ enum DeliveryRoute: Equatable, Sendable {
 /// Routes a rendered dictation result.
 ///
 /// Rules:
-/// - Failed renders / render errors never yank the user into Hewn; copy the transcript and
+/// - Failed renders / render errors never yank the user into Afterquill; copy the transcript and
 ///   leave the overlay non-activating.
 /// - An explicit local rewrite opens Review only in Plain mode. Translate to English and
 ///   Hinglish always deliver directly (no automatic Review hijacking).
@@ -24,7 +24,7 @@ func decideDeliveryRoute(
 ) -> DeliveryRoute {
     if renderResult.status == "failed" || !renderResult.errors.isEmpty {
         let reason = renderResult.errors.first?.message
-            ?? "Rendering failed. Transcript copied; review in Hewn if needed."
+            ?? "Rendering failed. Transcript copied; review in Afterquill if needed."
         return .copyOnlyNoFocusSteal(text: renderResult.originalText, reason: reason)
     }
     if wantsRewrite && outputMode == .plain {
@@ -35,7 +35,7 @@ func decideDeliveryRoute(
     }
     if renderResult.status == "needsReview" {
         // Warnings only, no errors: do not steal focus into Review. Deliver at cursor and keep
-        // the warning available in Hewn for optional manual review.
+        // the warning available in Afterquill for optional manual review.
         return .directDeliver(text: renderResult.renderedText, hasWarning: true)
     }
     return .directDeliver(text: renderResult.renderedText, hasWarning: true)
@@ -112,10 +112,10 @@ func decidePaste(
         return .fallbackCopy("Transcript copied to your clipboard.")
     }
     if isSelfApp {
-        return .fallbackCopy("Started inside Hewn. Switch to your destination app and press ⌘V.")
+        return .fallbackCopy("Started inside Afterquill. Switch to your destination app and press ⌘V.")
     }
     if targetIsSecure || currentIsSecure {
-        return .fallbackCopy("Secure field detected. Hewn never auto-pastes into password fields.")
+        return .fallbackCopy("Secure field detected. Afterquill never auto-pastes into password fields.")
     }
     if !accessibilityTrusted {
         return .fallbackCopy("Accessibility is off. Enable it in Settings to paste automatically.")

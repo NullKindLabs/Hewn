@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "HewnApp",
+    name: "Afterquill",
     platforms: [
         .macOS(.v13)
     ],
     products: [
-        .executable(name: "Hewn", targets: ["HewnApp"])
+        .executable(name: "Afterquill", targets: ["Afterquill"])
     ],
     targets: [
         .systemLibrary(
@@ -15,7 +15,7 @@ let package = Package(
             path: "Sources/HewnFFI"
         ),
         .executableTarget(
-            name: "HewnApp",
+            name: "Afterquill",
             dependencies: ["HewnFFI"],
             path: "Sources/HewnApp",
             linkerSettings: [

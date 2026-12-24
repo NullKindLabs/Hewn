@@ -42,7 +42,7 @@ final class HewnBridge: @unchecked Sendable {
 
     init(dataDir: String? = nil, workerDir: String? = nil) throws {
         guard let h = hewn_init(dataDir, workerDir) else {
-            throw HewnBridgeError(message: "Failed to initialize Hewn local runtime.")
+            throw HewnBridgeError(message: "Failed to initialize Afterquill local runtime.")
         }
         self.handle = h
         let ctx = Unmanaged.passUnretained(callbackBox).toOpaque()

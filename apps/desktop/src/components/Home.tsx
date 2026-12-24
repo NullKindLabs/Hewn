@@ -61,7 +61,7 @@ export default function Home(props: HomeProps) {
       const next = await invoke<Bootstrap["permissions"]>("request_microphone");
       onBootChange({ permissions: next });
       if (!next.microphoneAuthorized) {
-        onToast({ headline: "Approve microphone access", detail: "Allow Hewn in the macOS prompt, or open Microphone settings if no prompt appears.", tone: "info" });
+        onToast({ headline: "Approve microphone access", detail: "Allow Afterquill in the macOS prompt, or open Microphone settings if no prompt appears.", tone: "info" });
       }
     } catch (err) {
       onToast({ headline: "Could not request microphone", detail: errorMessage(err), tone: "error" });
@@ -82,7 +82,7 @@ export default function Home(props: HomeProps) {
       if (!next.accessibilityTrusted) {
         await invoke("open_privacy_pane", { pane: "accessibility" }).catch(() => undefined);
         onToast({
-          headline: "Enable Hewn in Accessibility",
+          headline: "Enable Afterquill in Accessibility",
           detail: "System Settings › Privacy & Security › Accessibility. Until it is on, finished dictation is copied to the clipboard for you to paste with ⌘V.",
           tone: "info",
         });
@@ -174,7 +174,7 @@ export default function Home(props: HomeProps) {
   const speechDetail = speech && whisperReady
     ? `Installed on this Mac · ${formatBytes(speech.downloadSizeBytes)} · one model serves all five languages.`
     : speech
-      ? "Installed, but the bundled whisper-cli worker was not found. Re-check or reinstall Hewn."
+      ? "Installed, but the bundled whisper-cli worker was not found. Re-check or reinstall Afterquill."
       : "Required before recording can start. Nothing downloads until you press Download.";
 
   const rewriteValue = rewriteOn ? "On · review first" : "Off · dictation only";
@@ -217,7 +217,7 @@ export default function Home(props: HomeProps) {
         )}
       </div>
       <p className="field-hint hero-hint">
-        The button toggles dictation while Hewn is focused, so finished text is copied for you to paste with ⌘V. Use the
+        The button toggles dictation while Afterquill is focused, so finished text is copied for you to paste with ⌘V. Use the
         global Option shortcut in another app for automatic insertion at the cursor.
       </p>
 
@@ -349,9 +349,9 @@ export default function Home(props: HomeProps) {
             <strong><span className="row-dot" aria-hidden="true" />Microphone</strong>
             <small>
               {permissions.microphoneAuthorized
-                ? "Hewn records only while dictation is active. Audio stays in memory on this Mac."
+                ? "Afterquill records only while dictation is active. Audio stays in memory on this Mac."
                 : permissions.microphone === "denied" || permissions.microphone === "restricted"
-                  ? "Enable Hewn in System Settings › Privacy & Security › Microphone, then re-check."
+                  ? "Enable Afterquill in System Settings › Privacy & Security › Microphone, then re-check."
                   : "Allow microphone access to record your dictation locally."}
             </small>
           </div>
@@ -377,8 +377,8 @@ export default function Home(props: HomeProps) {
             <strong><span className="row-dot" aria-hidden="true" />Accessibility</strong>
             <small>
               {permissions.accessibilityTrusted
-                ? "Hewn verifies the original field and pastes once at the cursor. If focus moved, it copies instead."
-                : "Without Accessibility, Hewn still transcribes locally, copies the finished text, and shows a clear ⌘V prompt."}
+                ? "Afterquill verifies the original field and pastes once at the cursor. If focus moved, it copies instead."
+                : "Without Accessibility, Afterquill still transcribes locally, copies the finished text, and shows a clear ⌘V prompt."}
             </small>
           </div>
           <div className="row-side">

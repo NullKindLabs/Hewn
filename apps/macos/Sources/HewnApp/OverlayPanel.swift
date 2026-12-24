@@ -116,7 +116,7 @@ struct RecordingIndicatorView: View {
 }
 
 enum IndicatorWaveShape {
-    /// Continuous line with two rising strokes inspired by the folded-wave Hewn mark. Path
+    /// Continuous line with two rising strokes inspired by the folded-wave Afterquill mark. Path
     /// coordinates follow the approved 62 × 24 prototype with a 2.2 pt round stroke.
     static func path(sample: IndicatorSample, in size: CGSize) -> Path {
         let scale = min(size.width / 62.0, size.height / 24.0)

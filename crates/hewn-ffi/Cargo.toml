@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "C ABI bridge exposing Hewn core and local runtime to native macOS SwiftUI"
+description = "C ABI bridge exposing Afterquill core and local runtime to native macOS SwiftUI"
 
 [lib]
 name = "hewn_ffi"

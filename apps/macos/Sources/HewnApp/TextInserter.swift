@@ -131,7 +131,7 @@ enum TextInserter {
                 manualPasteRequired: true,
                 targetAppName: appName,
                 headline: "Could not copy transcript",
-                detail: "Clipboard write failed. Hewn did not retry automatically; copy manually from Dictation or Review."
+                detail: "Clipboard write failed. Afterquill did not retry automatically; copy manually from Dictation or Review."
             )
         }
 
@@ -226,7 +226,7 @@ enum TextInserter {
                 manualPasteRequired: true,
                 targetAppName: appName,
                 headline: "Could not write to clipboard",
-                detail: "Clipboard write failed. Hewn did not retry automatically; copy manually from Review."
+                detail: "Clipboard write failed. Afterquill did not retry automatically; copy manually from Review."
             )
         }
         timing?(.clipboardWrite)
@@ -269,7 +269,7 @@ enum TextInserter {
                         manualPasteRequired: true,
                         targetAppName: appName,
                         headline: "Copied — press ⌘V to paste",
-                        detail: "Secure field detected. Hewn never auto-pastes into password fields."
+                        detail: "Secure field detected. Afterquill never auto-pastes into password fields."
                     )
                 }
             }

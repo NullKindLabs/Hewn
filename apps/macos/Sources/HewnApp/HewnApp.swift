@@ -6,7 +6,7 @@ struct HewnMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     var body: some Scene {
-        WindowGroup("Hewn") {
+        WindowGroup("Afterquill") {
             RootView(state: delegate.state)
                 .frame(minWidth: 820, minHeight: 580)
         }
@@ -105,7 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             img.isTemplate = true
             button.image = img
             button.imagePosition = .imageLeft
-            button.toolTip = "Hewn — Local Dictation"
+            button.toolTip = "Afterquill — Local Dictation"
         }
 
         let menu = NSMenu()
@@ -114,7 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu.addItem(dictateItem)
         dictateMenuItem = dictateItem
 
-        let openItem = NSMenuItem(title: "Open Hewn", action: #selector(openHewn), keyEquivalent: "")
+        let openItem = NSMenuItem(title: "Open Afterquill", action: #selector(openHewn), keyEquivalent: "")
         openItem.target = self
         menu.addItem(openItem)
         self.openItem = openItem
@@ -130,7 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         menu.addItem(NSMenuItem.separator())
 
-        let quitItem = NSMenuItem(title: "Quit Hewn", action: #selector(quitHewn), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "Quit Afterquill", action: #selector(quitHewn), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
 
@@ -150,11 +150,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 ]
             )
             button.toolTip = state.isHandsFreeRecording
-                ? "Hewn — Recording hands-free"
-                : "Hewn — Recording"
+                ? "Afterquill — Recording hands-free"
+                : "Afterquill — Recording"
         } else {
             button.attributedTitle = NSAttributedString(string: "")
-            button.toolTip = "Hewn — Local Dictation"
+            button.toolTip = "Afterquill — Local Dictation"
         }
         dictateMenuItem?.title = recording ? "Stop Dictation & Transcribe" : "Start Dictation"
     }
@@ -187,10 +187,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let ctx = NSGraphicsContext.current?.cgContext {
             ctx.translateBy(x: 0, y: size.height)
             ctx.scaleBy(x: 1, y: -1)
-            let insetRect = CGRect(x: -1.6, y: -1.6, width: size.width + 3.2, height: size.height + 3.2)
-            let cgPath = FoldedWaveShape.buildPath(in: insetRect).cgPath
-            ctx.addPath(cgPath)
+            let rect = CGRect(origin: .zero, size: size).insetBy(dx: 0.4, dy: 1.4)
+            ctx.addPath(AfterquillMark.artPath(in: rect).cgPath)
             ctx.setFillColor(NSColor.black.cgColor)
+            ctx.fillPath(using: .evenOdd)
+            ctx.addPath(AfterquillMark.dotPath(in: rect).cgPath)
             ctx.fillPath()
         }
         image.unlockFocus()
@@ -244,7 +245,7 @@ struct RootView: View {
             } label: {
                 HStack(spacing: 9) {
                     BrandMark(size: 24)
-                    Text("Hewn")
+                    Text("Afterquill")
                         .font(.system(size: 15, weight: .semibold))
                 }
                 .padding(.horizontal, 10)
@@ -343,7 +344,7 @@ struct RootView: View {
     private var detailContent: some View {
         if let err = state.bootstrapError {
             VStack(spacing: 12) {
-                Text("Could not start Hewn runtime")
+                Text("Could not start Afterquill runtime")
                     .font(.system(size: 18, weight: .semibold))
                 Text(err).foregroundStyle(.secondary)
             }

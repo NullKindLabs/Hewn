@@ -109,7 +109,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Clipboard behavior")
                         .font(.system(size: 13.5, weight: .semibold))
-                    Text("Hewn writes the transcript to the clipboard once to paste and does not automatically restore your previous clipboard, preventing races with newer copies. Explicit Copy in Dictation or Review writes once on demand.")
+                    Text("Afterquill writes the transcript to the clipboard once to paste and does not automatically restore your previous clipboard, preventing races with newer copies. Explicit Copy in Dictation or Review writes once on demand.")
                         .font(.system(size: 12.5))
                         .foregroundStyle(.secondary)
                 }
@@ -439,7 +439,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("On-device processing")
                         .font(.system(size: 14, weight: .semibold))
-                    Text("Speech recognition, transliteration, and optional rewrites run locally using bundled workers inside a network-denied macOS Seatbelt sandbox. During transcription, Hewn writes a private 0600 temporary local WAV file and deletes it immediately after.")
+                    Text("Speech recognition, transliteration, and optional rewrites run locally using bundled workers inside a network-denied macOS Seatbelt sandbox. During transcription, Afterquill writes a private 0600 temporary local WAV file and deletes it immediately after.")
                         .font(.system(size: 12.5))
                         .foregroundStyle(.secondary)
                     Text("Local data folder: \(state.dataDir)")

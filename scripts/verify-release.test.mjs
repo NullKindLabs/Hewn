@@ -18,11 +18,11 @@ test("expected asset list covers the three alpha package families", () => {
   assert.deepEqual(
     assets.map((a) => a.file),
     [
-      "Hewn_0.2.0-preview.1_aarch64.dmg",
-      "Hewn_0.2.0-preview.1_aarch64.app.zip",
-      "Hewn_0.2.0-preview.1_x64_portable.zip",
-      "Hewn_0.2.0-preview.1_amd64.AppImage",
-      "Hewn_0.2.0-preview.1_amd64.deb",
+      "Afterquill_0.2.0-preview.1_aarch64.dmg",
+      "Afterquill_0.2.0-preview.1_aarch64.app.zip",
+      "Afterquill_0.2.0-preview.1_x64_portable.zip",
+      "Afterquill_0.2.0-preview.1_amd64.AppImage",
+      "Afterquill_0.2.0-preview.1_amd64.deb",
     ],
   );
   // Tag prefix is stripped so `v0.2.0` and `0.2.0` produce identical names.
@@ -49,7 +49,7 @@ test("missing asset blocks the release", async () => {
   const { dir, version } = fixtureRelease();
   try {
     writeFileSync(join(dir, "SHA256SUMS.txt"), await buildChecksumFile(dir, expectedAssets(version).map((a) => a.file)));
-    rmSync(join(dir, `Hewn_${version}_x64_portable.zip`));
+    rmSync(join(dir, `Afterquill_${version}_x64_portable.zip`));
     const result = await verifyReleaseDir(dir, version);
     assert.equal(result.ok, false);
     assert.ok(result.errors.some((e) => e.includes("missing expected asset") && e.includes("x64_portable.zip")));

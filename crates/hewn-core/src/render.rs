@@ -65,7 +65,7 @@ impl PackVersions {
 pub struct RecognitionMetadata {
     /// Language label reported by the recognizer (BCP 47-ish, e.g. "hi", "en-US", "de").
     pub detected_language: Option<String>,
-    /// Language hint Hewn passed to the recognizer, when any.
+    /// Language hint Afterquill passed to the recognizer, when any.
     pub engine_hint: Option<SpokenLanguage>,
     /// True only when automatic detection ran for an Auto session but did not report any usable
     /// language label. Auto then routes to review instead of silently inserting.
@@ -295,7 +295,7 @@ fn compute_warnings(input: &RenderInput) -> Vec<RenderWarning> {
         warnings.push(RenderWarning {
             code: RenderWarningCode::AmbiguousScriptMismatch,
             message: format!(
-                "{lead} {seen}. It was left unchanged for review; Hewn does not guess a Latin-to-Devanagari conversion."
+                "{lead} {seen}. It was left unchanged for review; Afterquill does not guess a Latin-to-Devanagari conversion."
             ),
             source_range: Some([0, text.len()]),
         });
@@ -318,7 +318,7 @@ fn compute_warnings(input: &RenderInput) -> Vec<RenderWarning> {
         warnings.push(RenderWarning {
             code: RenderWarningCode::AmbiguousScriptMismatch,
             message: format!(
-                "{lead} {seen}. It was left unchanged for review; Hewn does not guess a Latin-to-Kannada conversion."
+                "{lead} {seen}. It was left unchanged for review; Afterquill does not guess a Latin-to-Kannada conversion."
             ),
             source_range: Some([0, text.len()]),
         });
@@ -352,7 +352,7 @@ fn compute_warnings(input: &RenderInput) -> Vec<RenderWarning> {
                 warnings.push(RenderWarning {
                     code: RenderWarningCode::AmbiguousScriptMismatch,
                     message: format!(
-                        "{} {}-script text. Hewn left it unchanged for review; check the spoken language or review the original transcript.",
+                        "{} {}-script text. Afterquill left it unchanged for review; check the spoken language or review the original transcript.",
                         lead_for(lang_name),
                         scripts.join(" and ")
                     ),
@@ -366,7 +366,7 @@ fn compute_warnings(input: &RenderInput) -> Vec<RenderWarning> {
                 warnings.push(RenderWarning {
                     code: RenderWarningCode::AmbiguousScriptMismatch,
                     message: format!(
-                        "{} Kannada-script text. Hewn left it unchanged for review; check the spoken language or review the original transcript.",
+                        "{} Kannada-script text. Afterquill left it unchanged for review; check the spoken language or review the original transcript.",
                         lead_for("Hindi")
                     ),
                     source_range: Some([0, text.len()]),
@@ -379,7 +379,7 @@ fn compute_warnings(input: &RenderInput) -> Vec<RenderWarning> {
                 warnings.push(RenderWarning {
                     code: RenderWarningCode::AmbiguousScriptMismatch,
                     message: format!(
-                        "{} Devanagari-script text. Hewn left it unchanged for review instead of treating Devanagari as Kannada or guessing a conversion.",
+                        "{} Devanagari-script text. Afterquill left it unchanged for review instead of treating Devanagari as Kannada or guessing a conversion.",
                         lead_for("Kannada")
                     ),
                     source_range: Some([0, text.len()]),
@@ -396,7 +396,7 @@ fn compute_warnings(input: &RenderInput) -> Vec<RenderWarning> {
                     warnings.push(RenderWarning {
                         code: RenderWarningCode::UnsupportedLanguage,
                         message: format!(
-                            "The recognizer reported language \"{detected}\", which is outside Hewn's five dictation languages. Review the text and choose a spoken language if needed."
+                            "The recognizer reported language \"{detected}\", which is outside Afterquill's five dictation languages. Review the text and choose a spoken language if needed."
                         ),
                         source_range: Some([0, text.len()]),
                     });
@@ -406,7 +406,7 @@ fn compute_warnings(input: &RenderInput) -> Vec<RenderWarning> {
                 if input.metadata.detection_unknown {
                     warnings.push(RenderWarning {
                         code: RenderWarningCode::LanguageNotIdentified,
-                        message: "Automatic language detection did not report a language for this dictation. Hewn kept the transcript for review instead of inserting it automatically; choose a spoken language or insert explicitly.".into(),
+                        message: "Automatic language detection did not report a language for this dictation. Afterquill kept the transcript for review instead of inserting it automatically; choose a spoken language or insert explicitly.".into(),
                         source_range: Some([0, text.len()]),
                     });
                 }

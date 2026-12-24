@@ -1,4 +1,4 @@
-//! Hewn desktop shell (macOS preview). The Tauri layer wires typed local commands to the
+//! Afterquill desktop shell (macOS preview). The Tauri layer wires typed local commands to the
 //! offline renderer, local model store, worker processes and the macOS platform adapter.
 
 mod capture;
@@ -1023,7 +1023,7 @@ fn execute_delivery(state: &AppState, target: Option<&CapturedTarget>, text: &st
             // possible: (1) re-confirm focus and caret are unchanged, (2) read the field's
             // baseline text NOW (never from shortcut-press time), (3) compute the exact full
             // text expected after pasting over the selection, (4) reject a no-op expectation
-            // that could not prove a paste landed, (5) confirm Hewn still owns the clipboard
+            // that could not prove a paste landed, (5) confirm Afterquill still owns the clipboard
             // write. If any check fails, do not post and never overwrite a newer clipboard.
             let pre_post = macos::verify_target(captured);
             if pre_post.change != FocusChange::Same || pre_post.secure_now || !pre_post.accessible {
@@ -1107,9 +1107,9 @@ fn execute_delivery(state: &AppState, target: Option<&CapturedTarget>, text: &st
                 let transcript_on_clipboard = still_ours && macos::clipboard_has_text(text);
                 let flags = unconfirmed_paste_clipboard_flags(transcript_on_clipboard);
                 let detail = if transcript_on_clipboard {
-                    "Hewn sent the paste but could not confirm the expected text appeared in the original field. If the text is missing, press ⌘V — the transcript is still on your clipboard. Do not paste twice if it is already there.".to_string()
+                    "Afterquill sent the paste but could not confirm the expected text appeared in the original field. If the text is missing, press ⌘V — the transcript is still on your clipboard. Do not paste twice if it is already there.".to_string()
                 } else {
-                    "Hewn sent the paste but could not confirm it landed, and another app changed the clipboard, so Hewn left the newer clipboard contents untouched. Check the field; if the text is missing, copy it again from Hewn Review.".to_string()
+                    "Afterquill sent the paste but could not confirm it landed, and another app changed the clipboard, so Afterquill left the newer clipboard contents untouched. Check the field; if the text is missing, copy it again from Afterquill Review.".to_string()
                 };
                 return InsertionReceipt {
                     mode: if transcript_on_clipboard {
@@ -1135,7 +1135,7 @@ fn execute_delivery(state: &AppState, target: Option<&CapturedTarget>, text: &st
                 };
             }
 
-            // Paste confirmed at the target. Hewn deliberately does NOT restore the previous
+            // Paste confirmed at the target. Afterquill deliberately does NOT restore the previous
             // clipboard: NSPasteboard has no ownership-checked replace primitive, so a
             // check-then-clear restore could erase a newer clipboard written by another app in
             // between. Leave the transcript on the clipboard and describe that explicitly. If
@@ -1143,11 +1143,11 @@ fn execute_delivery(state: &AppState, target: Option<&CapturedTarget>, text: &st
             let transcript_on_clipboard = macos::clipboard_has_text(text);
             let flags = confirmed_paste_clipboard_flags(transcript_on_clipboard);
             let detail = if still_ours && transcript_on_clipboard {
-                "Pasted once at the cursor in the original field; the expected text was confirmed. The transcript remains on your clipboard; Hewn does not automatically restore your previous clipboard.".to_string()
+                "Pasted once at the cursor in the original field; the expected text was confirmed. The transcript remains on your clipboard; Afterquill does not automatically restore your previous clipboard.".to_string()
             } else if transcript_on_clipboard {
-                "Pasted once at the cursor in the original field; the expected text was confirmed. Another app changed the clipboard after the paste, so Hewn left it untouched.".to_string()
+                "Pasted once at the cursor in the original field; the expected text was confirmed. Another app changed the clipboard after the paste, so Afterquill left it untouched.".to_string()
             } else {
-                "Pasted once at the cursor in the original field; the expected text was confirmed. Another app changed the clipboard after the paste, so Hewn left the newer clipboard contents untouched; the transcript is not on your clipboard.".to_string()
+                "Pasted once at the cursor in the original field; the expected text was confirmed. Another app changed the clipboard after the paste, so Afterquill left the newer clipboard contents untouched; the transcript is not on your clipboard.".to_string()
             };
             InsertionReceipt {
                 mode: ReceiptMode::DirectPaste,
@@ -1169,7 +1169,7 @@ fn execute_delivery(state: &AppState, target: Option<&CapturedTarget>, text: &st
             manual_paste_required: true,
             reason: Some(reason),
             headline: "Copy the transcript".into(),
-            detail: format!("{} Select and copy the transcript from Hewn.", reason.message()),
+            detail: format!("{} Select and copy the transcript from Afterquill.", reason.message()),
         },
     }
 }
@@ -1187,7 +1187,7 @@ fn clipboard_write_failed_receipt() -> InsertionReceipt {
         manual_paste_required: true,
         reason: Some(FallbackReason::ClipboardUnavailable),
         headline: "Clipboard unavailable".into(),
-        detail: "Hewn could not write the transcript to the clipboard and did not retry, to avoid clearing the clipboard again. Select and copy the transcript from Hewn.".into(),
+        detail: "Afterquill could not write the transcript to the clipboard and did not retry, to avoid clearing the clipboard again. Select and copy the transcript from Afterquill.".into(),
     }
 }
 
@@ -1223,7 +1223,7 @@ fn clipboard_copy_receipt_with(
 }
 
 /// A paste attempt already wrote the transcript to the clipboard. Never overwrite a newer
-/// clipboard written by another app; if Hewn still owns the write, report it as copied without
+/// clipboard written by another app; if Afterquill still owns the write, report it as copied without
 /// rewriting, otherwise return an honest manual-only receipt explaining what happened.
 #[cfg(target_os = "macos")]
 fn fallback_after_clipboard_write(
@@ -1250,15 +1250,15 @@ fn fallback_after_clipboard_write(
     }
 }
 
-/// Receipt used when another app changed the clipboard after Hewn's write: the newer clipboard
+/// Receipt used when another app changed the clipboard after Afterquill's write: the newer clipboard
 /// contents are preserved untouched and the transcript is not claimed as copied.
 #[cfg(target_os = "macos")]
 fn clipboard_ownership_lost_receipt(reason: FallbackReason) -> InsertionReceipt {
     let detail = if reason == FallbackReason::ClipboardOwnershipLost {
-        "Another app changed the clipboard before Hewn could paste, so Hewn did not paste and left the newer clipboard contents untouched. The transcript is still in Hewn Review; select and copy it if you need it.".to_string()
+        "Another app changed the clipboard before Afterquill could paste, so Afterquill did not paste and left the newer clipboard contents untouched. The transcript is still in Afterquill Review; select and copy it if you need it.".to_string()
     } else {
         format!(
-            "{} Another app changed the clipboard before Hewn could finish, so Hewn left the newer clipboard contents untouched. The transcript is still in Hewn Review; select and copy it if you need it.",
+            "{} Another app changed the clipboard before Afterquill could finish, so Afterquill left the newer clipboard contents untouched. The transcript is still in Afterquill Review; select and copy it if you need it.",
             reason.message()
         )
     };
@@ -1284,7 +1284,7 @@ fn execute_delivery(_state: &AppState, _target: Option<&()>, _text: &str) -> Ins
         manual_paste_required: true,
         reason: Some(FallbackReason::DirectPasteUnsupported),
         headline: "Clipboard delivery is not implemented on this platform yet".into(),
-        detail: "Copy the transcript from Hewn manually.".into(),
+        detail: "Copy the transcript from Afterquill manually.".into(),
     }
 }
 
@@ -1555,7 +1555,7 @@ fn append_history(state: &AppState, text: &str, app_name: Option<&str>) {
     let _ = save_history(&state.paths, inner.history.clone());
 }
 
-/// Begin a microphone dictation: check prerequisites, capture the destination before any Hewn
+/// Begin a microphone dictation: check prerequisites, capture the destination before any Afterquill
 /// window is shown, start audio capture, then display the non-activating overlay.
 fn begin_dictation(app: &AppHandle, state: &Arc<AppState>, mode: TriggerMode) -> SessionView {
     let generation = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1616,7 +1616,7 @@ fn begin_dictation(app: &AppHandle, state: &Arc<AppState>, mode: TriggerMode) ->
             source,
             SessionErrorInfo {
                 code: "missingSpeechWorker".into(),
-                message: "The local whisper.cpp worker (whisper-cli) is not available, so dictation cannot run. Reinstall Hewn or make whisper-cli available; nothing was recorded.".into(),
+                message: "The local whisper.cpp worker (whisper-cli) is not available, so dictation cannot run. Reinstall Afterquill or make whisper-cli available; nothing was recorded.".into(),
                 next_action: NextAction::OpenModels,
                 retryable: true,
             },
@@ -1628,11 +1628,11 @@ fn begin_dictation(app: &AppHandle, state: &Arc<AppState>, mode: TriggerMode) ->
     if !perms.microphone_authorized {
         let (message, next) = match perms.microphone.as_str() {
             "notDetermined" => (
-                "Microphone access has not been granted yet. Open Hewn Setup and choose Allow microphone, then try again. Nothing was recorded.".to_string(),
+                "Microphone access has not been granted yet. Open Afterquill Setup and choose Allow microphone, then try again. Nothing was recorded.".to_string(),
                 NextAction::OpenSetup,
             ),
             "denied" | "restricted" => (
-                "Microphone access is denied in System Settings. Enable Hewn under Privacy & Security › Microphone, then try again. Nothing was recorded.".to_string(),
+                "Microphone access is denied in System Settings. Enable Afterquill under Privacy & Security › Microphone, then try again. Nothing was recorded.".to_string(),
                 NextAction::OpenMicSettings,
             ),
             _ => (
@@ -1821,7 +1821,7 @@ fn stop_recording_and_transcribe(app: AppHandle, state: Arc<AppState>) {
         return;
     };
     let Some(whisper) = discover_desktop_worker(WHISPER_BIN) else {
-        fail_active_session(&app, &state, &id, generation, "missingSpeechWorker", "The local whisper-cli worker is not available. Reinstall Hewn; the audio was not sent anywhere.".into(), NextAction::OpenModels, true, Some(3200));
+        fail_active_session(&app, &state, &id, generation, "missingSpeechWorker", "The local whisper-cli worker is not available. Reinstall Afterquill; the audio was not sent anywhere.".into(), NextAction::OpenModels, true, Some(3200));
         return;
     };
     let model_path = match model.primary_path(&state.paths) {
@@ -2724,7 +2724,7 @@ fn bootstrap(state: State<'_, Arc<AppState>>) -> Bootstrap {
     let inner = state.lock();
     Bootstrap {
         app: AppInfo {
-            name: "Hewn".into(),
+            name: "Afterquill".into(),
             version: hewn_core::APP_VERSION.into(),
             os: std::env::consts::OS.into(),
             arch: std::env::consts::ARCH.into(),
@@ -2911,7 +2911,7 @@ async fn enable_option_shortcut(app: AppHandle) -> Result<bool, String> {
 
 pub fn run() {
     let paths = HewnPaths::default_paths();
-    let app_state = build_state(paths).expect("initialise Hewn local state");
+    let app_state = build_state(paths).expect("initialise Afterquill local state");
     #[cfg(not(target_os = "macos"))]
     let state_for_setup = app_state.clone();
 
@@ -3004,7 +3004,7 @@ pub fn run() {
                     "overlay",
                     WebviewUrl::App("index.html?window=overlay".into()),
                 )
-                .title("Hewn")
+                .title("Afterquill")
                 .inner_size(452.0, 120.0)
                 .decorations(false)
                 .resizable(false)
@@ -3029,15 +3029,15 @@ pub fn run() {
             }
 
             // Tray menu: open, start/stop dictation, quit.
-            let open_item = MenuItemBuilder::with_id("open", "Open Hewn").build(app)?;
+            let open_item = MenuItemBuilder::with_id("open", "Open Afterquill").build(app)?;
             let dictate_item = MenuItemBuilder::with_id("dictate", format!("Start dictation  {MAIN_SHORTCUT_DISPLAY}")).build(app)?;
             let separator = PredefinedMenuItem::separator(app)?;
-            let quit_item = MenuItemBuilder::with_id("quit", "Quit Hewn").build(app)?;
+            let quit_item = MenuItemBuilder::with_id("quit", "Quit Afterquill").build(app)?;
             let menu = MenuBuilder::new(app)
                 .items(&[&open_item, &dictate_item, &separator, &quit_item])
                 .build()?;
             let mut tray = TrayIconBuilder::with_id("hewn-tray")
-                .tooltip("Hewn — local-first dictation")
+                .tooltip("Afterquill — local-first dictation")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id().as_ref() {
@@ -3071,7 +3071,7 @@ pub fn run() {
 
     builder
         .run(tauri::generate_context!())
-        .expect("error while running Hewn");
+        .expect("error while running Afterquill");
 }
 
 #[cfg(test)]

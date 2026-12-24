@@ -1,4 +1,4 @@
-//! Hewn command-line spike harness: fixtures, renderer, rewrite review, signed catalog tools,
+//! Afterquill command-line spike harness: fixtures, renderer, rewrite review, signed catalog tools,
 //! local model management and real local-worker transcription/rewrite runs. No telemetry.
 
 use std::collections::HashMap;
@@ -75,7 +75,7 @@ impl Parsed {
 
 fn print_help() {
     println!(
-        "Hewn {} — local-first dictation spike CLI\n\n\
+        "Afterquill {} — local-first dictation spike CLI\n\n\
 Usage: hewn <command> [args] [--data-dir DIR] [--json]\n\n\
 Commands:\n\
   fixtures                         Run the canonical renderer acceptance fixtures\n\

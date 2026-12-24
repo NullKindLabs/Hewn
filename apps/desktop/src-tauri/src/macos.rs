@@ -411,12 +411,12 @@ unsafe fn is_secure(element: AXUIElementRef) -> bool {
     false
 }
 
-/// Capture the current destination before recording starts. Must be called before any Hewn
+/// Capture the current destination before recording starts. Must be called before any Afterquill
 /// window is shown so frontmostApplication still belongs to the user's app.
 pub fn capture_target() -> Option<CapturedTarget> {
     let app = frontmost_app()?;
     if app.bundle_id == APP_BUNDLE_ID {
-        // Hewn itself is frontmost; there is no external destination to verify.
+        // Afterquill itself is frontmost; there is no external destination to verify.
         return None;
     }
     let trusted = accessibility_trusted(false);
@@ -554,7 +554,7 @@ pub fn write_clipboard_text(text: &str) -> Result<isize, String> {
     }
 }
 
-/// True only if Hewn's clipboard write is still the current pasteboard content.
+/// True only if Afterquill's clipboard write is still the current pasteboard content.
 pub fn still_owns_clipboard(expected_change_count: isize, text: &str) -> bool {
     let pb = unsafe { NSPasteboard::generalPasteboard() };
     if unsafe { pb.changeCount() } != expected_change_count {
@@ -598,7 +598,7 @@ pub fn restore_clipboard(snapshot: &ClipboardSnapshot) -> bool {
 }
 
 /// Post one synthetic Command-V key event pair to the current frontmost app. Caller must have
-/// already verified that the original destination is still focused and that Hewn owns the
+/// already verified that the original destination is still focused and that Afterquill owns the
 /// clipboard. Returns false if the event could not be created.
 pub fn send_paste_shortcut() -> bool {
     const KVK_ANSI_V: u16 = 9;
@@ -634,7 +634,7 @@ pub fn send_paste_shortcut() -> bool {
     }
 }
 
-/// Show the overlay NSWindow without activating Hewn or making the window key, and make it
+/// Show the overlay NSWindow without activating Afterquill or making the window key, and make it
 /// ignore mouse events so a stray click can never steal focus from the destination field.
 pub fn order_front_without_activating(ns_window: *mut c_void) {
     if ns_window.is_null() {
@@ -664,7 +664,7 @@ mod tests {
 
     #[test]
     fn cf_string_roundtrip_handles_ascii_indic_text_and_long_documents() {
-        for original in ["Hello Hewn", "नमस्ते दोस्त", "ನಾಳೆ meeting ಇದೆ"] {
+        for original in ["Hello Afterquill", "नमस्ते दोस्त", "ನಾಳೆ meeting ಇದೆ"] {
             let raw = core_foundation_string(original);
             assert!(!raw.is_null(), "CFString creation failed for {original}");
             let back = cf_string_to_string(raw).expect("CFString -> Rust string");

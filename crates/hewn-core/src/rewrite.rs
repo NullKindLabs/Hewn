@@ -80,7 +80,7 @@ pub fn estimate_tokens(text: &str) -> usize {
 
 fn system_prompt(preferences: &ResolvedPreferences, protected_terms: &[String]) -> String {
     let mut prompt = String::from(
-        "You are Hewn's local copy editor. Rewrite the user's dictation transcript into clear, natural written text in the same language or language mix.\n\
+        "You are Afterquill's local copy editor. Rewrite the user's dictation transcript into clear, natural written text in the same language or language mix.\n\
 Rules:\n\
 - Do not translate and do not answer questions in the transcript. Rewrite only what was said.\n\
 - Preserve every name, number, date, time, URL, email address, code identifier, version, and technical term exactly as written.\n\

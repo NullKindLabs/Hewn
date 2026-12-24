@@ -61,7 +61,7 @@ pub(crate) fn is_executable(path: &Path) -> bool {
 /// Development/CLI worker discovery: explicit env override, nearby bundle candidates, PATH and
 /// common package-manager directories. **Never use this from the packaged desktop app** — the
 /// desktop shell calls `discover_desktop_worker` / `desktop_worker_status`, which only accept
-/// verified executables inside Hewn's own packaged worker directory and ignore env/PATH.
+/// verified executables inside Afterquill's own packaged worker directory and ignore env/PATH.
 pub fn discover_worker_for_dev(binary_name: &str) -> Option<PathBuf> {
     let env_key = match binary_name {
         WHISPER_BIN => Some("HEWN_WHISPER_CLI"),
@@ -125,7 +125,7 @@ fn bundled_executable_name(binary_name: &str) -> String {
 
 /// Resolve a worker inside the app's own packaged resources directory. Rejects symlinks,
 /// non-regular files, group/other-writable files, empty files and anything whose canonical path
-/// escapes the Resources root. `resources_root` is `Hewn.app/Contents/Resources` on macOS.
+/// escapes the Resources root. `resources_root` is `Afterquill.app/Contents/Resources` on macOS.
 pub fn bundled_worker_in_resources(resources_root: &Path, binary_name: &str) -> Option<PathBuf> {
     let canonical_root = std::fs::canonicalize(resources_root).ok()?;
     if !canonical_root.is_dir() {
@@ -167,7 +167,7 @@ pub fn bundled_worker_in_resources(resources_root: &Path, binary_name: &str) -> 
 }
 
 /// macOS app-bundle Resources root for the currently running executable
-/// (`Hewn.app/Contents/MacOS/<exe>` → `Hewn.app/Contents/Resources`).
+/// (`Afterquill.app/Contents/MacOS/<exe>` → `Afterquill.app/Contents/Resources`).
 #[cfg(target_os = "macos")]
 fn packaged_resources_root() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
@@ -176,7 +176,7 @@ fn packaged_resources_root() -> Option<PathBuf> {
     Some(contents_dir.join("Resources"))
 }
 
-/// Locate a worker strictly inside Hewn's packaged bundle. No environment variables, no PATH
+/// Locate a worker strictly inside Afterquill's packaged bundle. No environment variables, no PATH
 /// lookup and no user-writable/untrusted locations are consulted.
 pub fn discover_desktop_worker(binary_name: &str) -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
@@ -191,7 +191,7 @@ pub fn discover_desktop_worker(binary_name: &str) -> Option<PathBuf> {
     }
 }
 
-/// Packaged llama.cpp completion worker (`llama-completion`) inside Hewn's bundle only.
+/// Packaged llama.cpp completion worker (`llama-completion`) inside Afterquill's bundle only.
 pub fn discover_desktop_llama() -> Option<PathBuf> {
     discover_desktop_worker(LLAMA_BIN)
 }
@@ -970,7 +970,7 @@ whisper_print_timings:       total time =    310.00 ms
         assert_eq!(bundled_worker_in_resources(&resources, WHISPER_BIN), None);
 
         // Environment overrides and PATH are ignored by desktop discovery: the test executable
-        // is not inside Hewn.app, so even a valid HEWN_WHISPER_CLI executable resolves to None.
+        // is not inside Afterquill.app, so even a valid HEWN_WHISPER_CLI executable resolves to None.
         let fake = root.join("fake-whisper-cli");
         std::fs::write(&fake, b"#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
