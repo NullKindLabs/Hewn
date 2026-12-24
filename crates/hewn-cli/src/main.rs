@@ -18,8 +18,14 @@ use hewn_runtime::models::{
     import_model, list_installed, load_installed, remove_model, rollback_model, verify_model,
 };
 use hewn_runtime::paths::HewnPaths;
+use hewn_runtime::speech_helper::{
+    transcribe_speech, WarmSpeechManager, HELPER_IDLE_TIMEOUT, HELPER_PREPARE_TIMEOUT,
+};
 use hewn_runtime::store::{atomic_write, now_unix};
-use hewn_runtime::workers::{discover_llama, discover_worker, rewrite_with_llama, transcribe_wav, worker_status, WHISPER_BIN};
+use hewn_runtime::workers::{
+    discover_llama, discover_worker, rewrite_with_llama, worker_status, SpeechTask,
+    TranscriptionOutput, WHISPER_BIN,
+};
 
 struct Parsed {
     positional: Vec<String>,
@@ -28,7 +34,7 @@ struct Parsed {
 
 impl Parsed {
     fn parse(args: &[String]) -> Self {
-        const BOOL_FLAGS: [&str; 3] = ["json", "help", "force"];
+        const BOOL_FLAGS: [&str; 5] = ["json", "help", "force", "helper", "prepare"];
         let mut positional = Vec::new();
         let mut flags: HashMap<String, Vec<String>> = HashMap::new();
         let mut i = 0;
@@ -84,10 +90,30 @@ Commands:\n\
   models verify [model-id]         Verify installed blob hashes\n\
   models rollback <model-id>       Restore the previous working version\n\
   models remove <model-id>         Remove model and unreferenced blobs\n\
-  transcribe --wav FILE [--model ID] [--lang ...] [--timeout-ms N]\n\
+  transcribe --wav FILE [--model ID] [--lang ...] [--timeout-ms N] [--helper] [--helper-bin FILE] [--prepare]\n\
+  benchmark --wav FILE [--wav FILE ...] [--runs N] [--mode both|cli|helper] [--helper-bin FILE] [--lang ...]\n\
   rewrite --text TEXT --model ID [--lang ...] [--hi ...] [--kn ...] [--accept 0,1]\n",
         hewn_core::APP_VERSION
     );
+}
+
+/// Development/benchmark helper discovery. The packaged app only resolves the helper inside its
+/// own bundled worker directory. This explicit CLI override is never used by the app.
+fn discover_helper(p: &Parsed, whisper_cli: &std::path::Path) -> Option<PathBuf> {
+    if let Some(value) = p.flag("helper-bin") {
+        let path = PathBuf::from(value);
+        return if path.is_file() { Some(path) } else { None };
+    }
+    if let Some(value) = std::env::var_os("HEWN_WHISPER_HELPER") {
+        let path = PathBuf::from(value);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    whisper_cli
+        .parent()
+        .map(|dir| dir.join(hewn_runtime::speech_helper::HELPER_BIN))
+        .filter(|path| path.is_file())
 }
 
 fn parse_script(value: Option<&str>, default: ScriptPreference) -> ScriptPreference {
@@ -626,8 +652,57 @@ fn cmd_transcribe(p: &Parsed) -> i32 {
     };
     let timeout_ms = p.flag("timeout-ms").and_then(|v| v.parse::<u64>().ok()).unwrap_or(120_000);
     let cancel = AtomicBool::new(false);
+    let helper_enabled = p.has("helper");
+    let helper_bin = if helper_enabled {
+        match discover_helper(p, &whisper) {
+            Some(path) => Some(path),
+            None => {
+                eprintln!("speech helper was not found; pass --helper-bin FILE or set HEWN_WHISPER_HELPER");
+                return 1;
+            }
+        }
+    } else {
+        None
+    };
+    let manager = if helper_enabled {
+        Some(WarmSpeechManager::new(HELPER_IDLE_TIMEOUT))
+    } else {
+        None
+    };
+    if let (Some(manager), Some(helper_bin)) = (manager.as_ref(), helper_bin.as_deref()) {
+        if p.has("prepare") {
+            match manager.prepare(
+                helper_bin,
+                &model.id,
+                &model_path,
+                HELPER_PREPARE_TIMEOUT,
+                &cancel,
+            ) {
+                Ok(report) => eprintln!(
+                    "helper prepared: warm={} queueMs={} launchMs={} modelLoadMs={}",
+                    report.warm, report.queue_ms, report.launch_ms, report.model_load_ms
+                ),
+                Err(e) => eprintln!("helper preparation failed: {e}"),
+            }
+        }
+    }
     let started = Instant::now();
-    match transcribe_wav(&whisper, &model_path, std::path::Path::new(wav), lang, Duration::from_millis(timeout_ms), &cancel) {
+    let result = transcribe_speech(
+        &whisper,
+        helper_bin.as_deref(),
+        manager.as_ref(),
+        &model.id,
+        &model_path,
+        std::path::Path::new(wav),
+        lang,
+        SpeechTask::Transcribe,
+        Duration::from_millis(timeout_ms),
+        &cancel,
+    );
+    if let Some(manager) = manager {
+        manager.shutdown();
+    }
+    match result {
         Ok(out) => {
             if p.has("json") {
                 json_pretty(&serde_json::json!({
@@ -638,6 +713,7 @@ fn cmd_transcribe(p: &Parsed) -> i32 {
                     "detectedLanguage": out.detected_language,
                     "workerElapsedMs": out.elapsed_ms,
                     "totalElapsedMs": started.elapsed().as_millis() as u64,
+                    "timings": out.timings,
                 }));
             } else {
                 println!("{}", out.text);
@@ -649,6 +725,187 @@ fn cmd_transcribe(p: &Parsed) -> i32 {
             1
         }
     }
+}
+
+fn print_benchmark_line(
+    clip_index: u64,
+    run: u64,
+    requested_mode: &str,
+    total_ms: u64,
+    output: &TranscriptionOutput,
+    output_matches_cli: Option<bool>,
+) {
+    let timing = &output.timings;
+    use std::io::Write as _;
+    println!(
+        "{}",
+        serde_json::to_string(&serde_json::json!({
+            "schemaVersion": 1,
+            "clipIndex": clip_index,
+            "run": run,
+            "requestedMode": requested_mode,
+            "worker": timing.worker,
+            "coldStart": timing.cold_start,
+            "fallbackFromHelper": timing.fallback_from_helper,
+            "totalMs": total_ms,
+            "workerMs": timing.worker_ms,
+            "queueMs": timing.queue_ms,
+            "launchMs": timing.launch_ms,
+            "modelLoadMs": timing.model_load_ms,
+            "inferenceMs": timing.inference_ms,
+            "encodeMs": timing.encode_ms,
+            "decodeMs": timing.decode_ms,
+            "textChars": output.text.chars().count(),
+            "detectedLanguage": output.detected_language,
+            "outputMatchesCli": output_matches_cli,
+        }))
+        .unwrap()
+    );
+    let _ = std::io::stdout().flush();
+}
+
+/// Paired CLI-vs-helper benchmark in one process so the warm helper is actually reused.
+/// Emits only numeric timings and parity booleans per line; never transcript text or paths.
+fn cmd_benchmark(p: &Parsed) -> i32 {
+    let paths = p.data_paths();
+    let wavs: Vec<String> = p.flags.get("wav").cloned().unwrap_or_default();
+    if wavs.is_empty() {
+        eprintln!("benchmark requires at least one --wav FILE");
+        return 2;
+    }
+    let runs = p
+        .flag("runs")
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(30)
+        .max(1);
+    let mode = p.flag("mode").unwrap_or("both");
+    if !matches!(mode, "both" | "cli" | "helper") {
+        eprintln!("benchmark --mode must be both, cli or helper");
+        return 2;
+    }
+    let lang = p.flag("lang").and_then(SpokenLanguage::from_code).unwrap_or(SpokenLanguage::Auto);
+    let model = match pick_installed(&paths, p.flag("model"), ModelKind::Speech) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let model_path = match model.primary_path(&paths) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("model files are not usable: {e}");
+            return 1;
+        }
+    };
+    let Some(whisper) = discover_worker(WHISPER_BIN) else {
+        eprintln!("whisper-cli worker was not found; install whisper.cpp or bundle the worker");
+        return 1;
+    };
+    let helper_bin = if mode != "cli" {
+        match discover_helper(p, &whisper) {
+            Some(path) => Some(path),
+            None => {
+                eprintln!("speech helper was not found; pass --helper-bin FILE or set HEWN_WHISPER_HELPER");
+                return 1;
+            }
+        }
+    } else {
+        None
+    };
+    let manager = if mode != "cli" {
+        Some(WarmSpeechManager::new(HELPER_IDLE_TIMEOUT))
+    } else {
+        None
+    };
+    let timeout_ms = p.flag("timeout-ms").and_then(|v| v.parse::<u64>().ok()).unwrap_or(120_000);
+    let cancel = AtomicBool::new(false);
+    for (clip_index, wav) in wavs.iter().enumerate() {
+        let wav_path = std::path::Path::new(wav);
+        if !wav_path.is_file() {
+            eprintln!("benchmark clip {clip_index} is not a readable WAV file");
+            return 1;
+        }
+        let run_cli = mode == "both" || mode == "cli";
+        let run_helper = mode == "both" || mode == "helper";
+        let mut cli_texts: Vec<Option<String>> = Vec::with_capacity(runs as usize);
+        for run in 0..runs {
+            if run_cli {
+                let started = Instant::now();
+                let result = transcribe_speech(
+                    &whisper,
+                    None,
+                    None,
+                    &model.id,
+                    &model_path,
+                    wav_path,
+                    lang,
+                    SpeechTask::Transcribe,
+                    Duration::from_millis(timeout_ms),
+                    &cancel,
+                );
+                match result {
+                    Ok(output) => {
+                        let total = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                        cli_texts.push(Some(output.text.clone()));
+                        print_benchmark_line(clip_index as u64, run as u64, "cli", total, &output, None);
+                    }
+                    Err(e) => {
+                        eprintln!("benchmark cli run failed: {e}");
+                        return 1;
+                    }
+                }
+            }
+            if run_helper {
+                let (Some(manager), Some(helper_bin)) = (manager.as_ref(), helper_bin.as_deref()) else {
+                    return 1;
+                };
+                let started = Instant::now();
+                let result = transcribe_speech(
+                    &whisper,
+                    Some(helper_bin),
+                    Some(manager),
+                    &model.id,
+                    &model_path,
+                    wav_path,
+                    lang,
+                    SpeechTask::Transcribe,
+                    Duration::from_millis(timeout_ms),
+                    &cancel,
+                );
+                match result {
+                    Ok(output) => {
+                        let total = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                        let parity = if run_cli {
+                            cli_texts
+                                .get(run as usize)
+                                .and_then(|text| text.as_ref())
+                                .map(|cli_text| cli_text == &output.text)
+                        } else {
+                            None
+                        };
+                        print_benchmark_line(clip_index as u64, run as u64, "helper", total, &output, parity);
+                    }
+                    Err(e) => {
+                        eprintln!("benchmark helper run failed: {e}");
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
+    let idle_hold_ms = p
+        .flag("idle-hold-ms")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+    if idle_hold_ms > 0 {
+        // Keeps the warm helper alive briefly so external RSS sampling can record idle memory.
+        std::thread::sleep(Duration::from_millis(idle_hold_ms));
+    }
+    if let Some(manager) = manager {
+        manager.shutdown();
+    }
+    0
 }
 
 fn cmd_rewrite(p: &Parsed) -> i32 {
@@ -753,6 +1010,7 @@ fn main() {
         "catalog" => cmd_catalog(&parsed),
         "models" => cmd_models(&parsed),
         "transcribe" => cmd_transcribe(&parsed),
+        "benchmark" => cmd_benchmark(&parsed),
         "rewrite" => cmd_rewrite(&parsed),
         "version" | "--version" => {
             println!("hewn {}", hewn_core::APP_VERSION);

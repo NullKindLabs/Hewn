@@ -197,6 +197,15 @@ final class HewnBridge: @unchecked Sendable {
         )
     }
 
+    func prepareTranscription() throws -> HelperPrepareResponse {
+        try invoke("prepare_transcription")
+    }
+
+    func releaseSpeechHelper() {
+        struct Out: Decodable { let released: Bool }
+        let _: Out? = try? invoke("release_speech_helper")
+    }
+
     func rewriteText(renderedText: String, preferences: ResolvedPreferences) throws -> RewriteReview {
         struct Args: Encodable { let renderedText: String; let preferences: ResolvedPreferences }
         return try invoke("rewrite_text", argsData: encodeJSON(Args(renderedText: renderedText, preferences: preferences)))

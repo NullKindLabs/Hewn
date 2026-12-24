@@ -39,10 +39,13 @@ use hewn_runtime::store::{
     prune_history_by_retention, reset_app_override, save_app_settings, save_glossary,
     save_preferences, set_app_override,
 };
+use hewn_runtime::speech_helper::{
+    transcribe_speech, WarmSpeechManager, HELPER_BIN, HELPER_IDLE_TIMEOUT, HELPER_PREPARE_TIMEOUT,
+};
 use hewn_runtime::temp::cleanup_stale_files;
 use hewn_runtime::workers::{
-    rewrite_with_llama, transcribe_wav_with_task, SpeechTask, WorkerStatus, LLAMA_BIN,
-    LLAMA_FALLBACK_BIN, WHISPER_BIN,
+    rewrite_with_llama, SpeechTask, WorkerError, WorkerStatus, LLAMA_BIN, LLAMA_FALLBACK_BIN,
+    WHISPER_BIN,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -203,7 +206,22 @@ pub struct HewnHandle {
     download_service: DownloadService,
     download_cancel: Arc<AtomicBool>,
     worker_cancel: Arc<AtomicBool>,
+    prepare_cancel: Arc<AtomicBool>,
+    speech_helper: WarmSpeechManager,
     sink: Arc<Mutex<EventSink>>,
+}
+
+fn worker_error_kind(error: &WorkerError) -> &'static str {
+    match error {
+        WorkerError::NotAvailable(_) => "unavailable",
+        WorkerError::Spawn(_) => "spawn",
+        WorkerError::Isolation(_) => "isolation",
+        WorkerError::TimedOut => "timeout",
+        WorkerError::Cancelled => "cancelled",
+        WorkerError::Failed { .. } => "failed",
+        WorkerError::TempFile(_) => "temp_file",
+        WorkerError::InvalidOutput(_) => "invalid_output",
+    }
 }
 
 impl HewnHandle {
@@ -349,6 +367,9 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
                 prune_history_by_retention(&handle.paths, &settings, now_unix())
                     .map_err(|e| e.to_string())?;
             }
+            if !settings.warm_speech_helper {
+                handle.speech_helper.release();
+            }
             Ok(serde_json::to_value(settings).map_err(|e| e.to_string())?)
         }
 
@@ -465,6 +486,49 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
             Ok(serde_json::to_value(result).map_err(|e| e.to_string())?)
         }
 
+        "prepare_transcription" => {
+            let settings = load_app_settings(&handle.paths).unwrap_or_default();
+            if !settings.warm_speech_helper {
+                return Ok(json!({ "prepared": false, "worker": "cli", "reason": "disabled" }));
+            }
+            let Some(helper_bin) = handle.find_worker(HELPER_BIN) else {
+                return Ok(json!({ "prepared": false, "worker": "cli", "reason": "unavailable" }));
+            };
+            let Some(model) = active_model_for(&handle.paths, ModelKind::Speech) else {
+                return Ok(json!({ "prepared": false, "worker": "cli", "reason": "no_model" }));
+            };
+            let Ok(model_path) = model.primary_path(&handle.paths) else {
+                return Ok(json!({ "prepared": false, "worker": "cli", "reason": "model_unavailable" }));
+            };
+            handle.prepare_cancel.store(false, Ordering::SeqCst);
+            match handle.speech_helper.prepare(
+                &helper_bin,
+                &model.id,
+                &model_path,
+                HELPER_PREPARE_TIMEOUT,
+                &handle.prepare_cancel,
+            ) {
+                Ok(report) => Ok(json!({
+                    "prepared": true,
+                    "worker": "helper",
+                    "warm": report.warm,
+                    "queueMs": report.queue_ms,
+                    "launchMs": report.launch_ms,
+                    "modelLoadMs": report.model_load_ms,
+                })),
+                Err(error) => Ok(json!({
+                    "prepared": false,
+                    "worker": "cli",
+                    "reason": worker_error_kind(&error),
+                })),
+            }
+        }
+
+        "release_speech_helper" => {
+            let released = handle.speech_helper.release();
+            Ok(json!({ "released": released }))
+        }
+
         "transcribe_wav" => {
             let req: TranscribeArgs = serde_json::from_value(args).map_err(|e| e.to_string())?;
             let task = req.task.unwrap_or_default();
@@ -475,10 +539,23 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
                 .ok_or_else(|| "No local speech model is installed. Download or import one in Local models.".to_string())?;
             ensure_translation_model(task, &model)?;
             let model_path = model.primary_path(&handle.paths).map_err(|e| e.to_string())?;
+            let settings = load_app_settings(&handle.paths).unwrap_or_default();
+            let helper_bin = if settings.warm_speech_helper {
+                handle.find_worker(HELPER_BIN)
+            } else {
+                None
+            };
 
             handle.worker_cancel.store(false, Ordering::SeqCst);
-            let output = transcribe_wav_with_task(
+            let output = transcribe_speech(
                 &whisper_cli,
+                helper_bin.as_deref(),
+                if helper_bin.is_some() {
+                    Some(&handle.speech_helper)
+                } else {
+                    None
+                },
+                &model.id,
                 &model_path,
                 Path::new(&req.wav_path),
                 req.language,
@@ -494,6 +571,7 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
                 "elapsedMs": output.elapsed_ms,
                 "modelId": model.id,
                 "task": task,
+                "timings": output.timings,
             }))
         }
 
@@ -632,6 +710,7 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
                 &handle.download_cancel,
             )
             .map_err(|e| e.to_string())?;
+            handle.speech_helper.release();
             Ok(json!({
                 "installed": installed,
                 "installedModels": list_installed(&handle.paths),
@@ -648,6 +727,7 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
                 other => return Err(format!("unsupported model kind: {other}")),
             }
             .map_err(|e| e.to_string())?;
+            handle.speech_helper.release();
             Ok(json!({
                 "installed": installed,
                 "installedModels": list_installed(&handle.paths),
@@ -666,6 +746,7 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
         "rollback_model" => {
             let model_id = args.get("modelId").and_then(Value::as_str).ok_or("missing modelId")?;
             let rolled = rollback_model(&handle.paths, model_id).map_err(|e| e.to_string())?;
+            handle.speech_helper.release();
             Ok(json!({
                 "rolledBack": rolled,
                 "installedModels": list_installed(&handle.paths),
@@ -675,6 +756,7 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
         "remove_model" => {
             let model_id = args.get("modelId").and_then(Value::as_str).ok_or("missing modelId")?;
             remove_model(&handle.paths, model_id).map_err(|e| e.to_string())?;
+            handle.speech_helper.release();
             Ok(json!({ "installedModels": list_installed(&handle.paths) }))
         }
 
@@ -711,6 +793,8 @@ pub extern "C" fn hewn_init(data_dir: *const c_char, worker_dir: *const c_char) 
             download_service: DownloadService::approved(),
             download_cancel: Arc::new(AtomicBool::new(false)),
             worker_cancel: Arc::new(AtomicBool::new(false)),
+            prepare_cancel: Arc::new(AtomicBool::new(false)),
+            speech_helper: WarmSpeechManager::new(HELPER_IDLE_TIMEOUT),
             sink: Arc::new(Mutex::new(EventSink { ctx: 0, cb: None })),
         });
         Box::into_raw(handle)
@@ -727,6 +811,8 @@ pub extern "C" fn hewn_destroy(handle: *mut HewnHandle) {
         let boxed = unsafe { Box::from_raw(handle) };
         boxed.download_cancel.store(true, Ordering::SeqCst);
         boxed.worker_cancel.store(true, Ordering::SeqCst);
+        boxed.prepare_cancel.store(true, Ordering::SeqCst);
+        boxed.speech_helper.shutdown();
         if let Ok(mut sink) = boxed.sink.lock() {
             sink.cb = None;
         };
@@ -796,6 +882,7 @@ pub extern "C" fn hewn_cancel_worker(handle: *mut HewnHandle) {
     }
     let h = unsafe { &*handle };
     h.worker_cancel.store(true, Ordering::SeqCst);
+    h.prepare_cancel.store(true, Ordering::SeqCst);
 }
 
 #[no_mangle]
@@ -1075,6 +1162,8 @@ mod tests {
             download_service: DownloadService::approved(),
             download_cancel: Arc::new(AtomicBool::new(false)),
             worker_cancel: Arc::new(AtomicBool::new(false)),
+            prepare_cancel: Arc::new(AtomicBool::new(false)),
+            speech_helper: WarmSpeechManager::new(HELPER_IDLE_TIMEOUT),
             sink: Arc::new(Mutex::new(EventSink { ctx: 0, cb: None })),
         };
         (handle, root)

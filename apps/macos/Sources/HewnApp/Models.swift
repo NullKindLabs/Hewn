@@ -160,6 +160,8 @@ struct AppSettings: Codable, Equatable, Sendable {
     var shortcut: String
     var accent: AccentPreference = .graphite
     var historyRetention: HistoryRetention? = nil
+    var warmSpeechHelper: Bool = false
+    var latencyDiagnostics: Bool = false
 
     static let `default` = AppSettings(
         schemaVersion: 1,
@@ -169,7 +171,9 @@ struct AppSettings: Codable, Equatable, Sendable {
         saveHistory: false,
         shortcut: "Option",
         accent: .graphite,
-        historyRetention: nil
+        historyRetention: nil,
+        warmSpeechHelper: false,
+        latencyDiagnostics: false
     )
 
     /// Existing opted-in records without an explicit choice keep all existing entries so an
@@ -187,7 +191,9 @@ struct AppSettings: Codable, Equatable, Sendable {
         saveHistory: Bool,
         shortcut: String,
         accent: AccentPreference = .graphite,
-        historyRetention: HistoryRetention? = nil
+        historyRetention: HistoryRetention? = nil,
+        warmSpeechHelper: Bool = false,
+        latencyDiagnostics: Bool = false
     ) {
         self.schemaVersion = schemaVersion
         self.theme = theme
@@ -197,10 +203,13 @@ struct AppSettings: Codable, Equatable, Sendable {
         self.shortcut = shortcut
         self.accent = accent
         self.historyRetention = historyRetention
+        self.warmSpeechHelper = warmSpeechHelper
+        self.latencyDiagnostics = latencyDiagnostics
     }
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion, theme, onboardingComplete, rewriteEnabled, saveHistory, shortcut, accent, historyRetention
+        case warmSpeechHelper, latencyDiagnostics
     }
 
     init(from decoder: Decoder) throws {
@@ -213,6 +222,8 @@ struct AppSettings: Codable, Equatable, Sendable {
         shortcut = try container.decodeIfPresent(String.self, forKey: .shortcut) ?? "Option"
         accent = try container.decodeIfPresent(AccentPreference.self, forKey: .accent) ?? .graphite
         historyRetention = try container.decodeIfPresent(HistoryRetention.self, forKey: .historyRetention)
+        warmSpeechHelper = try container.decodeIfPresent(Bool.self, forKey: .warmSpeechHelper) ?? false
+        latencyDiagnostics = try container.decodeIfPresent(Bool.self, forKey: .latencyDiagnostics) ?? false
     }
 }
 
@@ -353,12 +364,36 @@ struct RenderResult: Codable, Equatable, Sendable {
     var detectedLanguage: String? { nil }
 }
 
+struct TranscriptionTimings: Codable, Equatable, Sendable {
+    var worker: String
+    var coldStart: Bool
+    var queueMs: UInt64?
+    var launchMs: UInt64?
+    var modelLoadMs: UInt64?
+    var inferenceMs: UInt64?
+    var encodeMs: UInt64?
+    var decodeMs: UInt64?
+    var workerMs: UInt64?
+    var fallbackFromHelper: Bool?
+}
+
 struct TranscriptionResponse: Codable, Sendable {
     var text: String
     var detectedLanguage: String?
     var elapsedMs: UInt64
     var modelId: String
     var task: SpeechTask? = nil
+    var timings: TranscriptionTimings? = nil
+}
+
+struct HelperPrepareResponse: Codable, Sendable {
+    var prepared: Bool
+    var worker: String
+    var warm: Bool?
+    var queueMs: UInt64?
+    var launchMs: UInt64?
+    var modelLoadMs: UInt64?
+    var reason: String?
 }
 
 struct HunkFlag: Codable, Equatable, Sendable {

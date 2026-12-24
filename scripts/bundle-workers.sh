@@ -62,6 +62,13 @@ fetch_source whisper "$WHISPER_COMMIT" "$WHISPER_TAR_SHA"
 fetch_source llama "$LLAMA_COMMIT" "$LLAMA_TAR_SHA"
 
 echo "== Configuring whisper.cpp (static, no backend dl, embedded Metal, no OpenMP)"
+# Add the optional warm speech helper prototype into the verified pinned whisper.cpp tree.
+# It links the same static whisper/ggml libraries and decode settings as whisper-cli.
+rm -rf "$SRC/whisper/examples/hewn-whisper-helper"
+cp -R "$ROOT/scripts/worker-helper" "$SRC/whisper/examples/hewn-whisper-helper"
+if ! grep -q "add_subdirectory(hewn-whisper-helper)" "$SRC/whisper/examples/CMakeLists.txt"; then
+  printf '\n# Hewn optional warm speech helper prototype\nadd_subdirectory(hewn-whisper-helper)\n' >> "$SRC/whisper/examples/CMakeLists.txt"
+fi
 rm -rf "$BUILD_ROOT/build-whisper"
 cmake -S "$SRC/whisper" -B "$BUILD_ROOT/build-whisper" \
   -DCMAKE_BUILD_TYPE=Release \
@@ -75,7 +82,7 @@ cmake -S "$SRC/whisper" -B "$BUILD_ROOT/build-whisper" \
   -DWHISPER_BUILD_TESTS=OFF \
   -DWHISPER_BUILD_SERVER=OFF \
   -DWHISPER_BUILD_EXAMPLES=ON > "$BUILD_ROOT/build-whisper-config.log" 2>&1
-cmake --build "$BUILD_ROOT/build-whisper" --target whisper-cli -j 6 > "$BUILD_ROOT/build-whisper.log" 2>&1
+cmake --build "$BUILD_ROOT/build-whisper" --target whisper-cli hewn-whisper-helper -j 6 > "$BUILD_ROOT/build-whisper.log" 2>&1
 
 echo "== Configuring llama.cpp (static CPU-only: no Metal/backend dl, no OpenMP)"
 # The optional rewrite worker is CPU-only so its first run never pays Metal shader compilation
@@ -100,21 +107,25 @@ cmake --build "$BUILD_ROOT/build-llama" --target llama-completion -j 4 > "$BUILD
 rm -rf "$OUT"
 mkdir -p "$OUT"
 cp "$BUILD_ROOT/build-whisper/bin/whisper-cli" "$OUT/whisper-cli"
+cp "$BUILD_ROOT/build-whisper/bin/hewn-whisper-helper" "$OUT/hewn-whisper-helper"
 cp "$BUILD_ROOT/build-llama/bin/llama-completion" "$OUT/llama-completion"
-chmod 755 "$OUT/whisper-cli" "$OUT/llama-completion"
+chmod 755 "$OUT/whisper-cli" "$OUT/hewn-whisper-helper" "$OUT/llama-completion"
 
 # Ad-hoc sign the standalone worker Mach-Os; Tauri re-signs the enclosing app bundle.
 codesign --force --sign - "$OUT/whisper-cli" >/dev/null 2>&1
+codesign --force --sign - "$OUT/hewn-whisper-helper" >/dev/null 2>&1
 codesign --force --sign - "$OUT/llama-completion" >/dev/null 2>&1
 
 {
   echo "Bundled static workers for Hewn (relocated; no Homebrew dylibs or dynamic backends):"
   echo "- whisper-cli from whisper.cpp v1.9.6 (commit $WHISPER_COMMIT), MIT"
   echo "  https://github.com/ggml-org/whisper.cpp"
+  echo "- hewn-whisper-helper prototype from the same pinned whisper.cpp source, MIT"
   echo "- llama-completion from llama.cpp b12977 (commit $LLAMA_COMMIT), MIT"
   echo "  https://github.com/ggml-org/llama.cpp"
   echo "- ggml built statically with GGML_BACKEND_DL=OFF, GGML_ACCELERATE=ON, GGML_OPENMP=OFF."
   echo "  whisper-cli: GGML_METAL=ON with embedded Metal library (warm runs ~0.6 s; first run compiles shaders once)."
+  echo "  hewn-whisper-helper: same static whisper/ggml build and decode settings; disabled by default."
   echo "  llama-completion: GGML_METAL=OFF CPU-only so the optional rewrite never pays cold shader compilation."
   echo
   echo "whisper.cpp and llama.cpp are MIT licensed. See upstream LICENSE files."
@@ -123,7 +134,7 @@ codesign --force --sign - "$OUT/llama-completion" >/dev/null 2>&1
 
 # Verify relocation: only system libraries/frameworks may be linked, and no LC_RPATH or
 # non-system dependency is allowed.
-for bin in "$OUT/whisper-cli" "$OUT/llama-completion"; do
+for bin in "$OUT/whisper-cli" "$OUT/hewn-whisper-helper" "$OUT/llama-completion"; do
   bad="$(otool -L "$bin" | awk 'NR>1 {print $1}' | grep -vE '^(/System/|/usr/lib/)' || true)"
   if [[ -n "$bad" ]]; then
     echo "Non-system dependency in $bin:" >&2
@@ -146,4 +157,5 @@ done
 echo "Bundled self-contained workers at $OUT"
 ls -lh "$OUT"
 otool -L "$OUT/whisper-cli" | sed -n '1,8p'
+otool -L "$OUT/hewn-whisper-helper" | sed -n '1,8p'
 otool -L "$OUT/llama-completion" | sed -n '1,8p'

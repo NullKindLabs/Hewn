@@ -617,6 +617,108 @@ let olderTitle = HistoryQuery.dayTitle(
 )
 expect(olderTitle != "Today" && olderTitle != "Yesterday" && !olderTitle.isEmpty, "older history day title uses a date label")
 
+// MARK: - Latency diagnostics (pure local numeric records)
+
+var latencyTrace = LatencyTrace(trigger: "hands-free", releaseAt: 10.0)
+latencyTrace.apply(TranscriptionMetrics(
+    wavDoneAt: 10.012,
+    workerStartAt: 10.012,
+    workerDoneAt: 10.412,
+    renderDoneAt: 10.415,
+    timings: TranscriptionTimings(
+        worker: "helper",
+        coldStart: false,
+        queueMs: 5,
+        launchMs: nil,
+        modelLoadMs: nil,
+        inferenceMs: 300,
+        encodeMs: 60,
+        decodeMs: 210,
+        workerMs: 400,
+        fallbackFromHelper: false
+    )
+))
+let pasteCapture = DeliveryTimingCapture()
+pasteCapture.mark(.completed, at: 10.6)
+pasteCapture.mark(.pasteDispatch, at: 10.430)
+pasteCapture.mark(.clipboardWrite, at: 10.400)
+pasteCapture.mark(.pasteDispatch, at: 10.999) // first mark wins
+latencyTrace.applyDelivery(pasteCapture)
+let pastedRecord = latencyTrace.record(outcome: "pasted", createdAtUnix: 1_700_000_000)
+expect(pastedRecord.releaseToWavMs == 12, "latency release-to-WAV is measured from release", "\(String(describing: pastedRecord.releaseToWavMs))")
+expect(pastedRecord.releaseToDispatchMs == 430, "latency release-to-dispatch measured", "\(String(describing: pastedRecord.releaseToDispatchMs))")
+expect(pastedRecord.releaseToPasteMs == 430, "latency release-to-paste measured from release", "\(String(describing: pastedRecord.releaseToPasteMs))")
+expect(pastedRecord.releaseToConfirmationMs == 600, "latency confirmation separated from dispatch", "\(String(describing: pastedRecord.releaseToConfirmationMs))")
+expect(pastedRecord.dispatchToConfirmationMs == 170, "latency dispatch-to-confirmation interval", "\(String(describing: pastedRecord.dispatchToConfirmationMs))")
+expect(pastedRecord.workerCallMs == 400, "latency worker call interval measured")
+expect(pastedRecord.renderMs == 3, "latency render interval measured")
+expect(pastedRecord.worker == "helper" && pastedRecord.coldStart == false && pastedRecord.inferenceMs == 300, "latency carries numeric Rust phase timings")
+expect(pastedRecord.pasteDispatched, "paste dispatch flag true for pasted outcome")
+expect(pasteCapture.time(for: .pasteDispatch) == 10.430, "first timing mark wins for duplicate event")
+
+let encodedLatency = String(data: try encoder.encode(pastedRecord), encoding: .utf8) ?? ""
+for forbidden in ["/tmp", "/Users", "transcript", "\"text\"", "\"audio\"", "\"path\"", "\"appName\""] {
+    expect(!encodedLatency.contains(forbidden), "latency JSON contains no content/path field \(forbidden)", encodedLatency)
+}
+for required in ["releaseToPasteMs", "releaseToConfirmationMs", "queueMs", "inferenceMs", "worker", "coldStart"] {
+    expect(encodedLatency.contains("\"\(required)\""), "latency JSON includes \(required)", encodedLatency)
+}
+
+var copyTrace = LatencyTrace(trigger: "hold", releaseAt: 20.0)
+copyTrace.apply(TranscriptionMetrics(wavDoneAt: 20.02, workerStartAt: 20.02, workerDoneAt: 20.22, renderDoneAt: 20.23, timings: nil))
+let copyCapture = DeliveryTimingCapture()
+copyCapture.mark(.clipboardWrite, at: 20.260)
+copyCapture.mark(.completed, at: 20.300)
+copyTrace.applyDelivery(copyCapture)
+let copiedRecord = copyTrace.record(outcome: "copied", createdAtUnix: 1_700_000_001)
+expect(!copiedRecord.pasteDispatched, "clipboard fallback does not claim paste dispatch")
+expect(copiedRecord.releaseToPasteMs == nil, "clipboard fallback does not report release-to-paste")
+expect(copiedRecord.releaseToDispatchMs == 260 && copiedRecord.releaseToConfirmationMs == 300, "copy fallback dispatch and confirmation separated")
+
+var cancelledTrace = LatencyTrace(trigger: "hold", releaseAt: 30.0)
+cancelledTrace.apply(TranscriptionMetrics(wavDoneAt: 30.01, workerStartAt: 30.01, workerDoneAt: nil, renderDoneAt: nil, timings: nil))
+let cancelledRecord = cancelledTrace.record(outcome: "cancelled", createdAtUnix: 1_700_000_002)
+expect(cancelledRecord.releaseToPasteMs == nil && cancelledRecord.releaseToConfirmationMs == nil, "cancelled trace does not invent paste/confirmation times")
+expect(cancelledRecord.workerCallMs == nil, "incomplete worker call has no fabricated duration")
+
+// Writer: local only, owner-only permissions, append-only JSON lines.
+do {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("hewn-latency-test-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    LatencyLogWriter.append(pastedRecord, dataDir: dir.path)
+    LatencyLogWriter.append(copiedRecord, dataDir: dir.path)
+    let file = dir.appendingPathComponent("logs").appendingPathComponent("latency.jsonl")
+    let contents = try String(contentsOf: file, encoding: .utf8)
+    let lines = contents.split(separator: "\n")
+    expect(lines.count == 2, "latency log appends one JSON line per record")
+    expect(lines.allSatisfy { $0.contains("\"outcome\"") }, "latency lines are JSON records")
+    let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
+    if let perms = attrs[.posixPermissions] as? NSNumber {
+        expect(perms.intValue & 0o777 == 0o600, "latency log is owner-only 0600", String(perms.intValue, radix: 8))
+    }
+    LatencyLogWriter.clear(dataDir: dir.path)
+    expect(!FileManager.default.fileExists(atPath: file.path), "latency log clear removes file")
+} catch {
+    expect(false, "latency writer test did not throw", "\(error)")
+}
+
+do {
+    let legacyLatency = try decoder.decode(
+        AppSettings.self,
+        from: Data(#"{"schemaVersion":1,"theme":"dark","onboardingComplete":true,"rewriteEnabled":false,"saveHistory":false,"shortcut":"Option"}"#.utf8)
+    )
+    expect(!legacyLatency.warmSpeechHelper, "legacy settings keep warm speech helper off by default")
+    expect(!legacyLatency.latencyDiagnostics, "legacy settings keep latency diagnostics off by default")
+    var enabledLatency = legacyLatency
+    enabledLatency.warmSpeechHelper = true
+    enabledLatency.latencyDiagnostics = true
+    let roundtrip = try decoder.decode(AppSettings.self, from: try encoder.encode(enabledLatency))
+    expect(roundtrip.warmSpeechHelper && roundtrip.latencyDiagnostics, "diagnostics/helper settings roundtrip")
+    expect(!AppSettings.default.warmSpeechHelper && !AppSettings.default.latencyDiagnostics, "helpers and diagnostics default off")
+} catch {
+    expect(false, "latency settings decode tests did not throw", "\(error)")
+}
+
 // MARK: - Hands-free gesture state machine (deterministic timing)
 
 func makeGesture() -> DictationGesture {

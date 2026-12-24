@@ -114,6 +114,23 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+
+            GlassCard {
+                Toggle(isOn: Binding(
+                    get: { state.appSettings.warmSpeechHelper },
+                    set: { state.setWarmSpeechHelper($0) }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Warm speech helper (experimental)")
+                            .font(.system(size: 13.5, weight: .semibold))
+                        Text("Keeps the local speech model loaded between dictations to reduce release-to-text time. Off by default pending benchmark validation; uses the same pinned whisper.cpp build and weights and falls back once to whisper-cli on failure.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .disabled(state.speechModelInstalled == nil)
+            }
         }
     }
 
@@ -479,6 +496,37 @@ struct SettingsView: View {
                         if !state.history.isEmpty {
                             Button("Delete all history…") { showClearHistoryConfirmation = true }
                                 .controlSize(.small)
+                        }
+                    }
+                }
+            }
+
+            GlassCard {
+                VStack(alignment: .leading, spacing: 10) {
+                    Toggle(isOn: Binding(
+                        get: { state.appSettings.latencyDiagnostics },
+                        set: { state.setLatencyDiagnostics($0) }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Save local latency diagnostics")
+                                .font(.system(size: 13.5, weight: .semibold))
+                            Text("Opt-in numeric timings only: release-to-WAV, worker/model/inference phases, rendering, paste dispatch and confirmation. No audio, transcript text, target contents, app names or file paths are saved.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    if state.appSettings.latencyDiagnostics {
+                        HStack {
+                            Text("Stored locally in this app's data folder.")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Clear latency log") {
+                                state.clearLatencyLog()
+                                state.showToast("Latency log cleared", tone: .info)
+                            }
+                            .controlSize(.small)
                         }
                     }
                 }

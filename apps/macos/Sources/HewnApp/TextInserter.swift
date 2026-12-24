@@ -105,13 +105,15 @@ enum TextInserter {
         text: String,
         target: CapturedTarget?,
         bridge: HewnBridge,
-        allowAutoPaste: Bool
+        allowAutoPaste: Bool,
+        timing: (@Sendable (DeliveryTimingMark) -> Void)? = nil
     ) -> DeliveryReceipt {
         let appName = target?.appName
 
         func fallbackCopy(_ detail: String) -> DeliveryReceipt {
             let (ok, _) = copyTextOnce(text)
             if ok {
+                timing?(.clipboardWrite)
                 return DeliveryReceipt(
                     outcome: .copied,
                     pasted: false,
@@ -227,6 +229,7 @@ enum TextInserter {
                 detail: "Clipboard write failed. Hewn did not retry automatically; copy manually from Review."
             )
         }
+        timing?(.clipboardWrite)
 
         // Brief settle so target apps (especially Chromium/Electron) observe the new pasteboard
         // before ⌘V is posted.
@@ -273,6 +276,7 @@ enum TextInserter {
         }
 
         // Post ⌘V once.
+        timing?(.pasteDispatch)
         postCommandV()
 
         if pasteDecision == .verifiedPaste {

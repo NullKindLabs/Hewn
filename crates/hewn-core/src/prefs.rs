@@ -275,6 +275,10 @@ pub struct AppSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_retention: Option<HistoryRetention>,
     pub shortcut: String,
+    /// Experimental warm speech helper. Off by default; never enabled without validation.
+    pub warm_speech_helper: bool,
+    /// Opt-in local numeric latency diagnostics (no audio, transcript, app names or paths).
+    pub latency_diagnostics: bool,
 }
 
 pub const CURRENT_APP_SETTINGS_SCHEMA: u32 = 1;
@@ -290,6 +294,8 @@ impl Default for AppSettings {
             save_history: false,
             history_retention: None,
             shortcut: if cfg!(target_os = "macos") { "Option" } else { "Control+Shift+Space" }.to_string(),
+            warm_speech_helper: false,
+            latency_diagnostics: false,
         }
     }
 }
@@ -386,6 +392,27 @@ mod tests {
             assert_eq!(decoded.accent, accent);
             assert_eq!(decoded, settings);
         }
+    }
+
+    #[test]
+    fn helper_and_diagnostics_default_off_and_roundtrip() {
+        let defaults = AppSettings::default();
+        assert!(!defaults.warm_speech_helper);
+        assert!(!defaults.latency_diagnostics);
+        let legacy: AppSettings = serde_json::from_str(
+            r#"{"schemaVersion":1,"theme":"dark","onboardingComplete":true,"rewriteEnabled":false,"saveHistory":false,"shortcut":"Option"}"#,
+        )
+        .unwrap();
+        assert!(!legacy.warm_speech_helper);
+        assert!(!legacy.latency_diagnostics);
+        let mut opt_in = defaults.clone();
+        opt_in.warm_speech_helper = true;
+        opt_in.latency_diagnostics = true;
+        let wire = serde_json::to_string(&opt_in).unwrap();
+        assert!(wire.contains("\"warmSpeechHelper\":true"), "{wire}");
+        assert!(wire.contains("\"latencyDiagnostics\":true"), "{wire}");
+        let decoded: AppSettings = serde_json::from_str(&wire).unwrap();
+        assert_eq!(decoded, opt_in);
     }
 
     #[test]

@@ -1,9 +1,15 @@
 import AppKit
 import Combine
+import Dispatch
 import Foundation
 import os
 import SwiftUI
 import UniformTypeIdentifiers
+
+private enum DictationPipelineWork: Sendable {
+    case success(TranscriptionResponse, RenderResult, TranscriptionMetrics)
+    case failure(Error, TranscriptionMetrics)
+}
 
 @MainActor
 final class AppState: ObservableObject {
@@ -100,6 +106,7 @@ final class AppState: ObservableObject {
     private var toastTask: Task<Void, Never>?
     private var appearanceObserver: NSObjectProtocol?
     private var motionObserver: NSObjectProtocol?
+    private var memoryPressureSource: DispatchSourceMemoryPressure?
     var onAppearanceChanged: ((NSAppearance?) -> Void)?
     var onShowMainWindow: (() -> Void)?
     var onOverlayChanged: ((Bool) -> Void)?
@@ -138,6 +145,8 @@ final class AppState: ObservableObject {
         toastTask?.cancel()
         hotkey.stop()
         recorder.cancel()
+        memoryPressureSource?.cancel()
+        memoryPressureSource = nil
         if let obs = appearanceObserver {
             DistributedNotificationCenter.default().removeObserver(obs)
         }
@@ -275,6 +284,19 @@ final class AppState: ObservableObject {
                 self?.refreshPermissions()
             }
         }
+
+        // Memory pressure invalidates the optional warm speech helper promptly.
+        let pressure = DispatchSource.makeMemoryPressureSource(
+            eventMask: [.warning, .critical],
+            queue: DispatchQueue.global(qos: .utility)
+        )
+        pressure.setEventHandler { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.bridge?.releaseSpeechHelper()
+            }
+        }
+        pressure.resume()
+        memoryPressureSource = pressure
     }
 
     func loadBootstrap() {
@@ -400,6 +422,27 @@ final class AppState: ObservableObject {
         }
     }
 
+    func setWarmSpeechHelper(_ enabled: Bool) {
+        guard appSettings.warmSpeechHelper != enabled else { return }
+        var next = appSettings
+        next.warmSpeechHelper = enabled
+        saveAppSettings(next)
+        if !enabled {
+            bridge?.releaseSpeechHelper()
+        }
+    }
+
+    func setLatencyDiagnostics(_ enabled: Bool) {
+        guard appSettings.latencyDiagnostics != enabled else { return }
+        var next = appSettings
+        next.latencyDiagnostics = enabled
+        saveAppSettings(next)
+    }
+
+    func clearLatencyLog() {
+        LatencyLogWriter.clear(dataDir: dataDir)
+    }
+
     func setAppOverride(_ ov: AppOverride) {
         guard let bridge else { return }
         do {
@@ -511,6 +554,7 @@ final class AppState: ObservableObject {
                 self.installedModels = updated
                 self.activeDownloads.removeValue(forKey: modelId)
                 self.isBusyModelOp = false
+                bridge.releaseSpeechHelper()
                 self.showToast("Model ready", detail: "Verified and stored locally for offline use.", tone: .ok)
             case .failure(let error):
                 self.activeDownloads.removeValue(forKey: modelId)
@@ -546,6 +590,7 @@ final class AppState: ObservableObject {
             case .success(let updated):
                 self.installedModels = updated
                 self.isBusyModelOp = false
+                bridge.releaseSpeechHelper()
                 self.showToast("Model imported", detail: name, tone: .ok)
             case .failure(let error):
                 self.isBusyModelOp = false
@@ -578,6 +623,7 @@ final class AppState: ObservableObject {
         guard let bridge else { return }
         do {
             installedModels = try bridge.rollbackModel(modelId: modelId)
+            bridge.releaseSpeechHelper()
             showToast("Rolled back model", tone: .ok)
         } catch {
             showToast("Rollback unavailable", detail: error.localizedDescription, tone: .warn)
@@ -588,6 +634,7 @@ final class AppState: ObservableObject {
         guard let bridge else { return }
         do {
             installedModels = try bridge.removeModel(modelId: modelId)
+            bridge.releaseSpeechHelper()
             showToast("Model removed", tone: .info)
         } catch {
             showToast("Could not remove model", detail: error.localizedDescription, tone: .error)
@@ -705,13 +752,21 @@ final class AppState: ObservableObject {
                 task: task
             )
             refreshIndicatorVisibility()
+            prepareSpeechHelperIfEnabled()
         } catch {
             activeSession = errorSession(error.localizedDescription)
             refreshIndicatorVisibility()
         }
     }
 
-    func stopAndProcessDictation() {
+    private func prepareSpeechHelperIfEnabled() {
+        guard appSettings.warmSpeechHelper, let bridge else { return }
+        Task.detached {
+            _ = try? bridge.prepareTranscription()
+        }
+    }
+
+    func stopAndProcessDictation(releaseAt: TimeInterval? = nil) {
         if gesture.isCapturing { _ = gesture.handle(.reset) }
         // Hide synchronously before WAV finalization, worker launch or inference.
         refreshIndicatorVisibility()
@@ -727,6 +782,9 @@ final class AppState: ObservableObject {
             && rewriteModelInstalled != nil
             && workerStatus.llamaAvailable
             && outputMode == .plain
+        let latencyEnabled = appSettings.latencyDiagnostics
+        let traceReleaseAt = releaseAt ?? ProcessInfo.processInfo.systemUptime
+        let triggerMode = session.triggerMode
 
         audioLevel = 0
         indicatorSampler.reset()
@@ -739,8 +797,9 @@ final class AppState: ObservableObject {
         let recorder = self.recorder
         let processingActive = self.processingActive
         Task { [weak self] in
-            let work = await Task.detached { () -> Result<(TranscriptionResponse, RenderResult), Error> in
+            let work = await Task.detached { () -> DictationPipelineWork in
                 var wavURL: URL?
+                var metrics = TranscriptionMetrics()
                 defer {
                     processingActive.withLock { $0 = false }
                     if let wavURL {
@@ -749,11 +808,15 @@ final class AppState: ObservableObject {
                 }
                 do {
                     wavURL = try recorder.stopAndWriteWav(in: tmpDirURL)
+                    metrics.wavDoneAt = ProcessInfo.processInfo.systemUptime
+                    metrics.workerStartAt = ProcessInfo.processInfo.systemUptime
                     let transcription = try bridge.transcribeWav(
                         path: wavURL!.path,
                         language: language,
                         task: task
                     )
+                    metrics.workerDoneAt = ProcessInfo.processInfo.systemUptime
+                    metrics.timings = transcription.timings
                     let renderResult = try bridge.render(
                         text: transcription.text,
                         detectedLanguage: transcription.detectedLanguage,
@@ -761,22 +824,47 @@ final class AppState: ObservableObject {
                         preferences: prefs,
                         task: task
                     )
-                    return .success((transcription, renderResult))
+                    metrics.renderDoneAt = ProcessInfo.processInfo.systemUptime
+                    return .success(transcription, renderResult, metrics)
                 } catch {
-                    return .failure(error)
+                    if metrics.workerStartAt != nil && metrics.workerDoneAt == nil {
+                        metrics.workerDoneAt = ProcessInfo.processInfo.systemUptime
+                    }
+                    return .failure(error, metrics)
                 }
             }.value
 
             guard let self, self.currentSessionId == sessionId else { return }
             if self.activeSession?.stage == .cancelled { return }
 
+            var trace: LatencyTrace? = latencyEnabled
+                ? LatencyTrace(trigger: triggerMode, releaseAt: traceReleaseAt)
+                : nil
+            func applyMetrics(_ metrics: TranscriptionMetrics) {
+                trace?.apply(metrics)
+            }
+            func recordLatency(outcome: String) {
+                guard let trace, self.appSettings.latencyDiagnostics else { return }
+                LatencyLogWriter.append(trace.record(outcome: outcome), dataDir: self.dataDir)
+            }
+            func finishLatency(outcome: String, confirmationAt: TimeInterval) {
+                guard trace != nil else { return }
+                if trace?.confirmationAt == nil {
+                    trace?.confirmationAt = confirmationAt
+                }
+                recordLatency(outcome: outcome)
+            }
+
             switch work {
-            case .failure(let error):
+            case .failure(let error, let metrics):
+                applyMetrics(metrics)
                 self.activeSession?.stage = .error
                 self.activeSession?.errorMessage = error.localizedDescription
+                finishLatency(outcome: "error", confirmationAt: ProcessInfo.processInfo.systemUptime)
                 self.refreshIndicatorVisibility()
 
-            case .success(let (transcription, renderResult)):
+            case .success(let transcription, let renderResult, let metrics):
+                applyMetrics(metrics)
                 self.activeSession?.rawTranscript = transcription.text
                 self.activeSession?.detectedLanguage = transcription.detectedLanguage
                 self.activeSession?.elapsedMs = transcription.elapsedMs
@@ -790,6 +878,7 @@ final class AppState: ObservableObject {
                 switch route {
                 case .openReview(let runRewrite):
                     self.activeSession?.stage = .review
+                    finishLatency(outcome: "review", confirmationAt: ProcessInfo.processInfo.systemUptime)
                     self.destination = .review
                     self.onShowMainWindow?()
                     self.refreshIndicatorVisibility()
@@ -801,17 +890,26 @@ final class AppState: ObservableObject {
                 case .copyOnlyNoFocusSteal(let text, let reason):
                     // Never activate Hewn or jump to Review; fallback stays in-app and on clipboard.
                     self.activeSession?.stage = .inserting
-                    let baseReceipt = await Task.detached { () -> DeliveryReceipt in
-                        TextInserter.deliver(
+                    let capture = latencyEnabled ? DeliveryTimingCapture() : nil
+                    let timing: (@Sendable (DeliveryTimingMark) -> Void)? = capture.map { box in
+                        { mark in box.mark(mark) }
+                    }
+                    let delivery = await Task.detached { () -> (DeliveryReceipt, DeliveryTimingCapture?) in
+                        let receipt = TextInserter.deliver(
                             text: text,
                             target: target,
                             bridge: bridge,
-                            allowAutoPaste: false
+                            allowAutoPaste: false,
+                            timing: timing
                         )
+                        capture?.mark(.completed)
+                        return (receipt, capture)
                     }.value
 
                     guard self.currentSessionId == sessionId,
                           self.activeSession?.stage != .cancelled else { return }
+                    let baseReceipt = delivery.0
+                    trace?.applyDelivery(delivery.1)
                     var receipt = baseReceipt
                     if receipt.outcome == .manualOnly {
                         self.activeSession?.errorMessage = receipt.detail
@@ -821,23 +919,33 @@ final class AppState: ObservableObject {
                     }
                     self.activeSession?.receipt = receipt
                     self.activeSession?.stage = receipt.outcome == .manualOnly ? .error : .ready
+                    finishLatency(outcome: receipt.outcome.rawValue, confirmationAt: ProcessInfo.processInfo.systemUptime)
                     self.recordHistoryOnce(sessionId: sessionId, text: text, appName: target?.appName)
                     self.refreshIndicatorVisibility()
 
                 case .directDeliver(let text, let hasWarning):
                     // Never activate Hewn or switch destination to Review automatically.
                     self.activeSession?.stage = .inserting
-                    let receipt = await Task.detached { () -> DeliveryReceipt in
-                        TextInserter.deliver(
+                    let capture = latencyEnabled ? DeliveryTimingCapture() : nil
+                    let timing: (@Sendable (DeliveryTimingMark) -> Void)? = capture.map { box in
+                        { mark in box.mark(mark) }
+                    }
+                    let delivery = await Task.detached { () -> (DeliveryReceipt, DeliveryTimingCapture?) in
+                        let receipt = TextInserter.deliver(
                             text: text,
                             target: target,
                             bridge: bridge,
-                            allowAutoPaste: true
+                            allowAutoPaste: true,
+                            timing: timing
                         )
+                        capture?.mark(.completed)
+                        return (receipt, capture)
                     }.value
 
                     guard self.currentSessionId == sessionId,
                           self.activeSession?.stage != .cancelled else { return }
+                    let receipt = delivery.0
+                    trace?.applyDelivery(delivery.1)
                     if hasWarning {
                         // renderResult warnings stay attached so Review remains available on demand.
                         self.activeSession?.errorMessage = renderResult.warnings.first?.message
@@ -848,6 +956,7 @@ final class AppState: ObservableObject {
                     if receipt.outcome == .unconfirmed || receipt.outcome == .manualOnly {
                         self.activeSession?.errorMessage = receipt.detail
                     }
+                    finishLatency(outcome: receipt.outcome.rawValue, confirmationAt: ProcessInfo.processInfo.systemUptime)
                     self.recordHistoryOnce(sessionId: sessionId, text: text, appName: target?.appName)
                     self.refreshIndicatorVisibility()
                 }
@@ -879,6 +988,7 @@ final class AppState: ObservableObject {
     private func discardTentativeCapture() {
         stopCaptureWatchdog()
         recorder.cancel()
+        bridge?.cancelWorker()
         audioLevel = 0
         indicatorSampler.reset()
         if activeSession?.stage == .recording {
@@ -891,6 +1001,12 @@ final class AppState: ObservableObject {
 
     private func handleGestureEvent(_ event: DictationGestureEvent) {
         let effect = gesture.handle(event)
+        let eventReleaseAt: TimeInterval? = {
+            if case .optionUp(let atMs) = event {
+                return Double(atMs) / 1000.0
+            }
+            return nil
+        }()
         // Update derived visibility before capture side effects so release/cancel hides at once.
         refreshIndicatorVisibility()
         switch effect {
@@ -899,7 +1015,7 @@ final class AppState: ObservableObject {
         case .discardFirstTap:
             discardTentativeCapture()
         case .finishCapture:
-            stopAndProcessDictation()
+            stopAndProcessDictation(releaseAt: eventReleaseAt)
         case .latchHandsFree:
             if activeSession?.stage == .recording {
                 activeSession?.triggerMode = "hands-free"

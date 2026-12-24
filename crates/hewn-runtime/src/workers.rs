@@ -40,7 +40,7 @@ pub struct WorkerStatus {
     pub llama_available: bool,
 }
 
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
@@ -408,7 +408,7 @@ pub fn run_process_via_wrapper(
     }
 }
 
-fn worker_threads() -> u32 {
+pub(crate) fn worker_threads() -> u32 {
     std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
@@ -429,6 +429,44 @@ impl Default for SpeechTask {
     }
 }
 
+/// Numeric timing phases for one local speech transcription request. Contains no audio,
+/// transcript text, target contents, app names or file paths.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptionTimings {
+    /// `"cli"` for the original whisper-cli process or `"helper"` for the optional warm helper.
+    pub worker: String,
+    /// True when the model was loaded for this request (CLI always; first helper request).
+    pub cold_start: bool,
+    pub queue_ms: u64,
+    pub launch_ms: Option<u64>,
+    pub model_load_ms: Option<u64>,
+    pub inference_ms: Option<u64>,
+    pub encode_ms: Option<u64>,
+    pub decode_ms: Option<u64>,
+    pub worker_ms: u64,
+    /// True when the warm helper failed before delivery and this result came from the
+    /// original whisper-cli fallback run.
+    pub fallback_from_helper: bool,
+}
+
+impl TranscriptionTimings {
+    pub fn cli(worker_ms: u64, fallback_from_helper: bool) -> Self {
+        Self {
+            worker: "cli".into(),
+            cold_start: true,
+            queue_ms: 0,
+            launch_ms: None,
+            model_load_ms: None,
+            inference_ms: None,
+            encode_ms: None,
+            decode_ms: None,
+            worker_ms,
+            fallback_from_helper,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscriptionOutput {
@@ -437,6 +475,65 @@ pub struct TranscriptionOutput {
     /// Auto sessions this is propagated into render metadata; None routes to review.
     pub detected_language: Option<String>,
     pub elapsed_ms: u64,
+    #[serde(default)]
+    pub timings: TranscriptionTimings,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WhisperCliTimings {
+    pub load_ms: Option<u64>,
+    pub encode_ms: Option<u64>,
+    pub decode_ms: Option<u64>,
+    pub total_ms: Option<u64>,
+}
+
+/// Parse whisper.cpp's `whisper_print_timings` stderr lines so release-to-paste diagnostics can
+/// separate model load from inference for the original CLI without changing its behavior.
+pub fn parse_whisper_cli_timings(stderr: &str) -> WhisperCliTimings {
+    let mut timings = WhisperCliTimings::default();
+    for line in stderr.lines() {
+        let lower = line.to_ascii_lowercase();
+        if !lower.contains("whisper_print_timings") {
+            continue;
+        }
+        let Some(eq) = line.rfind('=') else { continue };
+        let rhs = line[eq + 1..].trim();
+        let Some(token) = rhs.split_whitespace().next() else { continue };
+        let Ok(value) = token.parse::<f64>() else { continue };
+        if !value.is_finite() || value < 0.0 {
+            continue;
+        }
+        let ms = value.round() as u64;
+        if lower.contains("load time") {
+            timings.load_ms = Some(ms);
+        } else if lower.contains("encode time") {
+            timings.encode_ms = Some(ms);
+        } else if lower.contains("decode time") {
+            timings.decode_ms = Some(ms);
+        } else if lower.contains("total time") {
+            timings.total_ms = Some(ms);
+        }
+    }
+    timings
+}
+
+fn cli_timings_from_output(output: &ProcessOutput, fallback_from_helper: bool) -> TranscriptionTimings {
+    let parsed = parse_whisper_cli_timings(&output.stderr);
+    let inference_ms = parsed
+        .total_ms
+        .map(|total| total.saturating_sub(parsed.load_ms.unwrap_or(0)));
+    TranscriptionTimings {
+        worker: "cli".into(),
+        cold_start: true,
+        queue_ms: 0,
+        launch_ms: None,
+        model_load_ms: parsed.load_ms,
+        inference_ms,
+        encode_ms: parsed.encode_ms,
+        decode_ms: parsed.decode_ms,
+        worker_ms: output.elapsed_ms.min(u64::MAX as u128) as u64,
+        fallback_from_helper,
+    }
 }
 
 /// Parse whisper.cpp's auto-detected language log line, e.g.
@@ -464,7 +561,7 @@ pub fn parse_detected_language(stderr: &str) -> Option<String> {
     None
 }
 
-fn clean_whisper_text(stdout: &str) -> String {
+pub(crate) fn clean_whisper_text(stdout: &str) -> String {
     let mut lines: Vec<String> = Vec::new();
     for raw in stdout.lines() {
         let line = raw.trim();
@@ -549,6 +646,29 @@ pub fn transcribe_wav_with_task(
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<TranscriptionOutput, WorkerError> {
+    transcribe_wav_cli_with_task(
+        whisper_cli,
+        model_path,
+        wav_path,
+        language,
+        task,
+        timeout,
+        cancel,
+        false,
+    )
+}
+
+/// Original whisper-cli path with an optional fallback marker for timing diagnostics.
+pub(crate) fn transcribe_wav_cli_with_task(
+    whisper_cli: &Path,
+    model_path: &Path,
+    wav_path: &Path,
+    language: SpokenLanguage,
+    task: SpeechTask,
+    timeout: Duration,
+    cancel: &AtomicBool,
+    fallback_from_helper: bool,
+) -> Result<TranscriptionOutput, WorkerError> {
     if !is_executable(whisper_cli) {
         return Err(WorkerError::NotAvailable(format!(
             "{} ({})",
@@ -566,10 +686,12 @@ pub fn transcribe_wav_with_task(
             "no speech was recognized; nothing was inserted".into(),
         ));
     }
+    let timings = cli_timings_from_output(&output, fallback_from_helper);
     Ok(TranscriptionOutput {
         text,
         detected_language,
         elapsed_ms: output.elapsed_ms as u64,
+        timings,
     })
 }
 
@@ -703,6 +825,43 @@ mod tests {
         let auto_translated = whisper_args(model, wav, SpokenLanguage::Auto, SpeechTask::TranslateToEnglish, 4);
         assert_eq!(whisper_lang_for(&auto_translated), Some("auto"));
         assert_eq!(auto_translated.iter().filter(|a| a.as_str() == "-tr").count(), 1);
+    }
+
+    #[test]
+    fn whisper_cli_timings_parse_load_inference_and_serialize_numeric_only() {
+        let stderr = "\
+whisper_print_timings:        load time =    123.45 ms
+whisper_print_timings:      sample time =      1.20 ms /     1 runs
+whisper_print_timings:        mel time =      2.00 ms
+whisper_print_timings:     encode time =     50.00 ms /     1 runs
+whisper_print_timings:     decode time =    120.00 ms /    20 runs
+whisper_print_timings:       total time =    310.00 ms
+";
+        let parsed = parse_whisper_cli_timings(stderr);
+        assert_eq!(parsed.load_ms, Some(123));
+        assert_eq!(parsed.encode_ms, Some(50));
+        assert_eq!(parsed.decode_ms, Some(120));
+        assert_eq!(parsed.total_ms, Some(310));
+        let timings = TranscriptionTimings {
+            worker: "cli".into(),
+            cold_start: true,
+            queue_ms: 0,
+            launch_ms: None,
+            model_load_ms: parsed.load_ms,
+            inference_ms: parsed.total_ms.map(|t| t.saturating_sub(parsed.load_ms.unwrap_or(0))),
+            encode_ms: parsed.encode_ms,
+            decode_ms: parsed.decode_ms,
+            worker_ms: 500,
+            fallback_from_helper: false,
+        };
+        assert_eq!(timings.inference_ms, Some(187));
+        let json = serde_json::to_string(&timings).unwrap();
+        for key in ["\"worker\":\"cli\"", "\"coldStart\":true", "\"modelLoadMs\":123", "\"inferenceMs\":187", "\"fallbackFromHelper\":false"] {
+            assert!(json.contains(key), "missing {key} in {json}");
+        }
+        assert!(!json.contains("/tmp"), "{json}");
+        // Missing or malformed lines leave fields unknown rather than inventing numbers.
+        assert_eq!(parse_whisper_cli_timings("no timings here\nload time = nope ms\n"), WhisperCliTimings::default());
     }
 
     #[test]
