@@ -301,6 +301,65 @@ pub fn plan_insertion(ctx: InsertionContext) -> InsertionPlan {
     }
 }
 
+/// Pure routing decision for a completed render, matching native macOS `DeliveryPolicy.swift`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeliveryRoute {
+    OpenReview { run_rewrite: bool },
+    DirectDeliver { text: String, has_warning: bool },
+    CopyOnlyNoFocusSteal { text: String, reason: String },
+}
+
+pub fn decide_delivery_route(
+    wants_rewrite: bool,
+    status: crate::render::RenderStatus,
+    has_errors: bool,
+    has_warnings: bool,
+    original_text: &str,
+    rendered_text: &str,
+    first_error: Option<&str>,
+    output_mode: crate::lang::OutputMode,
+) -> DeliveryRoute {
+    if status == crate::render::RenderStatus::Failed || has_errors {
+        let reason = first_error
+            .unwrap_or("Rendering failed. Transcript copied; review in Afterquill if needed.")
+            .to_string();
+        return DeliveryRoute::CopyOnlyNoFocusSteal {
+            text: original_text.to_string(),
+            reason,
+        };
+    }
+    if wants_rewrite && output_mode == crate::lang::OutputMode::Plain {
+        return DeliveryRoute::OpenReview { run_rewrite: true };
+    }
+    match status {
+        crate::render::RenderStatus::Rendered => DeliveryRoute::DirectDeliver {
+            text: rendered_text.to_string(),
+            has_warning: has_warnings,
+        },
+        crate::render::RenderStatus::NeedsReview | crate::render::RenderStatus::Failed => {
+            DeliveryRoute::DirectDeliver {
+                text: rendered_text.to_string(),
+                has_warning: true,
+            }
+        }
+    }
+}
+
+/// Derive the effective output mode from resolved preferences (mirrors native macOS).
+pub fn effective_output_mode(
+    output_mode: Option<crate::lang::OutputMode>,
+    hi_script: crate::lang::ScriptPreference,
+) -> crate::lang::OutputMode {
+    if let Some(mode) = output_mode {
+        return mode;
+    }
+    if hi_script == crate::lang::ScriptPreference::Romanized {
+        crate::lang::OutputMode::Hinglish
+    } else {
+        crate::lang::OutputMode::Plain
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -534,6 +593,90 @@ mod tests {
         assert_eq!(
             try_claim_delivery(cancelled_gate.committed, cancelled_gate.claimed, cancelled_gate.cancelled),
             Err(ClaimError::Cancelled)
+        );
+    }
+
+    #[test]
+    fn delivery_route_matches_macos_mode_and_error_rules() {
+        use crate::lang::{OutputMode, ScriptPreference};
+        use crate::render::RenderStatus;
+
+        assert_eq!(
+            effective_output_mode(Some(OutputMode::TranslateToEnglish), ScriptPreference::Romanized),
+            OutputMode::TranslateToEnglish
+        );
+        assert_eq!(
+            effective_output_mode(None, ScriptPreference::Romanized),
+            OutputMode::Hinglish
+        );
+        assert_eq!(
+            effective_output_mode(None, ScriptPreference::Native),
+            OutputMode::Plain
+        );
+
+        assert_eq!(
+            decide_delivery_route(
+                true,
+                RenderStatus::Failed,
+                true,
+                false,
+                "raw",
+                "rendered",
+                Some("boom"),
+                OutputMode::Plain,
+            ),
+            DeliveryRoute::CopyOnlyNoFocusSteal {
+                text: "raw".into(),
+                reason: "boom".into(),
+            }
+        );
+        assert_eq!(
+            decide_delivery_route(
+                true,
+                RenderStatus::Rendered,
+                false,
+                false,
+                "raw",
+                "rendered",
+                None,
+                OutputMode::Plain,
+            ),
+            DeliveryRoute::OpenReview { run_rewrite: true }
+        );
+        // Translate to English and Hinglish deliver directly without hijacking into Review.
+        for mode in [OutputMode::TranslateToEnglish, OutputMode::Hinglish] {
+            assert_eq!(
+                decide_delivery_route(
+                    true,
+                    RenderStatus::Rendered,
+                    false,
+                    false,
+                    "raw",
+                    "rendered",
+                    None,
+                    mode,
+                ),
+                DeliveryRoute::DirectDeliver {
+                    text: "rendered".into(),
+                    has_warning: false,
+                }
+            );
+        }
+        assert_eq!(
+            decide_delivery_route(
+                false,
+                RenderStatus::NeedsReview,
+                false,
+                true,
+                "raw",
+                "rendered",
+                None,
+                OutputMode::Plain,
+            ),
+            DeliveryRoute::DirectDeliver {
+                text: "rendered".into(),
+                has_warning: true,
+            }
         );
     }
 }

@@ -29,7 +29,9 @@ use crate::workers::{
 };
 
 #[cfg(target_os = "macos")]
-use crate::workers::{WORKER_SANDBOX_PROFILE, WORKER_SANDBOX_WRAPPER};
+use crate::workers::{validate_unix_wrapper, WORKER_SANDBOX_PROFILE, WORKER_SANDBOX_WRAPPER};
+#[cfg(all(unix, not(target_os = "macos")))]
+use crate::workers::{build_linux_bwrap_args, find_linux_bwrap};
 
 pub const HELPER_BIN: &str = "hewn-whisper-helper";
 pub const HELPER_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
@@ -92,29 +94,7 @@ fn helper_stamp(path: &Path) -> Result<HelperStamp, WorkerError> {
 
 #[cfg(target_os = "macos")]
 fn validate_wrapper(wrapper: &Path) -> Result<(), WorkerError> {
-    let meta = std::fs::symlink_metadata(wrapper).map_err(|e| {
-        WorkerError::Isolation(format!(
-            "OS sandbox wrapper {} is unavailable ({e}); refusing to start an unsandboxed speech helper",
-            wrapper.display()
-        ))
-    })?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(WorkerError::Isolation(format!(
-            "OS sandbox wrapper {} is not a regular file; refusing to start an unsandboxed speech helper",
-            wrapper.display()
-        )));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o111 == 0 {
-            return Err(WorkerError::Isolation(format!(
-                "OS sandbox wrapper {} is not executable; refusing to start an unsandboxed speech helper",
-                wrapper.display()
-            )));
-        }
-    }
-    Ok(())
+    validate_unix_wrapper(wrapper, false)
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -175,13 +155,26 @@ fn sanitize_language_label(raw: &str) -> Option<String> {
     }
 }
 
+enum HelperChild {
+    #[cfg(not(target_os = "windows"))]
+    Std {
+        child: Child,
+        stdin: ChildStdin,
+    },
+    #[cfg(target_os = "windows")]
+    Win {
+        process: crate::windows_sandbox::SandboxedWindowsProcess,
+        stdin: std::fs::File,
+    },
+}
+
 struct HelperProcess {
-    child: Child,
-    stdin: ChildStdin,
+    child: HelperChild,
     rx: Receiver<String>,
     reader: Option<JoinHandle<()>>,
     model: ModelIdentity,
     helper: HelperStamp,
+    tmp_dir: Option<PathBuf>,
     loaded: bool,
     next_id: u64,
     last_used: Instant,
@@ -190,10 +183,14 @@ struct HelperProcess {
 }
 
 impl HelperProcess {
-    fn spawn(helper_bin: &Path, model: ModelIdentity) -> Result<Self, WorkerError> {
-        #[cfg(not(target_os = "macos"))]
+    fn spawn(
+        helper_bin: &Path,
+        model: ModelIdentity,
+        tmp_dir: Option<&Path>,
+    ) -> Result<Self, WorkerError> {
+        #[cfg(not(any(unix, target_os = "windows")))]
         {
-            let _ = (helper_bin, model);
+            let _ = (helper_bin, model, tmp_dir);
             Err(WorkerError::Isolation(
                 "OS network isolation for the warm speech helper is not implemented on this platform build, so the helper was not started. Nothing was sent anywhere."
                     .into(),
@@ -248,12 +245,131 @@ impl HelperProcess {
                 })
                 .ok();
             Ok(Self {
-                child,
-                stdin,
+                child: HelperChild::Std { child, stdin },
                 rx,
                 reader,
                 model,
                 helper,
+                tmp_dir: tmp_dir.map(Path::to_path_buf),
+                loaded: false,
+                next_id: 1,
+                last_used: Instant::now(),
+                model_load_ms: 0,
+                spawn_ms,
+            })
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let helper = helper_stamp(helper_bin)?;
+            let wrapper = find_linux_bwrap()?;
+            let mut read_paths: Vec<&Path> = vec![model.path.as_path()];
+            if let Some(dir) = tmp_dir {
+                read_paths.push(dir);
+            }
+            let bwrap_args = build_linux_bwrap_args(helper_bin, &read_paths);
+            let started = Instant::now();
+            let mut command = Command::new(&wrapper);
+            command
+                .args(&bwrap_args)
+                .arg(helper_bin)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("LC_ALL", "C")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            let mut child = command.spawn().map_err(|e| {
+                WorkerError::Isolation(format!(
+                    "could not start bubblewrap-isolated speech helper ({e}); the helper was not started"
+                ))
+            })?;
+            let spawn_ms = started.elapsed().as_millis() as u64;
+            let stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| WorkerError::Spawn("speech helper stdin unavailable".into()))?;
+            let stdout = child
+                .stdout
+                .take()
+                .ok_or_else(|| WorkerError::Spawn("speech helper stdout unavailable".into()))?;
+            let (tx, rx) = mpsc::channel::<String>();
+            let reader = thread::Builder::new()
+                .name("hewn-helper-reader".into())
+                .spawn(move || {
+                    let reader = BufReader::new(stdout);
+                    for line in reader.lines() {
+                        match line {
+                            Ok(line) => {
+                                if tx.send(line).is_err() {
+                                    break;
+                                }
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                })
+                .ok();
+            Ok(Self {
+                child: HelperChild::Std { child, stdin },
+                rx,
+                reader,
+                model,
+                helper,
+                tmp_dir: tmp_dir.map(Path::to_path_buf),
+                loaded: false,
+                next_id: 1,
+                last_used: Instant::now(),
+                model_load_ms: 0,
+                spawn_ms,
+            })
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let helper = helper_stamp(helper_bin)?;
+            let mut read_paths: Vec<&Path> = vec![model.path.as_path()];
+            if let Some(dir) = tmp_dir {
+                read_paths.push(dir);
+            }
+            let started = Instant::now();
+            let mut process = crate::windows_sandbox::SandboxedWindowsProcess::spawn(
+                helper_bin,
+                &[],
+                &read_paths,
+                true,
+            )?;
+            let spawn_ms = started.elapsed().as_millis() as u64;
+            let stdin = process
+                .stdin
+                .take()
+                .ok_or_else(|| WorkerError::Spawn("speech helper stdin unavailable".into()))?;
+            let stdout = process
+                .stdout
+                .take()
+                .ok_or_else(|| WorkerError::Spawn("speech helper stdout unavailable".into()))?;
+            let (tx, rx) = mpsc::channel::<String>();
+            let reader = thread::Builder::new()
+                .name("hewn-helper-reader".into())
+                .spawn(move || {
+                    let reader = BufReader::new(stdout);
+                    for line in reader.lines() {
+                        match line {
+                            Ok(line) => {
+                                if tx.send(line).is_err() {
+                                    break;
+                                }
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                })
+                .ok();
+            Ok(Self {
+                child: HelperChild::Win { process, stdin },
+                rx,
+                reader,
+                model,
+                helper,
+                tmp_dir: tmp_dir.map(Path::to_path_buf),
                 loaded: false,
                 next_id: 1,
                 last_used: Instant::now(),
@@ -264,8 +380,17 @@ impl HelperProcess {
     }
 
     fn stop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        match &mut self.child {
+            #[cfg(not(target_os = "windows"))]
+            HelperChild::Std { child, .. } => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            #[cfg(target_os = "windows")]
+            HelperChild::Win { process, .. } => {
+                process.terminate();
+            }
+        }
         if let Some(handle) = self.reader.take() {
             let _ = handle.join();
         }
@@ -276,7 +401,12 @@ impl HelperProcess {
     }
 
     fn is_alive(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+        match &mut self.child {
+            #[cfg(not(target_os = "windows"))]
+            HelperChild::Std { child, .. } => matches!(child.try_wait(), Ok(None)),
+            #[cfg(target_os = "windows")]
+            HelperChild::Win { process, .. } => process.try_wait_exit_code().is_none(),
+        }
     }
 
     fn helper_matches(&self, helper: &HelperStamp) -> bool {
@@ -293,13 +423,20 @@ impl HelperProcess {
         let mut line =
             serde_json::to_string(value).map_err(|e| WorkerError::InvalidOutput(e.to_string()))?;
         line.push('\n');
-        self.stdin
-            .write_all(line.as_bytes())
-            .and_then(|_| self.stdin.flush())
-            .map_err(|e| WorkerError::Failed {
-                status: "helper_write".into(),
-                stderr: e.to_string(),
-            })
+        let res = match &mut self.child {
+            #[cfg(not(target_os = "windows"))]
+            HelperChild::Std { stdin, .. } => {
+                stdin.write_all(line.as_bytes()).and_then(|_| stdin.flush())
+            }
+            #[cfg(target_os = "windows")]
+            HelperChild::Win { stdin, .. } => {
+                stdin.write_all(line.as_bytes()).and_then(|_| stdin.flush())
+            }
+        };
+        res.map_err(|e| WorkerError::Failed {
+            status: "helper_write".into(),
+            stderr: e.to_string(),
+        })
     }
 
     fn ensure_loaded(
@@ -427,6 +564,7 @@ fn prepare_locked(
     slot: &mut Option<HelperProcess>,
     helper_bin: &Path,
     model: &ModelIdentity,
+    tmp_dir: Option<&Path>,
     idle_timeout: Duration,
     deadline: Instant,
     cancel: &AtomicBool,
@@ -442,9 +580,15 @@ fn prepare_locked(
     };
     if let Some(proc) = slot.as_mut() {
         let expired = proc.last_used.elapsed() >= idle_timeout;
+        let tmp_matches = match (proc.tmp_dir.as_deref(), tmp_dir) {
+            (Some(existing), Some(requested)) => existing == requested,
+            (None, Some(_)) => false,
+            _ => true,
+        };
         let matches = proc.loaded
             && &proc.model == model
             && proc.helper_matches(&helper)
+            && tmp_matches
             && proc.is_alive();
         if matches && !expired {
             proc.last_used = Instant::now();
@@ -464,7 +608,7 @@ fn prepare_locked(
     if Instant::now() >= deadline {
         return Err(WorkerError::TimedOut);
     }
-    let mut proc = HelperProcess::spawn(helper_bin, model.clone())?;
+    let mut proc = HelperProcess::spawn(helper_bin, model.clone(), tmp_dir)?;
     let launch_ms = proc.spawn_ms;
     match proc.ensure_loaded(deadline, cancel) {
         Ok(model_load_ms) => {
@@ -487,6 +631,7 @@ struct Inner {
     slot: Mutex<Option<HelperProcess>>,
     shutdown: AtomicBool,
     idle_timeout: Duration,
+    temp_dir: Option<PathBuf>,
 }
 
 pub struct WarmSpeechManager {
@@ -503,10 +648,19 @@ pub struct HelperPrepareReport {
 
 impl WarmSpeechManager {
     pub fn new(idle_timeout: Duration) -> Self {
+        Self::with_temp_dir_opt(idle_timeout, None)
+    }
+
+    pub fn with_temp_dir(idle_timeout: Duration, temp_dir: PathBuf) -> Self {
+        Self::with_temp_dir_opt(idle_timeout, Some(temp_dir))
+    }
+
+    fn with_temp_dir_opt(idle_timeout: Duration, temp_dir: Option<PathBuf>) -> Self {
         let inner = Arc::new(Inner {
             slot: Mutex::new(None),
             shutdown: AtomicBool::new(false),
             idle_timeout,
+            temp_dir,
         });
         spawn_idle_monitor(Arc::downgrade(&inner));
         Self { inner }
@@ -560,6 +714,7 @@ impl WarmSpeechManager {
             &mut guard,
             helper_bin,
             &model,
+            self.inner.temp_dir.as_deref(),
             self.inner.idle_timeout,
             deadline,
             cancel,
@@ -602,10 +757,16 @@ impl WarmSpeechManager {
         };
         let mut guard = lock_slot(&self.inner.slot, deadline, cancel)?;
         let queue_ms = started.elapsed().as_millis() as u64;
+        let tmp_dir_owned = self
+            .inner
+            .temp_dir
+            .clone()
+            .or_else(|| wav_path.parent().map(Path::to_path_buf));
         let outcome = prepare_locked(
             &mut guard,
             helper_bin,
             &model,
+            tmp_dir_owned.as_deref(),
             self.inner.idle_timeout,
             deadline,
             cancel,
@@ -912,8 +1073,8 @@ mod tests {
     }
 
     #[test]
-    fn helper_spawn_fails_closed_when_os_isolation_is_unavailable_on_linux() {
-        #[cfg(not(target_os = "macos"))]
+    fn helper_spawn_uses_os_isolation_or_fails_closed() {
+        #[cfg(not(any(target_os = "macos", all(unix, not(target_os = "macos")), target_os = "windows")))]
         {
             let model = ModelIdentity {
                 id: "m".into(),
@@ -921,34 +1082,73 @@ mod tests {
                 len: 1,
                 modified: None,
             };
-            let err = HelperProcess::spawn(Path::new("/bin/true"), model);
+            let err = HelperProcess::spawn(Path::new("/bin/true"), model, None);
             assert!(
                 matches!(err, Err(WorkerError::Isolation(_))),
-                "helper spawn must fail closed on non-macOS"
+                "helper spawn must fail closed without OS isolation"
             );
-            let manager = WarmSpeechManager::new(Duration::from_millis(50));
-            let cancel = AtomicBool::new(false);
-            let err = transcribe_speech(
-                Path::new("/bin/true"),
-                Some(Path::new("/bin/true")),
-                Some(&manager),
-                "m",
-                Path::new("/tmp/m.bin"),
-                Path::new("/tmp/a.wav"),
-                SpokenLanguage::Auto,
-                SpeechTask::Transcribe,
-                Duration::from_millis(100),
-                &cancel,
-            )
-            .unwrap_err();
-            // Model identity fails before spawn because the fixture file is absent; this is
-            // still fail-closed and never starts an unsandboxed helper.
-            assert!(matches!(
-                err,
-                WorkerError::NotAvailable(_) | WorkerError::Isolation(_)
-            ));
-            manager.shutdown();
         }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if find_linux_bwrap().is_ok() {
+                let dir = std::env::temp_dir().join(format!("hewn-helper-bwrap-{}", std::process::id()));
+                let tmp_dir = dir.join("tmp");
+                std::fs::create_dir_all(&tmp_dir).unwrap();
+                let model_path = dir.join("model.bin");
+                std::fs::write(&model_path, b"model").unwrap();
+                let wav_path = tmp_dir.join("capture.wav");
+                std::fs::write(&wav_path, b"wav").unwrap();
+                let script = dir.join("mock-helper");
+                std::fs::write(
+                    &script,
+                    "#!/usr/bin/env python3\nimport json, sys, os\nfor line in sys.stdin:\n    r = json.loads(line)\n    if r['type'] == 'load':\n        ok = os.path.isfile(r['model'])\n        print(json.dumps({'type':'ready','id':r['id'],'ok':ok,'modelLoadMs':7}), flush=True)\n    elif r['type'] == 'transcribe':\n        ok = os.path.isfile(r['wav'])\n        print(json.dumps({'type':'result','id':r['id'],'ok':ok,'text':'hello from bwrap','detectedLanguage':'en','timings':{'inferenceMs':9}}), flush=True)\n",
+                )
+                .unwrap();
+                std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let manager = WarmSpeechManager::with_temp_dir(Duration::from_secs(10), tmp_dir.clone());
+                let cancel = AtomicBool::new(false);
+                let out = manager
+                    .transcribe(
+                        &script,
+                        "m",
+                        &model_path,
+                        &wav_path,
+                        SpokenLanguage::Auto,
+                        SpeechTask::Transcribe,
+                        2,
+                        Duration::from_secs(5),
+                        &cancel,
+                    )
+                    .expect("bwrap helper transcribe");
+                assert_eq!(out.text, "hello from bwrap");
+                assert_eq!(out.detected_language.as_deref(), Some("en"));
+                assert_eq!(out.timings.worker, "helper");
+                assert!(out.timings.cold_start);
+                manager.shutdown();
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+        let manager = WarmSpeechManager::new(Duration::from_millis(50));
+        let cancel = AtomicBool::new(false);
+        let err = transcribe_speech(
+            Path::new("/bin/true"),
+            Some(Path::new("/bin/true")),
+            Some(&manager),
+            "m",
+            Path::new("/tmp/m.bin"),
+            Path::new("/tmp/a.wav"),
+            SpokenLanguage::Auto,
+            SpeechTask::Transcribe,
+            Duration::from_millis(100),
+            &cancel,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            WorkerError::NotAvailable(_) | WorkerError::Isolation(_) | WorkerError::InvalidOutput(_)
+        ));
+        manager.shutdown();
     }
 
     #[test]

@@ -5,9 +5,12 @@
 pub mod catalog;
 pub mod download;
 pub mod gguf;
+pub mod latency;
 pub mod models;
 pub mod paths;
 pub mod speech_helper;
 pub mod store;
 pub mod temp;
+#[cfg(target_os = "windows")]
+pub mod windows_sandbox;
 pub mod workers;
