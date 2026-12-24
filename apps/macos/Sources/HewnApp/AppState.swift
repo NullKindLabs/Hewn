@@ -889,11 +889,11 @@ final class AppState: ObservableObject {
             func applyMetrics(_ metrics: TranscriptionMetrics) {
                 trace?.apply(metrics)
             }
-            func recordLatency(outcome: String) {
+            @MainActor func recordLatency(outcome: String) {
                 guard let trace, self.appSettings.latencyDiagnostics else { return }
                 LatencyLogWriter.append(trace.record(outcome: outcome), dataDir: self.dataDir)
             }
-            func finishLatency(outcome: String, confirmationAt: TimeInterval) {
+            @MainActor func finishLatency(outcome: String, confirmationAt: TimeInterval) {
                 guard trace != nil else { return }
                 if trace?.confirmationAt == nil {
                     trace?.confirmationAt = confirmationAt
