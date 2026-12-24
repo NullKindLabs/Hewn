@@ -107,7 +107,7 @@ struct SetupView: View {
                     .font(.system(size: 32, weight: .semibold))
                     .tracking(-0.6)
 
-                Text("Hold Option in any app, speak, and release. Hewn transcribes locally on this Mac and inserts text at your cursor with no cloud calls.")
+                Text("Hold Option in any app, speak, and release. Double-tap Option for hands-free. Hewn transcribes locally on this Mac and inserts text at your cursor with no cloud calls.")
                     .font(.system(size: 14.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -128,9 +128,9 @@ struct SetupView: View {
                     HStack(spacing: 10) {
                         KeyCap(text: "⌥ Option")
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Hold to talk")
+                            Text("Hold to talk · double-tap hands-free")
                                 .font(.system(size: 13, weight: .semibold))
-                            Text("Release to paste · Esc cancels")
+                            Text("Release to paste · tap again or Esc cancels")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(.secondary)
                         }
@@ -184,7 +184,7 @@ struct SetupView: View {
             permissionRow(
                 icon: "keyboard.fill",
                 title: "Input Monitoring",
-                detail: "Lets Hewn detect holding and releasing Option alone in other apps. Option key combinations pass through untouched.",
+                detail: "Lets Hewn detect holding, releasing or double-tapping Option alone in other apps. Option key combinations pass through untouched.",
                 statusText: state.permissions.inputMonitoring ? "Granted" : "Off",
                 tone: state.permissions.inputMonitoring ? .ok : .warn,
                 primaryTitle: state.permissions.inputMonitoring ? nil : "Enable Option shortcut",
@@ -283,7 +283,7 @@ struct SetupView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Ready to dictate")
                     .font(.system(size: 26, weight: .semibold))
-                Text("Place your cursor in TextEdit, Notes, or any text field. Hold Option, speak, and release.")
+                Text("Place your cursor in TextEdit, Notes, or any text field. Hold Option, speak, and release. Or double-tap Option for hands-free and tap once more to finish.")
                     .foregroundStyle(.secondary)
             }
 
@@ -293,7 +293,7 @@ struct SetupView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Hold to speak · Release to paste")
                             .font(.system(size: 14, weight: .semibold))
-                        Text("Press Esc while recording or transcribing to cancel.")
+                        Text("Double-tap Option for hands-free. One clean tap finishes; Esc cancels.")
                             .font(.system(size: 12.5))
                             .foregroundStyle(.secondary)
                     }

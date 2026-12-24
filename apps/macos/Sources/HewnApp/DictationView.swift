@@ -10,6 +10,13 @@ struct DictationView: View {
                 shortcutHero
                 if let receipt = state.activeSession?.receipt {
                     receiptBanner(receipt)
+                } else if let session = state.activeSession,
+                          session.stage == .error,
+                          let message = session.errorMessage,
+                          !message.isEmpty {
+                    sessionNotice(message)
+                } else if state.activeSession?.stage == .cancelled {
+                    sessionNotice("Dictation cancelled. Nothing was inserted or saved.")
                 }
                 statusGrid
                 typedTester
@@ -29,9 +36,10 @@ struct DictationView: View {
                 Text("Dictation")
                     .font(.system(size: 28, weight: .semibold))
                     .tracking(-0.5)
-                Text("Hold Option, speak, and release to paste locally at your cursor.")
+                Text("Hold Option, speak, and release to paste locally at your cursor. Double-tap Option for hands-free.")
                     .font(.system(size: 14))
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
             if state.activeSession != nil {
@@ -55,15 +63,19 @@ struct DictationView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 8) {
                         KeyCap(text: "⌥ Option")
-                        Text(state.activeSession?.stage == .recording ? "Listening…" : "Hold to talk")
+                        Text(heroTitle)
                             .font(.system(size: 15, weight: .semibold))
                         if !state.hotkeyActive {
                             StatusBadge(text: "Inactive", tone: .warn)
                         }
+                        if state.isHandsFreeRecording {
+                            StatusBadge(text: "Hands-free", tone: .accent)
+                        }
                     }
-                    Text("Release Option to transcribe and paste. Press Esc or any Option combo to cancel.")
+                    Text("Hold Option, speak, and release to paste. Double-tap Option for hands-free; one clean Option tap or Esc finishes or cancels.")
                         .font(.system(size: 12.5))
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Spacer()
@@ -78,6 +90,31 @@ struct DictationView: View {
                     HewnPrimaryButton("Start dictation") {
                         state.startDictation(triggerMode: "toggle")
                     }
+                }
+            }
+        }
+    }
+
+    private var heroTitle: String {
+        guard state.activeSession?.stage == .recording else { return "Hold to talk" }
+        return state.isHandsFreeRecording ? "Hands-free listening…" : "Listening…"
+    }
+
+    private func sessionNotice(_ message: String) -> some View {
+        GlassCard(cornerRadius: 12) {
+            HStack(alignment: .top, spacing: 12) {
+                StatusBadge(text: "Dictation", tone: .warn)
+                Text(message)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                if state.settingsTab != .privacy {
+                    Button("Open Privacy") {
+                        state.settingsTab = .privacy
+                        state.destination = .settings
+                    }
+                    .controlSize(.small)
                 }
             }
         }
@@ -180,7 +217,7 @@ struct DictationView: View {
                 Divider().opacity(0.45)
                 statusRow(
                     title: "Option shortcut",
-                    value: state.hotkeyActive ? "Global hold-Option listener running." : "Allow Input Monitoring to detect Option in other apps.",
+                    value: state.hotkeyActive ? "Global hold and double-tap listener running." : "Allow Input Monitoring to detect Option in other apps.",
                     badge: state.hotkeyActive ? ("Active", .ok) : ("Inactive", .warn),
                     actionTitle: state.hotkeyActive ? nil : "Enable",
                     action: { state.enableOptionShortcut() }

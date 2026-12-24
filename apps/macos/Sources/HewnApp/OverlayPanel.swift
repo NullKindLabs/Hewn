@@ -1,8 +1,10 @@
 import AppKit
 import SwiftUI
 
-/// Borderless, transparent, non-activating floating NSPanel for the Pixel Swarm recording HUD.
-/// Uses real behind-window `NSVisualEffectView` glass clipped to a continuous pill — NO square plate!
+/// Small bottom-centered, click-through, non-activating capsule shown only while a shortcut
+/// dictation is actively capturing (held Option or locked hands-free). It never becomes key,
+/// never shows text, receipts, checkmarks or errors, and is hidden synchronously on release,
+/// Escape, chord, capture loss, limit, timeout or cancellation.
 @MainActor
 final class OverlayPanelController {
     private var panel: NSPanel?
@@ -34,7 +36,7 @@ final class OverlayPanelController {
     private func ensurePanel() -> NSPanel {
         if let panel { return panel }
         let p = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 84),
+            contentRect: NSRect(x: 0, y: 0, width: 64, height: 26),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -44,12 +46,16 @@ final class OverlayPanelController {
         p.hasShadow = true
         p.ignoresMouseEvents = true
         p.level = .floating
-        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         p.hidesOnDeactivate = false
         p.isMovable = false
+        p.isReleasedWhenClosed = false
+        p.becomesKeyOnlyIfNeeded = true
+        p.animationBehavior = .none
         p.appearance = state.effectiveNSAppearance
 
-        let host = NSHostingView(rootView: OverlayHUDView(state: state))
+        let host = NSHostingView(rootView: RecordingIndicatorView(state: state))
+        host.frame = NSRect(x: 0, y: 0, width: 64, height: 26)
         host.wantsLayer = true
         host.layer?.backgroundColor = NSColor.clear.cgColor
         p.contentView = host
@@ -66,194 +72,74 @@ final class OverlayPanelController {
     }
 }
 
-struct OverlayHUDView: View {
+/// 64 × 26 pt dark capsule around the approved 62 × 24 continuous two-stroke wave. The wave
+/// is voiced by the smoothed local RMS level: current sample drives the center, a ~75 ms
+/// delayed sample drives the shoulders. Reduce Motion draws the approved static shape.
+struct RecordingIndicatorView: View {
     @ObservedObject var state: AppState
 
     var body: some View {
-        let content = hudContent
-        HStack(spacing: 14) {
-            PixelSwarmView(
-                mode: content.mode,
-                reduceMotion: state.effectiveReduceMotion,
-                size: 36
-            )
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(content.title)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(content.titleColor)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                if let hint = content.hint {
-                    // Never clamp unconfirmed-paste instructions so duplicate pastes are avoided!
-                    Text(hint)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
-            Spacer(minLength: 4)
-
-            if let badge = content.trailingKeys {
-                HStack(spacing: 3) {
-                    ForEach(badge, id: \.self) { k in
-                        KeyCap(text: k)
+        ZStack {
+            Capsule(style: .continuous)
+                .fill(Color(red: 12.0 / 255.0, green: 13.0 / 255.0, blue: 16.0 / 255.0)) // #0C0D10
+            Capsule(style: .continuous)
+                .strokeBorder(Color.white.opacity(0.25), lineWidth: 1)
+            if state.indicatorVisible {
+                let wave = state.appSettings.accent.indicatorWave
+                if state.effectiveReduceMotion {
+                    waveCanvas(sample: .staticShape, wave: wave)
+                } else {
+                    TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !state.indicatorVisible)) { _ in
+                        waveCanvas(
+                            sample: state.indicatorSample(at: ProcessInfo.processInfo.systemUptime),
+                            wave: wave
+                        )
                     }
                 }
             }
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
-        .frame(maxWidth: 400, minHeight: 62)
-        .background(
-            VisualEffectView(
-                material: .hudWindow,
-                blendingMode: .behindWindow,
-                state: .active,
-                cornerRadius: 24,
-                appearance: state.effectiveNSAppearance
-            )
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.9)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .padding(10)
-        .preferredColorScheme(state.effectiveColorScheme)
+        .frame(width: 64, height: 26)
+        .accessibilityHidden(true)
     }
 
-    private struct HUDContent {
-        var mode: PixelSwarmView.Mode
-        var title: String
-        var hint: String?
-        var titleColor: Color
-        var trailingKeys: [String]?
+    private func waveCanvas(sample: IndicatorSample, wave: Color) -> some View {
+        Canvas { context, size in
+            let path = IndicatorWaveShape.path(sample: sample, in: size)
+            context.stroke(
+                path,
+                with: .color(wave),
+                style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round)
+            )
+        }
+        .frame(width: 62, height: 24)
     }
+}
 
-    private var hudContent: HUDContent {
-        guard let session = state.activeSession else {
-            return HUDContent(
-                mode: .idle,
-                title: "Hewn",
-                hint: "Hold ⌥ Option in any text field.",
-                titleColor: .primary,
-                trailingKeys: ["⌥"]
-            )
+enum IndicatorWaveShape {
+    /// Continuous line with two rising strokes inspired by the folded-wave Hewn mark. Path
+    /// coordinates follow the approved 62 × 24 prototype with a 2.2 pt round stroke.
+    static func path(sample: IndicatorSample, in size: CGSize) -> Path {
+        let scale = min(size.width / 62.0, size.height / 24.0)
+        let ox = (size.width - 62.0 * scale) / 2.0
+        let oy = (size.height - 24.0 * scale) / 2.0
+        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: ox + x * scale, y: oy + y * scale)
         }
+        let a = CGFloat(1.0 + 6.0 * sample.delayed)
+        let b = CGFloat(1.0 + 7.0 * sample.current)
+        let top = 12.0 - a
+        let low = 12.0 + b
 
-        switch session.stage {
-        case .idle:
-            return HUDContent(
-                mode: .idle,
-                title: "Hewn",
-                hint: "Hold ⌥ Option in any text field.",
-                titleColor: .primary,
-                trailingKeys: ["⌥"]
-            )
-        case .recording:
-            return HUDContent(
-                mode: .listening(level: state.effectiveReduceMotion ? 0 : state.audioLevel),
-                title: "Listening",
-                hint: session.triggerMode == "toggle" ? "Click Stop to transcribe · Esc cancels" : "Release ⌥ Option to transcribe · Esc cancels",
-                titleColor: .primary,
-                trailingKeys: nil
-            )
-        case .transcribing:
-            return HUDContent(
-                mode: .resolving,
-                title: "Transcribing locally…",
-                hint: "Esc cancels",
-                titleColor: .primary,
-                trailingKeys: nil
-            )
-        case .rendering:
-            return HUDContent(
-                mode: .resolving,
-                title: "Rendering script…",
-                hint: nil,
-                titleColor: .primary,
-                trailingKeys: nil
-            )
-        case .inserting:
-            return HUDContent(
-                mode: .resolving,
-                title: "Inserting at cursor…",
-                hint: nil,
-                titleColor: .primary,
-                trailingKeys: nil
-            )
-        case .review:
-            return HUDContent(
-                mode: .copied,
-                title: "Ready for review",
-                hint: "Opened in Hewn",
-                titleColor: .primary,
-                trailingKeys: nil
-            )
-        case .ready:
-            if let receipt = session.receipt {
-                if receipt.pasted {
-                    return HUDContent(
-                        mode: .confirmedCheck,
-                        title: receipt.headline,
-                        hint: "Transcript remains on clipboard.",
-                        titleColor: Color(red: 0.34, green: 0.84, blue: 0.64),
-                        trailingKeys: nil
-                    )
-                }
-                if receipt.outcome == .unconfirmed {
-                    return HUDContent(
-                        mode: .unconfirmed,
-                        title: receipt.headline,
-                        hint: receipt.detail,
-                        titleColor: Color(red: 0.96, green: 0.72, blue: 0.28),
-                        trailingKeys: nil
-                    )
-                }
-                if receipt.copiedToClipboard {
-                    return HUDContent(
-                        mode: .copied,
-                        title: receipt.headline,
-                        hint: receipt.detail,
-                        titleColor: .primary,
-                        trailingKeys: ["⌘", "V"]
-                    )
-                }
-            }
-            return HUDContent(
-                mode: .copied,
-                title: "Ready",
-                hint: session.receipt?.detail,
-                titleColor: .primary,
-                trailingKeys: nil
-            )
-        case .error:
-            if session.receipt?.outcome == .unconfirmed {
-                return HUDContent(
-                    mode: .unconfirmed,
-                    title: session.receipt?.headline ?? "Paste not confirmed",
-                    hint: session.receipt?.detail ?? "Check the field. Paste only if text is missing.",
-                    titleColor: Color(red: 0.96, green: 0.72, blue: 0.28),
-                    trailingKeys: nil
-                )
-            }
-            return HUDContent(
-                mode: .error,
-                title: "Could not complete",
-                hint: session.errorMessage ?? session.receipt?.detail ?? "Open Hewn for details.",
-                titleColor: Color(red: 0.96, green: 0.46, blue: 0.56),
-                trailingKeys: nil
-            )
-        case .cancelled:
-            return HUDContent(
-                mode: .cancelled,
-                title: "Cancelled",
-                hint: "Nothing inserted.",
-                titleColor: .secondary,
-                trailingKeys: nil
-            )
-        }
+        var path = Path()
+        path.move(to: point(9, 12))
+        path.addLine(to: point(14, 12))
+        path.addCurve(to: point(24, top), control1: point(18, 12), control2: point(20, top))
+        path.addCurve(to: point(28, low), control1: point(27, top), control2: point(25, low))
+        // SVG smooth curve S36 (12-b) 39 (12-b): reflected first control from (25, low) about (28, low).
+        path.addCurve(to: point(39, 12 - b), control1: point(31, low), control2: point(36, 12 - b))
+        path.addCurve(to: point(43, 12 + a), control1: point(42, 12 - b), control2: point(40, 12 + a))
+        path.addCurve(to: point(51, 12), control1: point(46, 12 + a), control2: point(47, 12))
+        path.addLine(to: point(53, 12))
+        return path
     }
 }

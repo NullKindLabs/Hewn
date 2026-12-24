@@ -144,7 +144,7 @@ struct ReviewView: View {
                     Spacer()
 
                     Button("Copy") {
-                        state.copyTextExplicit(activeText)
+                        state.copyReviewText(activeText)
                     }
 
                     HewnPrimaryButton("Insert", shortcut: KeyboardShortcut(.return, modifiers: .command)) {

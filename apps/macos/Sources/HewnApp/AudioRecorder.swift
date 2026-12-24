@@ -12,8 +12,14 @@ final class AudioRecorder: @unchecked Sendable {
     private var recording = false
     private var lastLevelEmit: TimeInterval = 0
     private var currentLevel: Float = 0
+    private var lastBufferUptime: TimeInterval = 0
+    private var startedUptime: TimeInterval = 0
+    private var maxDurationNotified = false
+    private var configObserver: NSObjectProtocol?
 
     var onLevel: (@Sendable (Float) -> Void)?
+    var onCaptureLost: (@Sendable () -> Void)?
+    var onMaxDurationReached: (@Sendable () -> Void)?
 
     func isRecording() -> Bool {
         lock.lock()
@@ -27,6 +33,14 @@ final class AudioRecorder: @unchecked Sendable {
         return recording ? currentLevel : 0
     }
 
+    /// Monotonic uptime of the most recent audio buffer (or recording start before the first
+    /// buffer). Used by AppState to detect a stalled capture safely.
+    func lastBufferTime() -> TimeInterval {
+        lock.lock()
+        defer { lock.unlock() }
+        return lastBufferUptime
+    }
+
     func start() throws {
         lock.lock()
         if recording {
@@ -37,6 +51,7 @@ final class AudioRecorder: @unchecked Sendable {
         samples.reserveCapacity(Int(targetSampleRate * 15))
         currentLevel = 0
         lastLevelEmit = 0
+        maxDurationNotified = false
         lock.unlock()
 
         let engine = AVAudioEngine()
@@ -74,8 +89,10 @@ final class AudioRecorder: @unchecked Sendable {
 
             let now = ProcessInfo.processInfo.systemUptime
             var emitLevel: Float?
+            var notifyMaxDuration = false
             self.lock.lock()
             if self.recording {
+                self.lastBufferUptime = now
                 let remaining = maxSamples - self.samples.count
                 if remaining > 0 {
                     if monoSamples.count <= remaining {
@@ -83,6 +100,10 @@ final class AudioRecorder: @unchecked Sendable {
                     } else {
                         self.samples.append(contentsOf: monoSamples[0..<remaining])
                     }
+                }
+                if self.samples.count >= maxSamples && !self.maxDurationNotified {
+                    self.maxDurationNotified = true
+                    notifyMaxDuration = true
                 }
                 self.currentLevel = normalized
                 if now - self.lastLevelEmit >= 0.05 {
@@ -95,13 +116,39 @@ final class AudioRecorder: @unchecked Sendable {
             if let emitLevel {
                 self.onLevel?(emitLevel)
             }
+            if notifyMaxDuration {
+                DispatchQueue.main.async { [weak self] in
+                    self?.onMaxDurationReached?()
+                }
+            }
         }
 
         engine.prepare()
         try engine.start()
 
+        let started = ProcessInfo.processInfo.systemUptime
+        let observer = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.lock.lock()
+            let wasRecording = self.recording
+            let elapsed = ProcessInfo.processInfo.systemUptime - self.startedUptime
+            self.lock.unlock()
+            // Ignore an immediate post-start notification; a real device failure stalls and is
+            // caught by the buffer watchdog instead.
+            if wasRecording && elapsed > 0.25 {
+                self.onCaptureLost?()
+            }
+        }
+
         lock.lock()
         self.engine = engine
+        self.configObserver = observer
+        self.startedUptime = started
+        self.lastBufferUptime = started
         self.recording = true
         lock.unlock()
     }
@@ -155,12 +202,17 @@ final class AudioRecorder: @unchecked Sendable {
         lock.lock()
         let eng = engine
         engine = nil
+        let obs = configObserver
+        configObserver = nil
         recording = false
         currentLevel = 0
         let captured = samples
         samples.removeAll(keepingCapacity: false)
         lock.unlock()
 
+        if let obs {
+            NotificationCenter.default.removeObserver(obs)
+        }
         if let eng {
             eng.inputNode.removeTap(onBus: 0)
             eng.stop()

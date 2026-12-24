@@ -23,6 +23,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let state = AppState()
     private var overlayController: OverlayPanelController?
     private var statusItem: NSStatusItem?
+    private var dictateMenuItem: NSMenuItem?
+    private var reviewMenuItem: NSMenuItem?
+    private var openItem: NSMenuItem?
     private weak var mainWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -32,6 +35,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         state.onOverlayChanged = { [weak self] visible in
             self?.overlayController?.setVisible(visible)
         }
+        state.onRecordingChanged = { [weak self] recording in
+            self?.updateRecordingPresentation(recording: recording)
+        }
         state.onAppearanceChanged = { [weak self] appearance in
             self?.applyAppearance(appearance)
         }
@@ -40,7 +46,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
 
         setupTrayIcon()
+        updateRecordingPresentation(recording: state.isRecording)
         applyAppearance(state.effectiveNSAppearance)
+        state.refreshIndicatorVisibility()
 
         DispatchQueue.main.async { [weak self] in
             self?.configureMainWindow()
@@ -91,11 +99,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func setupTrayIcon() {
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
             let img = makeTemplateIcon(size: NSSize(width: 18, height: 18))
             img.isTemplate = true
             button.image = img
+            button.imagePosition = .imageLeft
             button.toolTip = "Hewn — Local Dictation"
         }
 
@@ -103,14 +112,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let dictateItem = NSMenuItem(title: "Start / Stop Dictation", action: #selector(toggleDictation), keyEquivalent: "")
         dictateItem.target = self
         menu.addItem(dictateItem)
+        dictateMenuItem = dictateItem
 
         let openItem = NSMenuItem(title: "Open Hewn", action: #selector(openHewn), keyEquivalent: "")
         openItem.target = self
         menu.addItem(openItem)
+        self.openItem = openItem
 
         let reviewItem = NSMenuItem(title: "Open Review", action: #selector(openReview), keyEquivalent: "")
         reviewItem.target = self
         menu.addItem(reviewItem)
+        self.reviewMenuItem = reviewItem
 
         menu.addItem(NSMenuItem.separator())
 
@@ -120,6 +132,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         item.menu = menu
         statusItem = item
+    }
+
+    private func updateRecordingPresentation(recording: Bool) {
+        guard let button = statusItem?.button else { return }
+        if recording {
+            let title = state.isHandsFreeRecording ? " ●●" : " ●"
+            button.attributedTitle = NSAttributedString(
+                string: title,
+                attributes: [
+                    .foregroundColor: NSColor.systemRed,
+                    .font: NSFont.systemFont(ofSize: 9, weight: .bold),
+                ]
+            )
+            button.toolTip = state.isHandsFreeRecording
+                ? "Hewn — Recording hands-free"
+                : "Hewn — Recording"
+        } else {
+            button.attributedTitle = NSAttributedString(string: "")
+            button.toolTip = "Hewn — Local Dictation"
+        }
+        dictateMenuItem?.title = recording ? "Stop Dictation & Transcribe" : "Start Dictation"
     }
 
     @objc private func toggleDictation() {

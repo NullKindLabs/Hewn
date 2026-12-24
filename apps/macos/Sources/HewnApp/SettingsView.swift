@@ -62,9 +62,10 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Push-to-talk shortcut")
                             .font(.system(size: 14, weight: .semibold))
-                        Text("Hold Option on its own, speak, then release to transcribe and paste once. Option combinations cancel dictation and pass through.")
+                        Text("Hold Option on its own to talk and release to paste once. Two quick clean taps lock hands-free recording until one more clean tap finishes or Esc cancels. Option combinations pass through.")
                             .font(.system(size: 12.5))
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
                     if state.hotkeyActive {
@@ -389,7 +390,7 @@ struct SettingsView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Reduce Motion")
                                 .font(.system(size: 14, weight: .semibold))
-                            Text("Holds the Pixel Swarm steady and stops microphone amplitude updates in the recording HUD.")
+                            Text("Holds the recording indicator steady and stops microphone amplitude animation.")
                                 .font(.system(size: 12))
                                 .foregroundStyle(.secondary)
                         }

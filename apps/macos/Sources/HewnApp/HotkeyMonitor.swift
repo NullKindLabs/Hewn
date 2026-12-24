@@ -13,6 +13,8 @@ final class HotkeyMonitor: @unchecked Sendable {
     var onOptionUp: (@Sendable () -> Void)?
     var onOptionComboCancel: (@Sendable () -> Void)?
     var onEscapeCancel: (@Sendable () -> Void)?
+    var onOtherInput: (@Sendable () -> Void)?
+    var onMonitorInterrupted: (@Sendable () -> Void)?
     var isSessionActive: (@Sendable () -> Bool)?
 
     private var eventTap: CFMachPort?
@@ -39,6 +41,9 @@ final class HotkeyMonitor: @unchecked Sendable {
         let mask: CGEventMask =
             (1 << CGEventType.flagsChanged.rawValue) |
             (1 << CGEventType.keyDown.rawValue) |
+            (1 << CGEventType.leftMouseDown.rawValue) |
+            (1 << CGEventType.rightMouseDown.rawValue) |
+            (1 << CGEventType.otherMouseDown.rawValue) |
             (1 << CGEventType.tapDisabledByTimeout.rawValue) |
             (1 << CGEventType.tapDisabledByUserInput.rawValue)
 
@@ -120,10 +125,19 @@ final class HotkeyMonitor: @unchecked Sendable {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             stateLock.lock()
             let tap = eventTap
+            // Reset held state so a missed release cannot leave a stale latch armed.
+            optionHeld = false
+            optionCancelledByCombo = false
             stateLock.unlock()
             if let tap {
                 CGEvent.tapEnable(tap: tap, enable: true)
             }
+            onMonitorInterrupted?()
+            return
+        }
+
+        if type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown {
+            onOtherInput?()
             return
         }
 
@@ -156,6 +170,11 @@ final class HotkeyMonitor: @unchecked Sendable {
                     let cb = onOptionUp
                     action = { cb?() }
                 }
+            } else if !isOption && !optionHeld {
+                // A non-Option modifier or FlagsChanged while no Option press is active is
+                // "other input" for clearing a pending first tap; idle taps ignore it.
+                let cb = onOtherInput
+                action = { cb?() }
             }
             stateLock.unlock()
             action?()
@@ -163,25 +182,31 @@ final class HotkeyMonitor: @unchecked Sendable {
         }
 
         if type == .keyDown {
-            // Escape key (keyCode 53) cancels active dictation/transcription.
-            if keyCode == 53 && (isSessionActive?() == true) {
+            // Escape always reaches AppState so it can cancel capture, stop hands-free, clear a
+            // pending first tap and cancel active transcription without being swallowed.
+            if keyCode == 53 {
                 onEscapeCancel?()
                 return
             }
-            // Any other key pressed while Option is held cancels pending hold-Option dictation.
-            let isModifierOnlyKey = keyCode == 58 || keyCode == 61 // left/right Option
-            if !isModifierOnlyKey {
-                var shouldCancel = false
-                stateLock.lock()
-                if optionHeld && !optionCancelledByCombo {
-                    optionCancelledByCombo = true
-                    shouldCancel = true
-                }
-                stateLock.unlock()
-                if shouldCancel {
-                    onOptionComboCancel?()
-                }
+            // Pure modifier keyDowns are represented by flagsChanged.
+            let modifierOnly: Set<Int64> = [54, 55, 56, 57, 58, 59, 60, 61, 62, 63]
+            if modifierOnly.contains(keyCode) {
+                return
             }
+            var action: (() -> Void)?
+            stateLock.lock()
+            if optionHeld {
+                if !optionCancelledByCombo {
+                    optionCancelledByCombo = true
+                    let cb = onOptionComboCancel
+                    action = { cb?() }
+                }
+            } else {
+                let cb = onOtherInput
+                action = { cb?() }
+            }
+            stateLock.unlock()
+            action?()
         }
     }
 }
