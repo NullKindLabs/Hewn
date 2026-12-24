@@ -42,7 +42,7 @@ final class HewnBridge: @unchecked Sendable {
 
     init(dataDir: String? = nil, workerDir: String? = nil) throws {
         guard let h = hewn_init(dataDir, workerDir) else {
-            throw HewnBridgeError(message: "Failed to initialize Hewn local runtime.")
+            throw HewnBridgeError(message: "Failed to initialize Afterquill local runtime.")
         }
         self.handle = h
         let ctx = Unmanaged.passUnretained(callbackBox).toOpaque()
@@ -123,13 +123,27 @@ final class HewnBridge: @unchecked Sendable {
         try invoke("list_history")
     }
 
-    func appendHistory(text: String, appName: String?) throws -> [HistoryEntry] {
-        struct Args: Encodable { let text: String; let appName: String? }
-        return try invoke("append_history", argsData: encodeJSON(Args(text: text, appName: appName)))
+    func historyEpoch() throws -> UInt64 {
+        struct Out: Decodable { let epoch: UInt64 }
+        let out: Out = try invoke("history_epoch")
+        return out.epoch
+    }
+
+    func historyState() throws -> HistoryStateResponse {
+        try invoke("history_state")
+    }
+
+    func appendHistory(text: String, appName: String?, epoch: UInt64? = nil) throws -> [HistoryEntry] {
+        struct Args: Encodable { let text: String; let appName: String?; let epoch: UInt64? }
+        return try invoke("append_history", argsData: encodeJSON(Args(text: text, appName: appName, epoch: epoch)))
     }
 
     func clearHistory() throws -> [HistoryEntry] {
         try invoke("clear_history")
+    }
+
+    func deleteHistoryEntry(id: String) throws -> [HistoryEntry] {
+        try invoke("delete_history_entry", argsData: encodeJSON(["id": id]))
     }
 
     func resolvePreferences(appId: String?) throws -> ResolvedPreferences {
@@ -191,6 +205,15 @@ final class HewnBridge: @unchecked Sendable {
             "transcribe_wav",
             argsData: encodeJSON(Args(wavPath: path, language: language, task: task))
         )
+    }
+
+    func prepareTranscription() throws -> HelperPrepareResponse {
+        try invoke("prepare_transcription")
+    }
+
+    func releaseSpeechHelper() {
+        struct Out: Decodable { let released: Bool }
+        let _: Out? = try? invoke("release_speech_helper")
     }
 
     func rewriteText(renderedText: String, preferences: ResolvedPreferences) throws -> RewriteReview {

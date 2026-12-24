@@ -22,6 +22,13 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Brand, icon, and contract checks
+        run: node --test scripts/brand-assets.test.mjs scripts/verify-release.test.mjs
+
       - name: Core, runtime, CLI, and FFI tests
         run: cargo test --workspace
 
@@ -35,7 +42,7 @@ jobs:
 
       - name: Build native SwiftUI app (release, arm64)
         working-directory: apps/macos
-        run: swift build -c release --arch arm64
+        run: swift build -c release --arch arm64 --product Afterquill
 
   linux:
     name: Linux (core + runtime tests + web build)

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Hewn · design checkpoints (before UI implementation)</title>
+<title>Afterquill · design checkpoints (before UI implementation)</title>
 <style>
   :root { color-scheme: light; --bg:#f6edda; --surface:#fff9ee; --text:#201d19; --text2:#554c3e; --line:#8a7658; --soft:#d8c8ab; --accent:#124936; --accent-soft:#e0ede3; --attention:#942f22; --attention-soft:#f8e0d7; --mark:#f6e6c1; }
   [data-theme="dark"] { color-scheme: dark; --bg:#1c2440; --surface:#272f50; --text:#faf1df; --text2:#d2c6d4; --line:#7683b8; --soft:#3c466e; --accent:#ffd070; --accent-soft:#34395a; --attention:#ffab91; --attention-soft:#46303f; --mark:#3a3754; }
@@ -63,7 +63,7 @@
 </head>
 <body>
 <header>
-  <h1>Hewn · design checkpoints <small style="font:600 13px/1.4 -apple-system, sans-serif; vertical-align:middle; border:1px solid #8a7658; border-radius:999px; padding:3px 9px;">ARCHIVED · superseded</small></h1>
+  <h1>Afterquill · design checkpoints <small style="font:600 13px/1.4 -apple-system, sans-serif; vertical-align:middle; border:1px solid #8a7658; border-radius:999px; padding:3px 9px;">ARCHIVED · superseded</small></h1>
   <p><strong>Historical record:</strong> these sketches document the initial Ardia-inspired warm daylight / indigo dusk checkpoint. The current plan and UI use an original graphite/charcoal + muted blue palette (dark default) updated in the shared workspace; see PLAN.md, apps/desktop/src/styles.css and docs/verification/contrast.txt for the current design tokens.</p>
   <p>Low-fidelity sketches made before UI implementation, covering the welcome screen, overlay, language settings and review window in both themes. Ardia-informed warm daylight and indigo dusk tokens; original single ink stroke as the signature detail.</p>
   <div class="themes" role="group" aria-label="Theme">
@@ -76,14 +76,14 @@
     <header><h2>1 · Welcome / first run</h2><p>One action per step. Copy left, original landscape art right. Ink stroke traces hills and settles into an underline. “Speech and rewrites run on this device” sits beside the download.</p></header>
     <div class="grid2">
       <div class="frame">
-        <div class="row"><strong>Hewn</strong><span class="grow"></span><span class="pill ok">1 Welcome</span><span class="pill">2 Permissions</span><span class="pill">3 Model</span><span class="pill">4 Try it</span></div>
+        <div class="row"><strong>Afterquill</strong><span class="grow"></span><span class="pill ok">1 Welcome</span><span class="pill">2 Permissions</span><span class="pill">3 Model</span><span class="pill">4 Try it</span></div>
         <div class="row grow" style="align-items:center; gap:14px;">
           <div class="grow">
             <div class="bar t" style="width:88%"></div>
             <div class="bar t" style="width:64%; margin-top:6px"></div>
             <div class="bar m" style="margin-top:12px"></div>
             <div class="bar m" style="width:70%"></div>
-            <div class="row" style="margin-top:12px"><span class="btn primary">Set up Hewn</span><span class="btn" style="border-color:transparent;background:transparent">I’ll set it up later</span></div>
+            <div class="row" style="margin-top:12px"><span class="btn primary">Set up Afterquill</span><span class="btn" style="border-color:transparent;background:transparent">I’ll set it up later</span></div>
           </div>
           <div class="art" aria-hidden="true">
             <svg viewBox="0 0 300 170" preserveAspectRatio="none">
@@ -118,7 +118,7 @@
       </div>
       <div class="frame">
         <div class="overlay copy">
-          <div class="row"><span class="pill warn">⌘ V</span><div><strong style="font-size:13px">Copied — press ⌘V to paste</strong><div class="annot">The destination changed during dictation, so Hewn did not paste into the new target. Ring shows ⌘V.</div></div></div>
+          <div class="row"><span class="pill warn">⌘ V</span><div><strong style="font-size:13px">Copied — press ⌘V to paste</strong><div class="annot">The destination changed during dictation, so Afterquill did not paste into the new target. Ring shows ⌘V.</div></div></div>
         </div>
         <div class="overlay ready" style="margin-top:8px">
           <div class="row"><span class="pill ok">✓</span><div><strong style="font-size:13px">Inserted at the cursor</strong><div class="annot">Pasted once into the original field. Previous clipboard restored when still safe.</div></div></div>
@@ -167,7 +167,7 @@
     <header><h2>4 · Review window</h2><p>Reading column gets most of the window on a solid surface. Original / Rendered / Rewrite tabs; Original stays immutable. Per-session script switches sit above the tabs. Rewrite hunks show inline del/ins marks and have their own accept toggles. Stable footer: Cancel · Insert original · Copy · Insert.</p></header>
     <div class="grid2">
       <div class="frame wide">
-        <div class="row"><strong>Hewn</strong><span class="pill">Review</span><span class="pill">Dictation · TextEdit</span><span class="grow"></span><span class="annot">transcription 0.62 s · render 1 ms</span></div>
+        <div class="row"><strong>Afterquill</strong><span class="pill">Review</span><span class="pill">Dictation · TextEdit</span><span class="grow"></span><span class="annot">transcription 0.62 s · render 1 ms</span></div>
         <div class="row" style="flex-wrap:wrap;align-items:flex-end">
           <div><div class="annot">HINDI OUTPUT</div><div class="row"><span class="pill">Devanagari</span><span class="pill ok">Hinglish</span></div></div>
           <div><div class="annot">KANNADA OUTPUT</div><div class="row"><span class="pill ok">Kannada</span><span class="pill">Kanglish</span></div></div>

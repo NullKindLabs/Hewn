@@ -3,7 +3,7 @@ name = "hewn-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Pure, offline Hewn core: preferences, deterministic script rendering, rewrite validation, manifests."
+description = "Pure, offline Afterquill core: preferences, deterministic script rendering, rewrite validation, manifests."
 
 [dependencies]
 serde.workspace = true

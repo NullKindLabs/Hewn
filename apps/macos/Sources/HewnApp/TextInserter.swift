@@ -105,13 +105,15 @@ enum TextInserter {
         text: String,
         target: CapturedTarget?,
         bridge: HewnBridge,
-        allowAutoPaste: Bool
+        allowAutoPaste: Bool,
+        timing: (@Sendable (DeliveryTimingMark) -> Void)? = nil
     ) -> DeliveryReceipt {
         let appName = target?.appName
 
         func fallbackCopy(_ detail: String) -> DeliveryReceipt {
             let (ok, _) = copyTextOnce(text)
             if ok {
+                timing?(.clipboardWrite)
                 return DeliveryReceipt(
                     outcome: .copied,
                     pasted: false,
@@ -129,7 +131,7 @@ enum TextInserter {
                 manualPasteRequired: true,
                 targetAppName: appName,
                 headline: "Could not copy transcript",
-                detail: "Clipboard write failed. Hewn did not retry automatically; copy manually from Dictation or Review."
+                detail: "Clipboard write failed. Afterquill did not retry automatically; copy manually from Dictation or Review."
             )
         }
 
@@ -224,9 +226,10 @@ enum TextInserter {
                 manualPasteRequired: true,
                 targetAppName: appName,
                 headline: "Could not write to clipboard",
-                detail: "Clipboard write failed. Hewn did not retry automatically; copy manually from Review."
+                detail: "Clipboard write failed. Afterquill did not retry automatically; copy manually from Review."
             )
         }
+        timing?(.clipboardWrite)
 
         // Brief settle so target apps (especially Chromium/Electron) observe the new pasteboard
         // before ⌘V is posted.
@@ -266,13 +269,14 @@ enum TextInserter {
                         manualPasteRequired: true,
                         targetAppName: appName,
                         headline: "Copied — press ⌘V to paste",
-                        detail: "Secure field detected. Hewn never auto-pastes into password fields."
+                        detail: "Secure field detected. Afterquill never auto-pastes into password fields."
                     )
                 }
             }
         }
 
         // Post ⌘V once.
+        timing?(.pasteDispatch)
         postCommandV()
 
         if pasteDecision == .verifiedPaste {

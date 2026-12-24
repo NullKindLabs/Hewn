@@ -291,7 +291,7 @@ impl RecordingController {
     pub fn start(&self) -> Result<(), String> {
         let mut guard = self.active.lock().map_err(|_| "audio state is poisoned".to_string())?;
         if guard.is_some() {
-            return Err("Hewn is already recording".into());
+            return Err("Afterquill is already recording".into());
         }
         let live = Arc::new(LiveLevel::new());
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
@@ -327,7 +327,7 @@ impl RecordingController {
             guard.take()
         };
         let Some(active) = active else {
-            return Err("Hewn is not recording".into());
+            return Err("Afterquill is not recording".into());
         };
         let _ = active.stop_tx.send(());
         active
@@ -393,7 +393,7 @@ pub fn write_wav_16k(path: &Path, samples: &[f32], source_rate: u32) -> Result<(
     }
     let file = match options.open(path) {
         Ok(f) => f,
-        // Exclusive creation failed before any file was created by Hewn: do not arm a guard that
+        // Exclusive creation failed before any file was created by Afterquill: do not arm a guard that
         // could delete a pre-existing file at this path.
         Err(e) => return Err(format!("cannot create temporary audio file: {e}")),
     };

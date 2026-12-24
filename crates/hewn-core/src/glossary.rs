@@ -37,7 +37,7 @@ impl Default for Glossary {
 pub enum GlossaryError {
     #[error("glossary file is invalid: {0}")]
     Invalid(String),
-    #[error("glossary was written by a newer Hewn version (schema {found})")]
+    #[error("glossary was written by a newer Afterquill version (schema {found})")]
     NewerSchema { found: u32 },
     #[error("glossary term must be 1 to {GLOSSARY_MAX_TERM_CHARS} characters")]
     InvalidTerm,

@@ -81,13 +81,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: apps/desktop/src-tauri/resources/worker
-          key: hewn-workers-macos-arm64-${{ hashFiles('scripts/bundle-workers.sh') }}
+          key: hewn-workers-macos-arm64-${{ hashFiles('scripts/bundle-workers.sh', 'scripts/worker-helper/**') }}
 
       - name: Build self-contained static workers (whisper.cpp + llama.cpp)
         if: steps.worker-cache.outputs.cache-hit != 'true'
         run: ./scripts/bundle-workers.sh
 
-      - name: Build ad-hoc signed Hewn.app, DMG, ZIP, and SHA-256 checksums
+      - name: Build ad-hoc signed Afterquill.app, DMG, ZIP, and SHA-256 checksums
         run: ./apps/macos/scripts/build-dmg.sh
 
       - name: Upload macOS release artifacts
@@ -95,10 +95,10 @@ jobs:
         with:
           name: macos-arm64-assets
           path: |
-            apps/macos/dist/Hewn-${{ needs.meta.outputs.version }}-macos-arm64-unsigned.dmg
-            apps/macos/dist/Hewn-${{ needs.meta.outputs.version }}-macos-arm64-unsigned.dmg.sha256
-            apps/macos/dist/Hewn-${{ needs.meta.outputs.version }}-macos-arm64-unsigned.zip
-            apps/macos/dist/Hewn-${{ needs.meta.outputs.version }}-macos-arm64-unsigned.zip.sha256
+            apps/macos/dist/Afterquill-${{ needs.meta.outputs.version }}-macos-arm64-unsigned.dmg
+            apps/macos/dist/Afterquill-${{ needs.meta.outputs.version }}-macos-arm64-unsigned.dmg.sha256
+            apps/macos/dist/Afterquill-${{ needs.meta.outputs.version }}-macos-arm64-unsigned.zip
+            apps/macos/dist/Afterquill-${{ needs.meta.outputs.version }}-macos-arm64-unsigned.zip.sha256
             apps/macos/dist/SHA256SUMS
           if-no-files-found: error
 
@@ -137,19 +137,20 @@ jobs:
             prerelease_flag="--prerelease"
           fi
           cat > notes.md <<EOF
-          ## Hewn v${VERSION} (macOS Apple silicon)
+          ## Afterquill v${VERSION} (macOS Apple silicon)
 
           Offline, local-first desktop dictation by NullKind Labs.
 
           ### Highlights
-          - Native macOS **SwiftUI + AppKit** interface with a translucent glass sidebar and crisp solid workspace (Dark / Light / System).
-          - Borderless floating **75-particle Pixel Swarm** recording HUD driven by live microphone amplitude.
-          - Hold **⌥ Option** to dictate, release to transcribe locally and paste directly at your cursor/selection (no draft page interruption unless rewrites are enabled).
-          - Supports English, Spanish, French, and Hindi with **Hinglish** (Romanized Latin) transliteration.
-          - Zero telemetry and network-denied inference workers (macOS Seatbelt sandbox).
+          - Native macOS **SwiftUI + AppKit** interface with a translucent glass sidebar, crisp solid workspace (Dark / Light / System) and persisted **Graphite / Petrol / Purple** accent choices.
+          - Tiny bottom-centered, click-through, voice-responsive recording indicator shown only while the shortcut or hands-free capture is active.
+          - Hold **⌥ Option** to dictate and release to paste once, or double-tap Option for hands-free recording finished by one clean tap or Esc.
+          - Optional local **History** with search, date grouping, copy/delete/clear and seven-day retention for new opt-ins (existing opted-in history is kept).
+          - Supports English, Spanish, French, and Hindi with **Hinglish** (Romanized Latin) transliteration, plus explicit opt-in English translation.
+          - Zero telemetry and network-denied inference workers (macOS Seatbelt sandbox). Opt-in local latency diagnostics and an experimental warm helper remain off by default.
 
           ### Install notes (unsigned preview)
-          - These binaries are **ad-hoc signed** and not yet Developer ID notarized. If macOS Gatekeeper blocks launch, right-click **Hewn.app → Open** or allow it in **System Settings → Privacy & Security**.
+          - These binaries are **ad-hoc signed** and not yet Developer ID notarized. If macOS Gatekeeper blocks launch, right-click **Afterquill.app → Open** or allow it in **System Settings → Privacy & Security**.
           - Model weights are **not** bundled inside the DMG. Download the local speech model (~190 MB) inside **Setup → Local models**.
           - Grant **Microphone**, **Accessibility**, and **Input Monitoring** when prompted for recording, pasting, and the global Option shortcut.
 
@@ -160,7 +161,7 @@ jobs:
           EOF
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" release/* --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "Hewn v${VERSION}" --notes-file notes.md $prerelease_flag
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "Afterquill v${VERSION}" --notes-file notes.md $prerelease_flag
           else
-            gh release create "$TAG" release/* --repo "$GITHUB_REPOSITORY" --title "Hewn v${VERSION}" --notes-file notes.md $prerelease_flag
+            gh release create "$TAG" release/* --repo "$GITHUB_REPOSITORY" --title "Afterquill v${VERSION}" --notes-file notes.md $prerelease_flag
           fi

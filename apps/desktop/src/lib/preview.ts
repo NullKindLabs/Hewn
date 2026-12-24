@@ -136,7 +136,7 @@ function cloneFixtureRender(name: string, prefs: ResolvedPreferences): RenderRes
 function previewOnlyRender(text: string, prefs: ResolvedPreferences, reason?: string): RenderResult {
   const message =
     reason ??
-    "Browser preview uses static fixtures and does not run the Rust renderer. Open the installed Hewn app to render arbitrary text.";
+    "Browser preview uses static fixtures and does not run the Rust renderer. Open the installed Afterquill app to render arbitrary text.";
   return {
     original: text,
     rendered: text,
@@ -256,7 +256,7 @@ function modelsView() {
 function bootstrap(): Bootstrap {
   return {
     app: {
-      name: "Hewn",
+      name: "Afterquill",
       version: fixtures.appVersion,
       os: "browser-preview",
       arch: "synthetic",
@@ -284,7 +284,7 @@ function bootstrap(): Bootstrap {
 }
 
 function reportPreviewAction(name: string): never {
-  throw new Error(`Browser preview: ${name} is not available here. Use the installed Hewn app on this Mac.`);
+  throw new Error(`Browser preview: ${name} is not available here. Use the installed Afterquill app on this Mac.`);
 }
 
 function updateSession(session: SessionView): SessionView {
@@ -465,7 +465,7 @@ export async function previewInvoke<T>(cmd: string, args?: Record<string, unknow
           ...cur,
           rewriteState: "failed",
           rewriteError:
-            "Browser preview does not run model inference. Open the installed Hewn app to run the local rewrite model, or use the rendered draft.",
+            "Browser preview does not run model inference. Open the installed Afterquill app to run the local rewrite model, or use the rendered draft.",
         });
       }
       break;
@@ -506,7 +506,7 @@ export async function previewInvoke<T>(cmd: string, args?: Record<string, unknow
         reason: "previewOnly",
         headline: "Preview only — nothing was inserted",
         detail:
-          "The browser preview cannot access the macOS clipboard or paste into other apps. The installed Hewn app performs the verified insert or clipboard fallback.",
+          "The browser preview cannot access the macOS clipboard or paste into other apps. The installed Afterquill app performs the verified insert or clipboard fallback.",
       };
       if (cmd === "insert_session") {
         updateSession({ ...cur, committed: true, stage: "ready", insertion: receipt });
@@ -515,7 +515,7 @@ export async function previewInvoke<T>(cmd: string, args?: Record<string, unknow
       break;
     }
     default:
-      throw new Error(`Browser preview does not implement "${cmd}". Use the installed Hewn app.`);
+      throw new Error(`Browser preview does not implement "${cmd}". Use the installed Afterquill app.`);
   }
   if (cmd === "bootstrap") {
     state.session = (result as Bootstrap).session ?? state.session;

@@ -1,9 +1,15 @@
 import AppKit
 import Combine
+import Dispatch
 import Foundation
 import os
 import SwiftUI
 import UniformTypeIdentifiers
+
+private enum DictationPipelineWork: Sendable {
+    case success(TranscriptionResponse, RenderResult, TranscriptionMetrics)
+    case failure(Error, TranscriptionMetrics)
+}
 
 @MainActor
 final class AppState: ObservableObject {
@@ -24,7 +30,7 @@ final class AppState: ObservableObject {
 
     @Published var activeSession: ActiveSession?
     @Published var audioLevel: Double = 0
-    @Published var overlayVisible = false
+    @Published private(set) var indicatorVisible = false
     @Published var hotkeyActive = false
     @Published var reduceMotionPref: Bool = UserDefaults.standard.bool(forKey: "hewn.reduceMotion")
     @Published var osReduceMotion: Bool = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -92,14 +98,27 @@ final class AppState: ObservableObject {
     private let processingActive = OSAllocatedUnfairLock(initialState: false)
     private var capturedTarget: CapturedTarget?
     private var currentSessionId: String?
-    private var hideOverlayTask: Task<Void, Never>?
+    private var gesture = DictationGesture()
+    private var indicatorSampler = IndicatorSampler()
+    private var captureWatchdogTimer: Timer?
+    private var recordedHistorySessionId: String?
+    private var historyRevisionGate = HistoryRevisionGate()
+    private var lastReportedRecording: Bool?
     private var permissionTimer: Timer?
     private var toastTask: Task<Void, Never>?
     private var appearanceObserver: NSObjectProtocol?
     private var motionObserver: NSObjectProtocol?
+    private var memoryPressureSource: DispatchSourceMemoryPressure?
     var onAppearanceChanged: ((NSAppearance?) -> Void)?
     var onShowMainWindow: (() -> Void)?
     var onOverlayChanged: ((Bool) -> Void)?
+    var onRecordingChanged: ((Bool) -> Void)?
+    var isRecording: Bool {
+        activeSession?.stage == .recording && recorder.isRecording()
+    }
+    var isHandsFreeRecording: Bool {
+        isRecording && gesture.isHandsFree
+    }
 
     init() {
         let workerDir = Self.resolvePackagedWorkerDir()
@@ -124,10 +143,12 @@ final class AppState: ObservableObject {
     func shutdown() {
         permissionTimer?.invalidate()
         permissionTimer = nil
-        hideOverlayTask?.cancel()
+        stopCaptureWatchdog()
         toastTask?.cancel()
         hotkey.stop()
         recorder.cancel()
+        memoryPressureSource?.cancel()
+        memoryPressureSource = nil
         if let obs = appearanceObserver {
             DistributedNotificationCenter.default().removeObserver(obs)
         }
@@ -168,6 +189,7 @@ final class AppState: ObservableObject {
         }
 
         recorder.onLevel = { [weak self] level in
+            let sampleTime = ProcessInfo.processInfo.systemUptime
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 guard !self.effectiveReduceMotion,
@@ -175,7 +197,18 @@ final class AppState: ObservableObject {
                     if self.audioLevel != 0 { self.audioLevel = 0 }
                     return
                 }
-                self.audioLevel = Double(level)
+                let smoothed = self.indicatorSampler.ingest(level: Double(level), at: sampleTime)
+                self.audioLevel = smoothed
+            }
+        }
+        recorder.onCaptureLost = { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.handleCaptureFailure("Microphone capture stopped unexpectedly.")
+            }
+        }
+        recorder.onMaxDurationReached = { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.handleRecordingLimitReached()
             }
         }
 
@@ -185,23 +218,38 @@ final class AppState: ObservableObject {
             recorderRef.isRecording() || processingRef.withLock { $0 }
         }
         hotkey.onOptionDown = { [weak self] in
+            let at = DictationClock.nowMs()
             Task { @MainActor [weak self] in
-                self?.startDictation(triggerMode: "hold")
+                self?.handleGestureEvent(.optionDown(atMs: at))
             }
         }
         hotkey.onOptionUp = { [weak self] in
+            let at = DictationClock.nowMs()
             Task { @MainActor [weak self] in
-                self?.stopAndProcessDictation()
+                self?.handleGestureEvent(.optionUp(atMs: at))
             }
         }
         hotkey.onOptionComboCancel = { [weak self] in
+            let at = DictationClock.nowMs()
             Task { @MainActor [weak self] in
-                self?.cancelActiveDictation(silent: true)
+                self?.handleGestureEvent(.optionCombination(atMs: at))
+            }
+        }
+        hotkey.onOtherInput = { [weak self] in
+            let at = DictationClock.nowMs()
+            Task { @MainActor [weak self] in
+                self?.handleGestureEvent(.otherInput(atMs: at))
             }
         }
         hotkey.onEscapeCancel = { [weak self] in
             Task { @MainActor [weak self] in
-                self?.cancelActiveDictation(silent: false)
+                self?.handleEscape()
+            }
+        }
+        hotkey.onMonitorInterrupted = { [weak self] in
+            let at = DictationClock.nowMs()
+            Task { @MainActor [weak self] in
+                self?.handleMonitorInterrupted(atMs: at)
             }
         }
     }
@@ -238,6 +286,19 @@ final class AppState: ObservableObject {
                 self?.refreshPermissions()
             }
         }
+
+        // Memory pressure invalidates the optional warm speech helper promptly.
+        let pressure = DispatchSource.makeMemoryPressureSource(
+            eventMask: [.warning, .critical],
+            queue: DispatchQueue.global(qos: .utility)
+        )
+        pressure.setEventHandler { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.bridge?.releaseSpeechHelper()
+            }
+        }
+        pressure.resume()
+        memoryPressureSource = pressure
     }
 
     func loadBootstrap() {
@@ -252,6 +313,7 @@ final class AppState: ObservableObject {
             appSettings = payload.appSettings
             glossary = payload.glossary
             history = payload.history
+            historyRevisionGate.reset()
             catalog = payload.catalog
             installedModels = payload.installedModels
             workerStatus = payload.workerStatus
@@ -259,6 +321,7 @@ final class AppState: ObservableObject {
                 destination = .setup
             }
             onAppearanceChanged?(effectiveNSAppearance)
+            refreshIndicatorVisibility()
         } catch {
             if let dec = error as? DecodingError {
                 bootstrapError = "\(dec)"
@@ -301,12 +364,12 @@ final class AppState: ObservableObject {
         refreshPermissions()
         if granted {
             startHotkeyIfPossible()
-            showToast("Option shortcut enabled", detail: "Hold ⌥ Option anywhere, speak, and release.", tone: .ok)
+            showToast("Option shortcut enabled", detail: "Hold ⌥ Option to talk, double-tap for hands-free, or press Esc to cancel.", tone: .ok)
         } else {
             Permissions.openInputMonitoringSettings()
             showToast(
                 "Allow Input Monitoring",
-                detail: "Enable Hewn in System Settings → Privacy & Security → Input Monitoring, then re-check.",
+                detail: "Enable Afterquill in System Settings → Privacy & Security → Input Monitoring, then re-check.",
                 tone: .info
             )
         }
@@ -325,13 +388,19 @@ final class AppState: ObservableObject {
 
     func saveAppSettings(_ next: AppSettings) {
         guard let bridge else { return }
+        let historyTouches = next.saveHistory != appSettings.saveHistory
+            || next.historyRetention != appSettings.historyRetention
         do {
             appSettings = try bridge.saveAppSettings(next)
             onAppearanceChanged?(effectiveNSAppearance)
-            if !next.saveHistory {
-                history = []
-            } else {
-                refreshHistory()
+            if historyTouches {
+                // History cleanup/pruning already ran atomically with the settings save in FFI;
+                // read the revisioned snapshot after it and let the gate ignore stale replies.
+                if let state = try? bridge.historyState() {
+                    applyHistoryState(state)
+                } else if !appSettings.saveHistory {
+                    history = []
+                }
             }
         } catch {
             showToast("Could not save settings", detail: error.localizedDescription, tone: .error)
@@ -344,6 +413,43 @@ final class AppState: ObservableObject {
         if effectiveReduceMotion {
             audioLevel = 0
         }
+    }
+
+    /// Applies immediately across primary buttons and the held indicator; persists locally.
+    func setAccent(_ accent: AccentPreference) {
+        guard appSettings.accent != accent else { return }
+        let previous = appSettings
+        var next = appSettings
+        next.accent = accent
+        appSettings = next
+        guard let bridge else { return }
+        do {
+            appSettings = try bridge.saveAppSettings(next)
+        } catch {
+            appSettings = previous
+            showToast("Could not save accent", detail: error.localizedDescription, tone: .error)
+        }
+    }
+
+    func setWarmSpeechHelper(_ enabled: Bool) {
+        guard appSettings.warmSpeechHelper != enabled else { return }
+        var next = appSettings
+        next.warmSpeechHelper = enabled
+        saveAppSettings(next)
+        if !enabled {
+            bridge?.releaseSpeechHelper()
+        }
+    }
+
+    func setLatencyDiagnostics(_ enabled: Bool) {
+        guard appSettings.latencyDiagnostics != enabled else { return }
+        var next = appSettings
+        next.latencyDiagnostics = enabled
+        saveAppSettings(next)
+    }
+
+    func clearLatencyLog() {
+        LatencyLogWriter.clear(dataDir: dataDir)
     }
 
     func setAppOverride(_ ov: AppOverride) {
@@ -375,20 +481,62 @@ final class AppState: ObservableObject {
         }
     }
 
+    private func applyHistoryState(_ state: HistoryStateResponse) {
+        guard historyRevisionGate.accept(revision: state.revision) else { return }
+        history = appSettings.saveHistory ? state.entries : []
+    }
+
     func refreshHistory() {
         guard let bridge, appSettings.saveHistory else {
             history = []
             return
         }
-        if let entries = try? bridge.listHistory() {
-            history = entries
+        if let state = try? bridge.historyState() {
+            applyHistoryState(state)
+        }
+    }
+
+    func setSaveHistory(_ enabled: Bool) {
+        guard appSettings.saveHistory != enabled else { return }
+        var next = appSettings
+        next.saveHistory = enabled
+        // A fresh opt-in defaults to seven-day retention; explicit/legacy KeepAll choices stay.
+        if enabled && next.historyRetention == nil {
+            next.historyRetention = .sevenDays
+        }
+        saveAppSettings(next)
+    }
+
+    func setHistoryRetention(_ retention: HistoryRetention) {
+        guard appSettings.historyRetention != retention else { return }
+        var next = appSettings
+        next.historyRetention = retention
+        saveAppSettings(next)
+    }
+
+    func deleteHistoryEntry(_ id: String) {
+        guard let bridge else { return }
+        do {
+            _ = try bridge.deleteHistoryEntry(id: id)
+            if let state = try? bridge.historyState() {
+                applyHistoryState(state)
+            } else {
+                refreshHistory()
+            }
+        } catch {
+            showToast("Could not delete history entry", detail: error.localizedDescription, tone: .error)
         }
     }
 
     func clearHistory() {
         guard let bridge else { return }
         do {
-            history = try bridge.clearHistory()
+            _ = try bridge.clearHistory()
+            if let state = try? bridge.historyState() {
+                applyHistoryState(state)
+            } else {
+                history = []
+            }
             showToast("History cleared", tone: .ok)
         } catch {
             showToast("Could not clear history", detail: error.localizedDescription, tone: .error)
@@ -430,6 +578,7 @@ final class AppState: ObservableObject {
                 self.installedModels = updated
                 self.activeDownloads.removeValue(forKey: modelId)
                 self.isBusyModelOp = false
+                bridge.releaseSpeechHelper()
                 self.showToast("Model ready", detail: "Verified and stored locally for offline use.", tone: .ok)
             case .failure(let error):
                 self.activeDownloads.removeValue(forKey: modelId)
@@ -465,6 +614,7 @@ final class AppState: ObservableObject {
             case .success(let updated):
                 self.installedModels = updated
                 self.isBusyModelOp = false
+                bridge.releaseSpeechHelper()
                 self.showToast("Model imported", detail: name, tone: .ok)
             case .failure(let error):
                 self.isBusyModelOp = false
@@ -497,6 +647,7 @@ final class AppState: ObservableObject {
         guard let bridge else { return }
         do {
             installedModels = try bridge.rollbackModel(modelId: modelId)
+            bridge.releaseSpeechHelper()
             showToast("Rolled back model", tone: .ok)
         } catch {
             showToast("Rollback unavailable", detail: error.localizedDescription, tone: .warn)
@@ -507,6 +658,7 @@ final class AppState: ObservableObject {
         guard let bridge else { return }
         do {
             installedModels = try bridge.removeModel(modelId: modelId)
+            bridge.releaseSpeechHelper()
             showToast("Model removed", tone: .info)
         } catch {
             showToast("Could not remove model", detail: error.localizedDescription, tone: .error)
@@ -515,14 +667,49 @@ final class AppState: ObservableObject {
 
     // MARK: - Dictation flow
 
+    /// Click/tray entry point. Hold and hands-free shortcut gestures go through
+    /// `handleGestureEvent`; click-started sessions remain controllable from Home and the tray.
     func startDictation(triggerMode: String) {
-        guard let bridge else { return }
-        if recorder.isRecording() {
-            stopAndProcessDictation()
+        if triggerMode == "hold" {
+            guard canBeginCapture(
+                recorderRecording: recorder.isRecording(),
+                pipelineBusy: isPipelineBusy
+            ) else { return }
+            beginCapture(triggerMode: triggerMode)
             return
         }
-        hideOverlayTask?.cancel()
+        if !recorder.isRecording() && isPipelineBusy {
+            // Never let a click/toggle action replace an in-flight transcript or worker unwind.
+            return
+        }
+        let wasHandsFree = gesture.isHandsFree
+        let wasShortcutPressing = gesture.isCapturingShortcut
+        let previousTriggerMode = activeSession?.triggerMode
+        _ = gesture.handle(.reset)
+        if recorder.isRecording() {
+            if wasHandsFree || previousTriggerMode == "toggle" {
+                stopAndProcessDictation()
+            } else {
+                cancelActiveDictation(silent: true)
+            }
+            return
+        }
+        if wasShortcutPressing {
+            cancelActiveDictation(silent: true)
+            return
+        }
+        beginCapture(triggerMode: "toggle")
+    }
+
+    private func beginCapture(triggerMode: String) {
+        guard let bridge,
+              canBeginCapture(
+                recorderRecording: recorder.isRecording(),
+                pipelineBusy: isPipelineBusy
+              ) else { return }
         audioLevel = 0
+        indicatorSampler.reset()
+        stopCaptureWatchdog()
 
         let target = TextInserter.captureCurrentTarget()
         capturedTarget = target
@@ -541,12 +728,12 @@ final class AppState: ObservableObject {
         // Capture one immutable preference snapshot and derived speech task for the whole
         // session. Changing settings mid-recording only applies to the next session.
         let task = speechTask(for: resolved)
-
         let sessionId = UUID().uuidString
         currentSessionId = sessionId
+        recordedHistorySessionId = nil
 
-        if permissions.microphone != .granted {
-            activeSession = ActiveSession(
+        func errorSession(_ message: String) -> ActiveSession {
+            ActiveSession(
                 id: sessionId,
                 stage: .error,
                 triggerMode: triggerMode,
@@ -562,36 +749,19 @@ final class AppState: ObservableObject {
                 rewriteRunning: false,
                 rewriteError: nil,
                 receipt: nil,
-                errorMessage: "Allow Microphone access in Setup or System Settings.",
+                errorMessage: message,
                 task: task
             )
-            setOverlayVisible(true)
-            scheduleOverlayHide(sessionId: sessionId, delay: 3.2)
-            return
         }
 
+        if permissions.microphone != .granted {
+            activeSession = errorSession("Allow Microphone access in Setup or System Settings.")
+            refreshIndicatorVisibility()
+            return
+        }
         guard speechModelInstalled != nil else {
-            activeSession = ActiveSession(
-                id: sessionId,
-                stage: .error,
-                triggerMode: triggerMode,
-                sourceAppId: target?.bundleId,
-                sourceAppName: target?.appName,
-                preferences: resolved,
-                rawTranscript: "",
-                detectedLanguage: nil,
-                elapsedMs: nil,
-                renderResult: nil,
-                rewriteReview: nil,
-                acceptedHunkIds: [],
-                rewriteRunning: false,
-                rewriteError: nil,
-                receipt: nil,
-                errorMessage: "No local speech model installed. Download one in Local models.",
-                task: task
-            )
-            setOverlayVisible(true)
-            scheduleOverlayHide(sessionId: sessionId, delay: 3.5)
+            activeSession = errorSession("No local speech model installed. Download one in Local models.")
+            refreshIndicatorVisibility()
             return
         }
 
@@ -616,33 +786,25 @@ final class AppState: ObservableObject {
                 errorMessage: nil,
                 task: task
             )
-            setOverlayVisible(true)
+            refreshIndicatorVisibility()
+            prepareSpeechHelperIfEnabled()
         } catch {
-            activeSession = ActiveSession(
-                id: sessionId,
-                stage: .error,
-                triggerMode: triggerMode,
-                sourceAppId: target?.bundleId,
-                sourceAppName: target?.appName,
-                preferences: resolved,
-                rawTranscript: "",
-                detectedLanguage: nil,
-                elapsedMs: nil,
-                renderResult: nil,
-                rewriteReview: nil,
-                acceptedHunkIds: [],
-                rewriteRunning: false,
-                rewriteError: nil,
-                receipt: nil,
-                errorMessage: error.localizedDescription,
-                task: task
-            )
-            setOverlayVisible(true)
-            scheduleOverlayHide(sessionId: sessionId, delay: 3.5)
+            activeSession = errorSession(error.localizedDescription)
+            refreshIndicatorVisibility()
         }
     }
 
-    func stopAndProcessDictation() {
+    private func prepareSpeechHelperIfEnabled() {
+        guard appSettings.warmSpeechHelper, let bridge else { return }
+        Task.detached {
+            _ = try? bridge.prepareTranscription()
+        }
+    }
+
+    func stopAndProcessDictation(releaseAt: TimeInterval? = nil) {
+        if gesture.isCapturing { _ = gesture.handle(.reset) }
+        // Hide synchronously before WAV finalization, worker launch or inference.
+        refreshIndicatorVisibility()
         guard let bridge, var session = activeSession, session.stage == .recording else { return }
         let sessionId = session.id
         let target = capturedTarget
@@ -655,31 +817,41 @@ final class AppState: ObservableObject {
             && rewriteModelInstalled != nil
             && workerStatus.llamaAvailable
             && outputMode == .plain
+        let latencyEnabled = appSettings.latencyDiagnostics
+        let traceReleaseAt = releaseAt ?? ProcessInfo.processInfo.systemUptime
+        let triggerMode = session.triggerMode
 
         audioLevel = 0
+        indicatorSampler.reset()
+        stopCaptureWatchdog()
         session.stage = .transcribing
         activeSession = session
         processingActive.withLock { $0 = true }
-        setOverlayVisible(true)
+        refreshIndicatorVisibility()
 
         let recorder = self.recorder
         let processingActive = self.processingActive
         Task { [weak self] in
-            let work = await Task.detached { () -> Result<(TranscriptionResponse, RenderResult), Error> in
+            defer { processingActive.withLock { $0 = false } }
+            let work = await Task.detached { () -> DictationPipelineWork in
                 var wavURL: URL?
+                var metrics = TranscriptionMetrics()
                 defer {
-                    processingActive.withLock { $0 = false }
                     if let wavURL {
                         try? FileManager.default.removeItem(at: wavURL)
                     }
                 }
                 do {
                     wavURL = try recorder.stopAndWriteWav(in: tmpDirURL)
+                    metrics.wavDoneAt = ProcessInfo.processInfo.systemUptime
+                    metrics.workerStartAt = ProcessInfo.processInfo.systemUptime
                     let transcription = try bridge.transcribeWav(
                         path: wavURL!.path,
                         language: language,
                         task: task
                     )
+                    metrics.workerDoneAt = ProcessInfo.processInfo.systemUptime
+                    metrics.timings = transcription.timings
                     let renderResult = try bridge.render(
                         text: transcription.text,
                         detectedLanguage: transcription.detectedLanguage,
@@ -687,23 +859,47 @@ final class AppState: ObservableObject {
                         preferences: prefs,
                         task: task
                     )
-                    return .success((transcription, renderResult))
+                    metrics.renderDoneAt = ProcessInfo.processInfo.systemUptime
+                    return .success(transcription, renderResult, metrics)
                 } catch {
-                    return .failure(error)
+                    if metrics.workerStartAt != nil && metrics.workerDoneAt == nil {
+                        metrics.workerDoneAt = ProcessInfo.processInfo.systemUptime
+                    }
+                    return .failure(error, metrics)
                 }
             }.value
 
             guard let self, self.currentSessionId == sessionId else { return }
             if self.activeSession?.stage == .cancelled { return }
 
+            var trace: LatencyTrace? = latencyEnabled
+                ? LatencyTrace(trigger: triggerMode, releaseAt: traceReleaseAt)
+                : nil
+            func applyMetrics(_ metrics: TranscriptionMetrics) {
+                trace?.apply(metrics)
+            }
+            func recordLatency(outcome: String) {
+                guard let trace, self.appSettings.latencyDiagnostics else { return }
+                LatencyLogWriter.append(trace.record(outcome: outcome), dataDir: self.dataDir)
+            }
+            func finishLatency(outcome: String, confirmationAt: TimeInterval) {
+                guard trace != nil else { return }
+                if trace?.confirmationAt == nil {
+                    trace?.confirmationAt = confirmationAt
+                }
+                recordLatency(outcome: outcome)
+            }
+
             switch work {
-            case .failure(let error):
+            case .failure(let error, let metrics):
+                applyMetrics(metrics)
                 self.activeSession?.stage = .error
                 self.activeSession?.errorMessage = error.localizedDescription
-                self.setOverlayVisible(true)
-                self.scheduleOverlayHide(sessionId: sessionId, delay: 4.0)
+                finishLatency(outcome: "error", confirmationAt: ProcessInfo.processInfo.systemUptime)
+                self.refreshIndicatorVisibility()
 
-            case .success(let (transcription, renderResult)):
+            case .success(let transcription, let renderResult, let metrics):
+                applyMetrics(metrics)
                 self.activeSession?.rawTranscript = transcription.text
                 self.activeSession?.detectedLanguage = transcription.detectedLanguage
                 self.activeSession?.elapsedMs = transcription.elapsedMs
@@ -717,31 +913,38 @@ final class AppState: ObservableObject {
                 switch route {
                 case .openReview(let runRewrite):
                     self.activeSession?.stage = .review
-                    self.setOverlayVisible(false)
+                    finishLatency(outcome: "review", confirmationAt: ProcessInfo.processInfo.systemUptime)
                     self.destination = .review
                     self.onShowMainWindow?()
+                    self.refreshIndicatorVisibility()
                     if runRewrite {
                         await self.runRewrite(sessionId: sessionId, renderedText: renderResult.renderedText, prefs: prefs)
                     }
                     return
 
                 case .copyOnlyNoFocusSteal(let text, let reason):
-                    // Never activate Hewn or jump to Review; the overlay stays non-activating.
+                    // Never activate Afterquill or jump to Review; fallback stays in-app and on clipboard.
                     self.activeSession?.stage = .inserting
-                    let baseReceipt = await Task.detached { () -> DeliveryReceipt in
-                        let r = TextInserter.deliver(
+                    let capture = latencyEnabled ? DeliveryTimingCapture() : nil
+                    let timing: (@Sendable (DeliveryTimingMark) -> Void)? = capture.map { box in
+                        { mark in box.mark(mark) }
+                    }
+                    let delivery = await Task.detached { () -> (DeliveryReceipt, DeliveryTimingCapture?) in
+                        let receipt = TextInserter.deliver(
                             text: text,
                             target: target,
                             bridge: bridge,
-                            allowAutoPaste: false
+                            allowAutoPaste: false,
+                            timing: timing
                         )
-                        if r.copiedToClipboard {
-                            _ = try? bridge.appendHistory(text: text, appName: target?.appName)
-                        }
-                        return r
+                        capture?.mark(.completed)
+                        return (receipt, capture)
                     }.value
 
-                    guard self.currentSessionId == sessionId else { return }
+                    guard self.currentSessionId == sessionId,
+                          self.activeSession?.stage != .cancelled else { return }
+                    let baseReceipt = delivery.0
+                    trace?.applyDelivery(delivery.1)
                     var receipt = baseReceipt
                     if receipt.outcome == .manualOnly {
                         self.activeSession?.errorMessage = receipt.detail
@@ -751,70 +954,258 @@ final class AppState: ObservableObject {
                     }
                     self.activeSession?.receipt = receipt
                     self.activeSession?.stage = receipt.outcome == .manualOnly ? .error : .ready
-                    self.refreshHistory()
-                    self.setOverlayVisible(true)
-                    self.scheduleOverlayHide(sessionId: sessionId, delay: 4.2)
+                    finishLatency(outcome: receipt.outcome.rawValue, confirmationAt: ProcessInfo.processInfo.systemUptime)
+                    self.recordHistoryOnce(sessionId: sessionId, text: text, appName: target?.appName)
+                    self.refreshIndicatorVisibility()
 
                 case .directDeliver(let text, let hasWarning):
-                    // Never activate Hewn or switch destination to Review; the overlay stays non-activating.
+                    // Never activate Afterquill or switch destination to Review automatically.
                     self.activeSession?.stage = .inserting
-                    let receipt = await Task.detached { () -> DeliveryReceipt in
-                        let r = TextInserter.deliver(
+                    let capture = latencyEnabled ? DeliveryTimingCapture() : nil
+                    let timing: (@Sendable (DeliveryTimingMark) -> Void)? = capture.map { box in
+                        { mark in box.mark(mark) }
+                    }
+                    let delivery = await Task.detached { () -> (DeliveryReceipt, DeliveryTimingCapture?) in
+                        let receipt = TextInserter.deliver(
                             text: text,
                             target: target,
                             bridge: bridge,
-                            allowAutoPaste: true
+                            allowAutoPaste: true,
+                            timing: timing
                         )
-                        if r.pasted || r.copiedToClipboard {
-                            _ = try? bridge.appendHistory(text: text, appName: target?.appName)
-                        }
-                        return r
+                        capture?.mark(.completed)
+                        return (receipt, capture)
                     }.value
 
-                    guard self.currentSessionId == sessionId else { return }
+                    guard self.currentSessionId == sessionId,
+                          self.activeSession?.stage != .cancelled else { return }
+                    let receipt = delivery.0
+                    trace?.applyDelivery(delivery.1)
                     if hasWarning {
                         // renderResult warnings stay attached so Review remains available on demand.
                         self.activeSession?.errorMessage = renderResult.warnings.first?.message
-                            ?? "Review note available in Hewn."
+                            ?? "Review note available in Afterquill."
                     }
                     self.activeSession?.receipt = receipt
                     self.activeSession?.stage = receipt.outcome == .manualOnly ? .error : .ready
                     if receipt.outcome == .unconfirmed || receipt.outcome == .manualOnly {
                         self.activeSession?.errorMessage = receipt.detail
                     }
-                    self.refreshHistory()
-                    self.setOverlayVisible(true)
-                    let delay: TimeInterval
-                    if receipt.outcome == .pasted {
-                        delay = 1.8
-                    } else if receipt.outcome == .manualOnly {
-                        delay = 4.2
-                    } else {
-                        delay = 3.2
-                    }
-                    self.scheduleOverlayHide(sessionId: sessionId, delay: delay)
+                    finishLatency(outcome: receipt.outcome.rawValue, confirmationAt: ProcessInfo.processInfo.systemUptime)
+                    self.recordHistoryOnce(sessionId: sessionId, text: text, appName: target?.appName)
+                    self.refreshIndicatorVisibility()
                 }
             }
         }
     }
 
-    func cancelActiveDictation(silent: Bool) {
-        let wasActive = recorder.isRecording() || processingActive.withLock { $0 } || activeSession?.stage == .transcribing || activeSession?.stage == .rendering
-        processingActive.withLock { $0 = false }
+    func cancelActiveDictation(silent _: Bool = true) {
+        let stage = activeSession?.stage
+        let wasActive = recorder.isRecording()
+            || processingActive.withLock { $0 }
+            || stage == .recording
+            || stage == .transcribing
+            || stage == .rendering
+            || stage == .inserting
+        // Do not clear processingActive here: the owning pipeline clears it in its defer once
+        // the cancelled worker/delivery has actually unwound, keeping new captures blocked.
+        stopCaptureWatchdog()
         recorder.cancel()
         bridge?.cancelWorker()
         audioLevel = 0
-        guard wasActive else { return }
-
-        guard let sessionId = currentSessionId else { return }
-        if silent {
+        indicatorSampler.reset()
+        if wasActive, activeSession?.stage != .cancelled {
             activeSession?.stage = .cancelled
-            setOverlayVisible(false)
+            activeSession?.errorMessage = nil
+        }
+        refreshIndicatorVisibility()
+    }
+
+    private var isPipelineBusy: Bool {
+        if processingActive.withLock({ $0 }) { return true }
+        switch activeSession?.stage {
+        case .transcribing, .rendering, .inserting:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func discardTentativeCapture() {
+        stopCaptureWatchdog()
+        recorder.cancel()
+        bridge?.cancelWorker()
+        audioLevel = 0
+        indicatorSampler.reset()
+        let hadRecordingSession = activeSession?.stage == .recording
+        if hadRecordingSession {
+            activeSession = nil
+            currentSessionId = nil
+        } else {
+            // Capture could not start (for example missing permission/model): do not leave a
+            // first-tap window armed that could latch a later tap with no active capture.
+            _ = gesture.handle(.reset)
+        }
+        refreshIndicatorVisibility()
+    }
+
+    private func handleGestureEvent(_ event: DictationGestureEvent) {
+        guard shortcutGestureEventsAllowed(
+            gesture: gesture,
+            recorderRecording: recorder.isRecording(),
+            pipelineBusy: isPipelineBusy
+        ) else { return }
+        let effect = gesture.handle(event)
+        let eventReleaseAt: TimeInterval? = {
+            if case .optionUp(let atMs) = event {
+                return Double(atMs) / 1000.0
+            }
+            return nil
+        }()
+        // A no-op event (for example every unrelated global key/mouse event while idle or
+        // hands-free) must not refresh presentation or update the tray.
+        guard effect != .none else { return }
+        // Update derived visibility before capture side effects so release/cancel hides at once.
+        refreshIndicatorVisibility()
+        switch effect {
+        case .startShortcutCapture:
+            beginCapture(triggerMode: "hold")
+        case .discardFirstTap:
+            discardTentativeCapture()
+        case .finishCapture:
+            stopAndProcessDictation(releaseAt: eventReleaseAt)
+        case .latchHandsFree:
+            if activeSession?.stage == .recording {
+                activeSession?.triggerMode = "hands-free"
+            }
+            refreshIndicatorVisibility()
+        case .cancelCapture:
+            cancelActiveDictation(silent: true)
+        case .clearPending, .none:
+            break
+        }
+        refreshIndicatorVisibility()
+    }
+
+    private func handleEscape() {
+        let effect = gesture.handle(.escape(atMs: DictationClock.nowMs()))
+        if effect == .cancelCapture {
+            cancelActiveDictation(silent: true)
+        }
+        if escapeShouldCancelCapture(
+            recorderRecording: recorder.isRecording() || activeSession?.stage == .recording,
+            pipelineBusy: isPipelineBusy
+        ) {
+            cancelActiveDictation(silent: true)
+        }
+        refreshIndicatorVisibility()
+    }
+
+    private func handleMonitorInterrupted(atMs: Int) {
+        let effect = gesture.handle(.interrupt(atMs: atMs))
+        if effect == .cancelCapture {
+            cancelActiveDictation(silent: true)
+        }
+        refreshIndicatorVisibility()
+    }
+
+    private func handleCaptureFailure(_ message: String) {
+        guard activeSession?.stage == .recording else { return }
+        _ = gesture.handle(.interrupt(atMs: DictationClock.nowMs()))
+        stopCaptureWatchdog()
+        recorder.cancel()
+        bridge?.cancelWorker()
+        audioLevel = 0
+        indicatorSampler.reset()
+        activeSession?.stage = .error
+        activeSession?.errorMessage = message
+        refreshIndicatorVisibility()
+    }
+
+    private func handleRecordingLimitReached() {
+        guard activeSession?.stage == .recording else { return }
+        _ = gesture.handle(.forceFinish(atMs: DictationClock.nowMs()))
+        stopAndProcessDictation()
+        refreshIndicatorVisibility()
+    }
+
+    // MARK: - Recording presentation, watchdog and history persistence
+
+    func refreshIndicatorVisibility() {
+        let activeCapture = activeSession?.stage == .recording && recorder.isRecording()
+        let visible = dictationIndicatorVisible(activeCapture: activeCapture, gesture: gesture)
+        if indicatorVisible != visible {
+            indicatorVisible = visible
+            onOverlayChanged?(visible)
+        }
+        if lastReportedRecording != activeCapture {
+            lastReportedRecording = activeCapture
+            onRecordingChanged?(activeCapture)
+        }
+        if activeCapture {
+            if captureWatchdogTimer == nil {
+                startCaptureWatchdog()
+            }
+        } else {
+            stopCaptureWatchdog()
+        }
+    }
+
+    func indicatorSample(at time: TimeInterval) -> IndicatorSample {
+        indicatorSampler.sample(at: time)
+    }
+
+    private func startCaptureWatchdog() {
+        guard captureWatchdogTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.4, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.checkCaptureHealth()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        captureWatchdogTimer = timer
+    }
+
+    private func stopCaptureWatchdog() {
+        captureWatchdogTimer?.invalidate()
+        captureWatchdogTimer = nil
+    }
+
+    private func checkCaptureHealth() {
+        guard activeSession?.stage == .recording, recorder.isRecording() else {
+            stopCaptureWatchdog()
             return
         }
-        activeSession?.stage = .cancelled
-        setOverlayVisible(true)
-        scheduleOverlayHide(sessionId: sessionId, delay: 1.0)
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - recorder.lastBufferTime() > 2.0 {
+            handleCaptureFailure("Microphone stopped delivering audio.")
+        }
+    }
+
+    private func recordHistoryOnce(sessionId: String, text: String, appName: String?) {
+        guard appSettings.saveHistory else { return }
+        guard currentSessionId == sessionId,
+              let session = activeSession,
+              session.id == sessionId,
+              session.stage != .cancelled,
+              session.triggerMode != "typed" else { return }
+        guard recordedHistorySessionId != sessionId else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard let bridge else { return }
+        // Capture the whole-history epoch synchronously in call order (atomic, no file I/O),
+        // then perform the blocking append/snapshot off the paste path. Clear/disable bumps
+        // the epoch under the FFI lock, so this queued append can never resurrect deleted data.
+        guard let epoch = try? bridge.historyEpoch() else { return }
+        recordedHistorySessionId = sessionId
+        Task.detached { [weak self] in
+            _ = try? bridge.appendHistory(text: trimmed, appName: appName, epoch: epoch)
+            let state = try? bridge.historyState()
+            await MainActor.run { [weak self] in
+                guard let self, self.appSettings.saveHistory, let state else { return }
+                self.applyHistoryState(state)
+            }
+        }
     }
 
     func runTypedPreview() {
@@ -831,6 +1222,8 @@ final class AppState: ObservableObject {
             )
             let id = UUID().uuidString
             currentSessionId = id
+            recordedHistorySessionId = nil
+            _ = gesture.handle(.reset)
             activeSession = ActiveSession(
                 id: id,
                 stage: .review,
@@ -851,6 +1244,7 @@ final class AppState: ObservableObject {
                 task: plan.task
             )
             destination = .review
+            refreshIndicatorVisibility()
         } catch {
             showToast("Render failed", detail: error.localizedDescription, tone: .error)
         }
@@ -931,13 +1325,25 @@ final class AppState: ObservableObject {
             bridge: bridge,
             allowAutoPaste: !copyOnly
         )
-        if receipt.pasted || receipt.copiedToClipboard {
-            _ = try? bridge.appendHistory(text: text, appName: activeSession?.sourceAppName)
-        }
         activeSession?.receipt = receipt
         activeSession?.stage = receipt.outcome == .manualOnly ? .error : .ready
-        refreshHistory()
+        if let session = activeSession {
+            recordHistoryOnce(sessionId: session.id, text: text, appName: session.sourceAppName)
+        }
         showToast(receipt.headline, detail: receipt.detail, tone: receipt.pasted ? .ok : (receipt.outcome == .unconfirmed ? .warn : .info))
+    }
+
+    /// Explicit Copy in Review also counts as once-only approval for the completed dictation.
+    func copyReviewText(_ text: String) {
+        let (ok, _) = TextInserter.copyTextOnce(text)
+        if ok {
+            if let session = activeSession {
+                recordHistoryOnce(sessionId: session.id, text: text, appName: session.sourceAppName)
+            }
+            showToast("Copied to clipboard", detail: "Press ⌘V to paste.", tone: .ok)
+        } else {
+            showToast("Clipboard write failed", tone: .error)
+        }
     }
 
     func copyTextExplicit(_ text: String) {
@@ -949,24 +1355,7 @@ final class AppState: ObservableObject {
         }
     }
 
-    // MARK: - Overlay & Toast
-
-    func setOverlayVisible(_ visible: Bool) {
-        overlayVisible = visible
-        onOverlayChanged?(visible)
-    }
-
-    private func scheduleOverlayHide(sessionId: String, delay: TimeInterval) {
-        hideOverlayTask?.cancel()
-        hideOverlayTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                guard let self, self.currentSessionId == sessionId, self.activeSession?.stage != .recording else { return }
-                self.setOverlayVisible(false)
-            }
-        }
-    }
+    // MARK: - Toast
 
     func showToast(_ headline: String, detail: String? = nil, tone: ToastMessage.Tone = .info) {
         toastTask?.cancel()

@@ -324,7 +324,7 @@ export default function Review({ boot, session, onSession, onClose, onOpenModels
         <header className="review-top" data-tauri-drag-region>
           <div className="review-brand" data-tauri-drag-region>
             <BrandMark size={24} />
-            <span className="brand-word" data-tauri-drag-region>Hewn</span>
+            <span className="brand-word" data-tauri-drag-region>Afterquill</span>
             <span className="review-top-label">Review</span>
           </div>
           <button className="text-button" onClick={onClose}>
@@ -335,7 +335,7 @@ export default function Review({ boot, session, onSession, onClose, onOpenModels
           <h1>No draft to review</h1>
           <p>Dictate with the shortcut, or type a sentence on the home screen to walk through the renderer and review flow.</p>
           <button className="button primary" onClick={onClose}>
-            Back to Hewn
+            Back to Afterquill
           </button>
         </div>
       </div>
@@ -367,7 +367,7 @@ export default function Review({ boot, session, onSession, onClose, onOpenModels
       <header className="review-top" data-tauri-drag-region>
         <div className="review-brand" data-tauri-drag-region>
           <BrandMark size={24} />
-          <span className="brand-word" data-tauri-drag-region>Hewn</span>
+          <span className="brand-word" data-tauri-drag-region>Afterquill</span>
           <span className="review-top-label">Review</span>
           <span className="source-chip">{sourceLabel}</span>
         </div>
@@ -628,7 +628,7 @@ export default function Review({ boot, session, onSession, onClose, onOpenModels
                           {renderFailed
                             ? "Rendering failed validation, so no rewrite is attempted. Use the original transcript."
                             : canRunRewrite
-                              ? "Prepare a polished draft from the rendered text. Hewn compares it against the rendered draft and flags changes to names, numbers, dates, URLs, identifiers, protected terms and script. It never inserts without your choice."
+                              ? "Prepare a polished draft from the rendered text. Afterquill compares it against the rendered draft and flags changes to names, numbers, dates, URLs, identifiers, protected terms and script. It never inserts without your choice."
                               : "No local rewrite model is active. Dictation only works now: insert or copy the rendered draft. You can download a local rewrite model in Local models whenever you choose."}
                         </p>
                       )}
@@ -764,7 +764,7 @@ export default function Review({ boot, session, onSession, onClose, onOpenModels
             )}
             <span className="commit-note">
               {committed
-                ? "Delivered once. Hewn will not insert the same dictation again."
+                ? "Delivered once. Afterquill will not insert the same dictation again."
                 : tab === "rewrite" && rewrite
                   ? `Insert will use: ${acceptedCount === 0 ? "rendered draft" : acceptedCount === hunks.length ? "full rewrite draft" : `${acceptedCount} accepted change${acceptedCount === 1 ? "" : "s"}`}.`
                   : tab === "original"

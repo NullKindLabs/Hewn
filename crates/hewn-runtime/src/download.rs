@@ -16,7 +16,7 @@ use crate::models::{
 };
 use crate::paths::HewnPaths;
 
-const USER_AGENT: &str = "Hewn/0.1.0 (local-dictation; static-model-download)";
+const USER_AGENT: &str = "Afterquill/0.1.0 (local-dictation; static-model-download)";
 const MAX_REDIRECTS: usize = 6;
 const PROGRESS_CHUNK: u64 = 256 * 1024;
 

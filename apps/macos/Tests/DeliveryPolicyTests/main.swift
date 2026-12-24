@@ -97,7 +97,7 @@ let failedFallback = decideDeliveryRoute(
 expect(
     failedFallback == .copyOnlyNoFocusSteal(
         text: "raw fallback",
-        reason: "Rendering failed. Transcript copied; review in Hewn if needed."
+        reason: "Rendering failed. Transcript copied; review in Afterquill if needed."
     ),
     "failed with no errors -> copyOnlyNoFocusSteal with default reason"
 )
@@ -167,19 +167,19 @@ expect(
 
 expect(
     paste(selfApp: true)
-        == .fallbackCopy("Started inside Hewn. Switch to your destination app and press ⌘V."),
+        == .fallbackCopy("Started inside Afterquill. Switch to your destination app and press ⌘V."),
     "isSelfApp true -> fallbackCopy"
 )
 
 expect(
     paste(targetSecure: true)
-        == .fallbackCopy("Secure field detected. Hewn never auto-pastes into password fields."),
+        == .fallbackCopy("Secure field detected. Afterquill never auto-pastes into password fields."),
     "targetIsSecure true -> fallbackCopy"
 )
 
 expect(
     paste(currentSecure: true)
-        == .fallbackCopy("Secure field detected. Hewn never auto-pastes into password fields."),
+        == .fallbackCopy("Secure field detected. Afterquill never auto-pastes into password fields."),
     "currentIsSecure true -> fallbackCopy"
 )
 
@@ -236,13 +236,13 @@ expect(
 
 expect(
     paste(currentSecure: true, element: .same, range: .same, readableBaseline: true)
-        == .fallbackCopy("Secure field detected. Hewn never auto-pastes into password fields."),
+        == .fallbackCopy("Secure field detected. Afterquill never auto-pastes into password fields."),
     "secure live field still blocks even when baseline was readable"
 )
 
 expect(
     paste(selfApp: true, trusted: false, samePid: false, element: .different)
-        == .fallbackCopy("Started inside Hewn. Switch to your destination app and press ⌘V."),
+        == .fallbackCopy("Started inside Afterquill. Switch to your destination app and press ⌘V."),
     "fallback reason ordering prefers isSelfApp"
 )
 
@@ -310,6 +310,33 @@ do {
     expect(newResolved.outputModeOverridden == true, "new ResolvedPreferences decodes outputModeOverridden")
 } catch {
     expect(false, "model JSON decode tests did not throw", "\(error)")
+}
+
+// MARK: - Accent preference decode/compat
+
+do {
+    let legacy = try decoder.decode(
+        AppSettings.self,
+        from: Data(#"{"schemaVersion":1,"theme":"light","onboardingComplete":true,"rewriteEnabled":false,"saveHistory":false,"shortcut":"Option"}"#.utf8)
+    )
+    expect(legacy.accent == .graphite, "legacy AppSettings without accent defaults to Graphite")
+    expect(legacy.theme == .light && legacy.onboardingComplete, "legacy AppSettings keeps existing fields")
+
+    for accent in AccentPreference.allCases {
+        var settings = AppSettings.default
+        settings.accent = accent
+        let encoded = try encoder.encode(settings)
+        let decoded = try decoder.decode(AppSettings.self, from: encoded)
+        expect(decoded.accent == accent, "AppSettings roundtrips accent \(accent.rawValue)")
+    }
+    let explicit = try decoder.decode(
+        AppSettings.self,
+        from: Data(#"{"schemaVersion":1,"theme":"dark","onboardingComplete":false,"rewriteEnabled":false,"saveHistory":false,"shortcut":"Option","accent":"petrol"}"#.utf8)
+    )
+    expect(explicit.accent == .petrol, "AppSettings decodes explicit petrol accent")
+    expect(AccentPreference.allCases == [.graphite, .petrol, .purple], "accent picker exposes exactly Graphite, Petrol, Purple")
+} catch {
+    expect(false, "AppSettings accent decode tests did not throw", "\(error)")
 }
 
 // MARK: - Languages redesign: mutual-exclusion transitions
@@ -519,6 +546,509 @@ expect(
     outputStatusSummary(spoken: .en, mode: .plain) == "English · Plain",
     "Output status summary shows English · Plain"
 )
+
+// MARK: - History retention, search and grouping helpers
+
+do {
+    let legacyOptedIn = try decoder.decode(
+        AppSettings.self,
+        from: Data(#"{"schemaVersion":1,"theme":"dark","onboardingComplete":true,"rewriteEnabled":false,"saveHistory":true,"shortcut":"Option"}"#.utf8)
+    )
+    expect(legacyOptedIn.historyRetention == nil, "legacy opted-in settings omit historyRetention")
+    expect(legacyOptedIn.effectiveHistoryRetention == .keepAll, "legacy opted-in users keep existing history (no silent purge)")
+    var fresh = legacyOptedIn
+    fresh.saveHistory = false
+    expect(fresh.effectiveHistoryRetention == .sevenDays, "new/off history defaults to seven days")
+
+    let explicitSeven = try decoder.decode(
+        AppSettings.self,
+        from: Data(#"{"schemaVersion":1,"theme":"dark","onboardingComplete":false,"rewriteEnabled":false,"saveHistory":true,"shortcut":"Option","historyRetention":"sevenDays"}"#.utf8)
+    )
+    expect(explicitSeven.historyRetention == .sevenDays, "explicit seven-day retention decodes")
+    expect(explicitSeven.effectiveHistoryRetention == .sevenDays, "explicit seven-day retention is effective")
+    let explicitKeep = try decoder.decode(
+        AppSettings.self,
+        from: Data(#"{"schemaVersion":1,"theme":"dark","onboardingComplete":false,"rewriteEnabled":false,"saveHistory":true,"shortcut":"Option","historyRetention":"keepAll"}"#.utf8)
+    )
+    expect(explicitKeep.effectiveHistoryRetention == .keepAll, "explicit keep-all retention decodes")
+    let retainJSON = String(data: try encoder.encode(explicitSeven), encoding: .utf8) ?? ""
+    expect(retainJSON.contains("\"historyRetention\":\"sevenDays\""), "encoded settings persist historyRetention", retainJSON)
+    expect(HistoryRetention.allCases == [.sevenDays, .keepAll], "retention picker exposes seven days and keep all")
+} catch {
+    expect(false, "history settings decode tests did not throw", "\(error)")
+}
+
+let sampleHistory: [HistoryEntry] = [
+    HistoryEntry(id: "h1", createdAtUnix: 1_766_566_800, appName: "Notes", text: "Send PR_42 to Alex before lunch"),
+    HistoryEntry(id: "h2", createdAtUnix: 1_766_566_860, appName: "Slack", text: "Meeting notes for the release"),
+    HistoryEntry(id: "h3", createdAtUnix: 1_766_480_000, appName: nil, text: "Yesterday transcript with receipt"),
+]
+expect(HistoryQuery.filter(sampleHistory, search: " ").count == 3, "blank history search shows all entries")
+expect(HistoryQuery.filter(sampleHistory, search: "pr_42").map(\.id) == ["h1"], "search matches transcript case-insensitively")
+expect(HistoryQuery.filter(sampleHistory, search: "SLACK").map(\.id) == ["h2"], "search matches source app case-insensitively")
+expect(HistoryQuery.filter(sampleHistory, search: "release").map(\.id) == ["h2"], "search matches transcript text")
+expect(HistoryQuery.filter(sampleHistory, search: "zzz").isEmpty, "search with no match returns empty")
+expect(HistoryQuery.filter(sampleHistory, search: "  meeting  ").map(\.id) == ["h2"], "search trims surrounding whitespace")
+
+var utcCalendar = Calendar(identifier: .gregorian)
+utcCalendar.timeZone = TimeZone(secondsFromGMT: 0)!
+let groups = HistoryQuery.groupedByDay(sampleHistory, calendar: utcCalendar)
+expect(groups.count == 2, "history groups by local calendar day, newest day first")
+expect(groups.first?.entries.map(\.id) == ["h2", "h1"], "entries within a day are newest first")
+expect(groups.last?.entries.map(\.id) == ["h3"], "older day is second group")
+
+let dayReference = Date(timeIntervalSince1970: 1_766_566_800)
+let todayTitle = HistoryQuery.dayTitle(
+    utcCalendar.startOfDay(for: dayReference),
+    calendar: utcCalendar,
+    now: dayReference
+)
+expect(todayTitle == "Today", "history day title labels today")
+let yesterdayTitle = HistoryQuery.dayTitle(
+    utcCalendar.startOfDay(for: Date(timeIntervalSince1970: 1_766_480_000)),
+    calendar: utcCalendar,
+    now: dayReference
+)
+expect(yesterdayTitle == "Yesterday", "history day title labels yesterday")
+let olderTitle = HistoryQuery.dayTitle(
+    utcCalendar.startOfDay(for: Date(timeIntervalSince1970: 1_766_000_000)),
+    calendar: utcCalendar,
+    now: dayReference
+)
+expect(olderTitle != "Today" && olderTitle != "Yesterday" && !olderTitle.isEmpty, "older history day title uses a date label")
+
+// Revision gate: stale background append snapshots must not overwrite newer clear/delete UI.
+var historyGate = HistoryRevisionGate()
+expect(historyGate.accept(revision: 1), "history gate accepts initial revision")
+expect(!historyGate.accept(revision: 0), "history gate rejects older revision after append")
+expect(historyGate.accept(revision: 1), "history gate accepts equal revision snapshots")
+expect(historyGate.accept(revision: 5), "history gate accepts newer revision")
+expect(!historyGate.accept(revision: 4), "history gate rejects stale queued snapshot after clear")
+historyGate.reset()
+expect(historyGate.accept(revision: 0), "history gate resets for a new store session")
+let decodedHistoryState = try decoder.decode(
+    HistoryStateResponse.self,
+    from: Data(#"{"revision":7,"epoch":2,"entries":[{"id":"e1","createdAtUnix":1766566800,"appName":"Notes","text":"Saved once"}]}"#.utf8)
+)
+expect(decodedHistoryState.revision == 7 && decodedHistoryState.epoch == 2, "history state decodes revision and epoch")
+expect(decodedHistoryState.entries.count == 1 && decodedHistoryState.entries[0].text == "Saved once", "history state decodes entries")
+
+// MARK: - Latency diagnostics (pure local numeric records)
+
+var latencyTrace = LatencyTrace(trigger: "hands-free", releaseAt: 10.0)
+latencyTrace.apply(TranscriptionMetrics(
+    wavDoneAt: 10.012,
+    workerStartAt: 10.012,
+    workerDoneAt: 10.412,
+    renderDoneAt: 10.415,
+    timings: TranscriptionTimings(
+        worker: "helper",
+        coldStart: false,
+        queueMs: 5,
+        launchMs: nil,
+        modelLoadMs: nil,
+        inferenceMs: 300,
+        encodeMs: 60,
+        decodeMs: 210,
+        workerMs: 400,
+        fallbackFromHelper: false
+    )
+))
+let pasteCapture = DeliveryTimingCapture()
+pasteCapture.mark(.completed, at: 10.6)
+pasteCapture.mark(.pasteDispatch, at: 10.430)
+pasteCapture.mark(.clipboardWrite, at: 10.400)
+pasteCapture.mark(.pasteDispatch, at: 10.999) // first mark wins
+latencyTrace.applyDelivery(pasteCapture)
+let pastedRecord = latencyTrace.record(outcome: "pasted", createdAtUnix: 1_700_000_000)
+expect(pastedRecord.releaseToWavMs == 12, "latency release-to-WAV is measured from release", "\(String(describing: pastedRecord.releaseToWavMs))")
+expect(pastedRecord.releaseToDispatchMs == 430, "latency release-to-dispatch measured", "\(String(describing: pastedRecord.releaseToDispatchMs))")
+expect(pastedRecord.releaseToPasteMs == 430, "latency release-to-paste measured from release", "\(String(describing: pastedRecord.releaseToPasteMs))")
+expect(pastedRecord.releaseToConfirmationMs == 600, "latency confirmation separated from dispatch", "\(String(describing: pastedRecord.releaseToConfirmationMs))")
+expect(pastedRecord.dispatchToConfirmationMs == 170, "latency dispatch-to-confirmation interval", "\(String(describing: pastedRecord.dispatchToConfirmationMs))")
+expect(pastedRecord.workerCallMs == 400, "latency worker call interval measured")
+expect(pastedRecord.renderMs == 3, "latency render interval measured")
+expect(pastedRecord.worker == "helper" && pastedRecord.coldStart == false && pastedRecord.inferenceMs == 300, "latency carries numeric Rust phase timings")
+expect(pastedRecord.pasteDispatched, "paste dispatch flag true for pasted outcome")
+expect(pasteCapture.time(for: .pasteDispatch) == 10.430, "first timing mark wins for duplicate event")
+
+let encodedLatency = String(data: try encoder.encode(pastedRecord), encoding: .utf8) ?? ""
+for forbidden in ["/tmp", "/Users", "transcript", "\"text\"", "\"audio\"", "\"path\"", "\"appName\""] {
+    expect(!encodedLatency.contains(forbidden), "latency JSON contains no content/path field \(forbidden)", encodedLatency)
+}
+for required in ["releaseToPasteMs", "releaseToConfirmationMs", "queueMs", "inferenceMs", "worker", "coldStart"] {
+    expect(encodedLatency.contains("\"\(required)\""), "latency JSON includes \(required)", encodedLatency)
+}
+
+var copyTrace = LatencyTrace(trigger: "hold", releaseAt: 20.0)
+copyTrace.apply(TranscriptionMetrics(wavDoneAt: 20.02, workerStartAt: 20.02, workerDoneAt: 20.22, renderDoneAt: 20.23, timings: nil))
+let copyCapture = DeliveryTimingCapture()
+copyCapture.mark(.clipboardWrite, at: 20.260)
+copyCapture.mark(.completed, at: 20.300)
+copyTrace.applyDelivery(copyCapture)
+let copiedRecord = copyTrace.record(outcome: "copied", createdAtUnix: 1_700_000_001)
+expect(!copiedRecord.pasteDispatched, "clipboard fallback does not claim paste dispatch")
+expect(copiedRecord.releaseToPasteMs == nil, "clipboard fallback does not report release-to-paste")
+expect(copiedRecord.releaseToDispatchMs == 260 && copiedRecord.releaseToConfirmationMs == 300, "copy fallback dispatch and confirmation separated")
+
+var cancelledTrace = LatencyTrace(trigger: "hold", releaseAt: 30.0)
+cancelledTrace.apply(TranscriptionMetrics(wavDoneAt: 30.01, workerStartAt: 30.01, workerDoneAt: nil, renderDoneAt: nil, timings: nil))
+let cancelledRecord = cancelledTrace.record(outcome: "cancelled", createdAtUnix: 1_700_000_002)
+expect(cancelledRecord.releaseToPasteMs == nil && cancelledRecord.releaseToConfirmationMs == nil, "cancelled trace does not invent paste/confirmation times")
+expect(cancelledRecord.workerCallMs == nil, "incomplete worker call has no fabricated duration")
+
+// Writer: local only, owner-only permissions, append-only JSON lines.
+do {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("hewn-latency-test-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    LatencyLogWriter.append(pastedRecord, dataDir: dir.path)
+    LatencyLogWriter.append(copiedRecord, dataDir: dir.path)
+    let file = dir.appendingPathComponent("logs").appendingPathComponent("latency.jsonl")
+    let contents = try String(contentsOf: file, encoding: .utf8)
+    let lines = contents.split(separator: "\n")
+    expect(lines.count == 2, "latency log appends one JSON line per record")
+    expect(lines.allSatisfy { $0.contains("\"outcome\"") }, "latency lines are JSON records")
+    let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
+    if let perms = attrs[.posixPermissions] as? NSNumber {
+        expect(perms.intValue & 0o777 == 0o600, "latency log is owner-only 0600", String(perms.intValue, radix: 8))
+    }
+    LatencyLogWriter.clear(dataDir: dir.path)
+    expect(!FileManager.default.fileExists(atPath: file.path), "latency log clear removes file")
+} catch {
+    expect(false, "latency writer test did not throw", "\(error)")
+}
+
+do {
+    let legacyLatency = try decoder.decode(
+        AppSettings.self,
+        from: Data(#"{"schemaVersion":1,"theme":"dark","onboardingComplete":true,"rewriteEnabled":false,"saveHistory":false,"shortcut":"Option"}"#.utf8)
+    )
+    expect(legacyLatency.warmSpeechHelper, "legacy settings enable the warm speech helper by default")
+    expect(!legacyLatency.latencyDiagnostics, "legacy settings keep latency diagnostics off by default")
+    var enabledLatency = legacyLatency
+    enabledLatency.warmSpeechHelper = false
+    enabledLatency.latencyDiagnostics = true
+    let roundtrip = try decoder.decode(AppSettings.self, from: try encoder.encode(enabledLatency))
+    expect(!roundtrip.warmSpeechHelper && roundtrip.latencyDiagnostics, "diagnostics/helper settings roundtrip")
+    expect(AppSettings.default.warmSpeechHelper && !AppSettings.default.latencyDiagnostics, "helper defaults on and diagnostics default off")
+} catch {
+    expect(false, "latency settings decode tests did not throw", "\(error)")
+}
+
+// MARK: - Hands-free gesture state machine (deterministic timing)
+
+func makeGesture() -> DictationGesture {
+    DictationGesture(config: DictationGestureConfig(tapMaxHoldMs: 250, doubleTapGapMs: 320))
+}
+
+// Hold boundary: duration <= 250ms is a tap; 251ms is a normal hold that finishes at once.
+var holdBoundary = makeGesture()
+expect(holdBoundary.handle(.optionDown(atMs: 1000)) == .startShortcutCapture, "hold: Option down starts capture")
+expect(holdBoundary.handle(.optionUp(atMs: 1250)) == .discardFirstTap, "hold boundary: 250ms release is a quick tap")
+expect(holdBoundary.isPendingDoubleTap, "first quick tap arms the double-tap window")
+var holdJustOver = makeGesture()
+expect(holdJustOver.handle(.optionDown(atMs: 1000)) == .startShortcutCapture, "hold 251: down starts capture")
+expect(holdJustOver.handle(.optionUp(atMs: 1251)) == .finishCapture, "hold boundary: 251ms release finishes immediately (no delay)")
+expect(holdJustOver.phase == .idle, "hold 251: phase returns idle after finish")
+
+// First tap + second tap latches hands-free; inclusive gap boundary is 320ms.
+var doubleTap = makeGesture()
+expect(doubleTap.handle(.optionDown(atMs: 100)) == .startShortcutCapture, "double tap: first down starts capture")
+expect(doubleTap.handle(.optionUp(atMs: 200)) == .discardFirstTap, "double tap: first release discards and waits")
+expect(doubleTap.phase == .pendingDoubleTap(deadlineMs: 520), "double tap: deadline is first release + 320ms")
+expect(doubleTap.handle(.tick(atMs: 520)) == .none, "double tap: tick at exact deadline keeps pending window")
+expect(doubleTap.handle(.optionDown(atMs: 520)) == .startShortcutCapture, "double tap: second press at exact gap boundary starts capture")
+expect(doubleTap.phase == .pressing(startedAtMs: 520, pressIndex: .second), "double tap: second press tracked as second")
+expect(doubleTap.handle(.optionUp(atMs: 770)) == .latchHandsFree, "double tap: second release at 250ms latches hands-free")
+expect(doubleTap.phase == .handsFree, "double tap: locked hands-free phase")
+expect(doubleTap.isHandsFree && doubleTap.indicatorAllowed, "hands-free keeps indicator allowed while Option is up")
+
+// Gap one millisecond too late is a fresh first press, not a latch.
+var expired = makeGesture()
+_ = expired.handle(.optionDown(atMs: 0))
+_ = expired.handle(.optionUp(atMs: 100))
+expect(expired.handle(.tick(atMs: 421)) == .clearPending, "expiry tick after deadline clears pending")
+expect(expired.phase == .idle, "expiry tick leaves idle")
+var lateSecond = makeGesture()
+_ = lateSecond.handle(.optionDown(atMs: 0))
+_ = lateSecond.handle(.optionUp(atMs: 100))
+expect(lateSecond.handle(.optionDown(atMs: 421)) == .startShortcutCapture, "late second press starts fresh capture")
+expect(lateSecond.phase == .pressing(startedAtMs: 421, pressIndex: .first), "late press is first press, not second")
+expect(lateSecond.handle(.optionUp(atMs: 500)) == .discardFirstTap, "late quick press becomes a new first tap")
+
+// Second press held beyond tap limit finishes as a normal hold instead of latching.
+var secondLongHold = makeGesture()
+_ = secondLongHold.handle(.optionDown(atMs: 0))
+_ = secondLongHold.handle(.optionUp(atMs: 100))
+_ = secondLongHold.handle(.optionDown(atMs: 300))
+expect(secondLongHold.handle(.optionUp(atMs: 551)) == .finishCapture, "second long press (251ms) finishes instead of latching")
+expect(secondLongHold.phase == .idle, "second long press leaves idle")
+
+var secondBoundary = makeGesture()
+_ = secondBoundary.handle(.optionDown(atMs: 0))
+_ = secondBoundary.handle(.optionUp(atMs: 100))
+_ = secondBoundary.handle(.optionDown(atMs: 300))
+expect(secondBoundary.handle(.optionUp(atMs: 550)) == .latchHandsFree, "second press at exact 250ms latches")
+
+// Hands-free stop tap: one clean Option tap/release finishes; chord is dirty and keeps recording.
+var handsFree = makeGesture()
+_ = handsFree.handle(.optionDown(atMs: 0))
+_ = handsFree.handle(.optionUp(atMs: 80))
+_ = handsFree.handle(.optionDown(atMs: 200))
+_ = handsFree.handle(.optionUp(atMs: 280))
+expect(handsFree.phase == .handsFree, "hands-free latch setup")
+expect(handsFree.handle(.optionDown(atMs: 1000)) == .none, "hands-free stop tap down has no transcribe effect yet")
+expect(handsFree.phase == .handsFreePressing(startedAtMs: 1000), "hands-free stop tap down tracked")
+expect(handsFree.indicatorAllowed, "indicator remains visible while stop tap is pressed")
+expect(handsFree.handle(.optionUp(atMs: 1100)) == .finishCapture, "clean Option tap release finishes hands-free exactly once")
+expect(handsFree.phase == .idle, "hands-free finish leaves idle")
+
+var handsFreeChord = makeGesture()
+_ = handsFreeChord.handle(.optionDown(atMs: 0))
+_ = handsFreeChord.handle(.optionUp(atMs: 80))
+_ = handsFreeChord.handle(.optionDown(atMs: 200))
+_ = handsFreeChord.handle(.optionUp(atMs: 280))
+_ = handsFreeChord.handle(.optionDown(atMs: 1000))
+expect(handsFreeChord.handle(.optionCombination(atMs: 1030)) == .none, "Option chord during hands-free stop press is preserved and does not cancel")
+expect(handsFreeChord.phase == .handsFree, "chord leaves hands-free locked and recording")
+expect(handsFreeChord.handle(.optionUp(atMs: 1050)) == .none, "dirty stop press release does not finish hands-free")
+expect(handsFreeChord.phase == .handsFree, "hands-free remains active after chord")
+expect(handsFreeChord.handle(.optionDown(atMs: 1200)) == .none, "next clean stop tap starts")
+expect(handsFreeChord.handle(.optionUp(atMs: 1250)) == .finishCapture, "next clean stop tap finishes once")
+
+var handsFreeOtherInput = makeGesture()
+_ = handsFreeOtherInput.handle(.optionDown(atMs: 0))
+_ = handsFreeOtherInput.handle(.optionUp(atMs: 80))
+_ = handsFreeOtherInput.handle(.optionDown(atMs: 200))
+_ = handsFreeOtherInput.handle(.optionUp(atMs: 280))
+expect(handsFreeOtherInput.handle(.otherInput(atMs: 500)) == .none, "typing during hands-free keeps recording")
+expect(handsFreeOtherInput.phase == .handsFree, "hands-free persists through other input")
+_ = handsFreeOtherInput.handle(.optionDown(atMs: 1000))
+expect(handsFreeOtherInput.handle(.otherInput(atMs: 1010)) == .none, "other input during stop press returns to hands-free")
+expect(handsFreeOtherInput.phase == .handsFree, "dirty stop press by other input does not finish")
+
+// Escape cancels held, pending and hands-free states immediately.
+var escapeHeld = makeGesture()
+_ = escapeHeld.handle(.optionDown(atMs: 0))
+expect(escapeHeld.handle(.escape(atMs: 50)) == .cancelCapture, "Escape during hold cancels capture")
+expect(escapeHeld.phase == .idle, "Escape during hold resets idle")
+expect(escapeHeld.handle(.optionUp(atMs: 80)) == .none, "Option release after Escape is ignored")
+
+var escapePending = makeGesture()
+_ = escapePending.handle(.optionDown(atMs: 0))
+_ = escapePending.handle(.optionUp(atMs: 80))
+expect(escapePending.handle(.escape(atMs: 100)) == .clearPending, "Escape during pending first tap clears without transcribing")
+expect(escapePending.phase == .idle, "Escape pending leaves idle")
+
+var escapeHandsFree = makeGesture()
+_ = escapeHandsFree.handle(.optionDown(atMs: 0))
+_ = escapeHandsFree.handle(.optionUp(atMs: 80))
+_ = escapeHandsFree.handle(.optionDown(atMs: 200))
+_ = escapeHandsFree.handle(.optionUp(atMs: 280))
+expect(escapeHandsFree.handle(.escape(atMs: 400)) == .cancelCapture, "Escape cancels hands-free")
+expect(escapeHandsFree.phase == .idle, "Escape hands-free leaves idle")
+
+var escapeStopPress = makeGesture()
+_ = escapeStopPress.handle(.optionDown(atMs: 0))
+_ = escapeStopPress.handle(.optionUp(atMs: 80))
+_ = escapeStopPress.handle(.optionDown(atMs: 200))
+_ = escapeStopPress.handle(.optionUp(atMs: 280))
+_ = escapeStopPress.handle(.optionDown(atMs: 400))
+expect(escapeStopPress.handle(.escape(atMs: 420)) == .cancelCapture, "Escape cancels hands-free even during stop press")
+
+// Chords, other input and monitor interruption never accidentally latch.
+var comboFirst = makeGesture()
+expect(comboFirst.handle(.optionDown(atMs: 0)) == .startShortcutCapture, "combo: first down starts capture")
+expect(comboFirst.handle(.optionCombination(atMs: 20)) == .cancelCapture, "Option chord cancels pending capture")
+expect(comboFirst.phase == .idle, "chord resets idle")
+expect(comboFirst.handle(.optionUp(atMs: 60)) == .none, "chord release ignored")
+expect(comboFirst.handle(.optionDown(atMs: 100)) == .startShortcutCapture, "rapid press after chord starts fresh first press")
+expect(comboFirst.handle(.optionCombination(atMs: 150)) == .cancelCapture, "second chord also cancels; no latch armed")
+expect(comboFirst.handle(.optionDown(atMs: 200)) == .startShortcutCapture, "tap after chords is first press")
+expect(comboFirst.handle(.optionUp(atMs: 230)) == .discardFirstTap, "tap after chords becomes first tap, not latch")
+
+var pendingResetByOther = makeGesture()
+_ = pendingResetByOther.handle(.optionDown(atMs: 0))
+_ = pendingResetByOther.handle(.optionUp(atMs: 80))
+expect(pendingResetByOther.handle(.otherInput(atMs: 120)) == .clearPending, "other input clears pending first tap")
+expect(pendingResetByOther.phase == .idle, "other input leaves idle")
+
+var otherDuringPress = makeGesture()
+_ = otherDuringPress.handle(.optionDown(atMs: 0))
+expect(otherDuringPress.handle(.otherInput(atMs: 20)) == .cancelCapture, "other input during press cancels capture")
+expect(otherDuringPress.handle(.optionUp(atMs: 60)) == .none, "release after dirty press ignored")
+
+var interruptedPress = makeGesture()
+_ = interruptedPress.handle(.optionDown(atMs: 0))
+expect(interruptedPress.handle(.interrupt(atMs: 10)) == .cancelCapture, "monitor interruption cancels held capture")
+expect(interruptedPress.phase == .idle, "monitor interruption resets idle")
+
+var interruptedPending = makeGesture()
+_ = interruptedPending.handle(.optionDown(atMs: 0))
+_ = interruptedPending.handle(.optionUp(atMs: 50))
+expect(interruptedPending.handle(.interrupt(atMs: 60)) == .clearPending, "monitor interruption clears pending first tap")
+expect(interruptedPending.phase == .idle, "monitor interruption pending leaves idle")
+
+var interruptedHandsFree = makeGesture()
+_ = interruptedHandsFree.handle(.optionDown(atMs: 0))
+_ = interruptedHandsFree.handle(.optionUp(atMs: 50))
+_ = interruptedHandsFree.handle(.optionDown(atMs: 100))
+_ = interruptedHandsFree.handle(.optionUp(atMs: 150))
+expect(interruptedHandsFree.handle(.interrupt(atMs: 500)) == .cancelCapture, "monitor interruption cancels hands-free safely")
+expect(interruptedHandsFree.phase == .idle, "monitor interruption hands-free leaves idle")
+
+// Recording limit force-finishes hold/hands-free and clears pending.
+var limitHold = makeGesture()
+_ = limitHold.handle(.optionDown(atMs: 0))
+expect(limitHold.handle(.forceFinish(atMs: 120_000)) == .finishCapture, "recording limit finishes active hold/hands-free once")
+expect(limitHold.phase == .idle, "recording limit leaves idle")
+var limitHandsFree = makeGesture()
+_ = limitHandsFree.handle(.optionDown(atMs: 0))
+_ = limitHandsFree.handle(.optionUp(atMs: 50))
+_ = limitHandsFree.handle(.optionDown(atMs: 100))
+_ = limitHandsFree.handle(.optionUp(atMs: 150))
+expect(limitHandsFree.handle(.forceFinish(atMs: 120_000)) == .finishCapture, "recording limit finishes hands-free")
+var limitPending = makeGesture()
+_ = limitPending.handle(.optionDown(atMs: 0))
+_ = limitPending.handle(.optionUp(atMs: 50))
+expect(limitPending.handle(.forceFinish(atMs: 1000)) == .clearPending, "recording limit clears pending instead of transcribing")
+expect(limitPending.phase == .idle, "limit pending leaves idle")
+
+// Reset (click mode takeover) and restartability after finish/cancel.
+var resetGesture = makeGesture()
+_ = resetGesture.handle(.optionDown(atMs: 0))
+expect(resetGesture.handle(.reset) == .cancelCapture, "click reset cancels active shortcut capture")
+expect(resetGesture.phase == .idle, "reset leaves idle")
+expect(resetGesture.handle(.optionDown(atMs: 100)) == .startShortcutCapture, "gesture reusable after reset")
+expect(resetGesture.handle(.optionUp(atMs: 200)) == .discardFirstTap, "restart: first tap after reset discarded")
+expect(resetGesture.handle(.optionDown(atMs: 350)) == .startShortcutCapture, "restart: second tap starts capture")
+expect(resetGesture.handle(.optionUp(atMs: 400)) == .latchHandsFree, "restart: second tap latches")
+
+// Indicator visibility is derived strictly from active capture plus held/hands-free gesture.
+var indicatorGesture = makeGesture()
+expect(!dictationIndicatorVisible(activeCapture: true, gesture: indicatorGesture), "indicator hidden while idle")
+_ = indicatorGesture.handle(.optionDown(atMs: 0))
+expect(dictationIndicatorVisible(activeCapture: true, gesture: indicatorGesture), "indicator visible while held shortcut captures")
+expect(!dictationIndicatorVisible(activeCapture: false, gesture: indicatorGesture), "indicator hidden without active capture")
+_ = indicatorGesture.handle(.optionUp(atMs: 100))
+expect(!dictationIndicatorVisible(activeCapture: true, gesture: indicatorGesture), "indicator hidden during first-tap gap")
+_ = indicatorGesture.handle(.optionDown(atMs: 300))
+_ = indicatorGesture.handle(.optionUp(atMs: 360))
+expect(dictationIndicatorVisible(activeCapture: true, gesture: indicatorGesture), "indicator stays visible throughout hands-free")
+_ = indicatorGesture.handle(.optionDown(atMs: 500))
+expect(dictationIndicatorVisible(activeCapture: true, gesture: indicatorGesture), "indicator visible while stop tap pressed")
+expect(!dictationIndicatorVisible(activeCapture: true, gesture: DictationGesture()), "click/idle gesture never shows indicator even while recording")
+
+// MARK: - Global Option hotkey modifier tracker and interaction boundaries
+
+var cleanHotkey = HotkeyModifierState()
+expect(cleanHotkey.handleFlagsChanged(isOption: true, hasOtherMods: false) == .optionDown, "clean Option down emits optionDown")
+expect(cleanHotkey.optionPhysicalDown, "physical Option down tracked")
+expect(cleanHotkey.handleFlagsChanged(isOption: true, hasOtherMods: true) == .optionComboCancel, "modifier added during Option press is a chord cancel")
+expect(cleanHotkey.handleFlagsChanged(isOption: true, hasOtherMods: false) == .none, "releasing chord modifier while Option still down emits nothing")
+expect(cleanHotkey.handleFlagsChanged(isOption: false, hasOtherMods: false) == .none, "dirty Option release emits no optionUp")
+expect(!cleanHotkey.optionPhysicalDown, "dirty release clears physical Option state")
+expect(cleanHotkey.handleFlagsChanged(isOption: true, hasOtherMods: false) == .optionDown, "next clean press after chord works")
+expect(cleanHotkey.handleFlagsChanged(isOption: false, hasOtherMods: false) == .optionUp, "clean release emits optionUp")
+
+// Cmd held -> Option down -> Cmd released while Option still down must never synthesize Option down.
+var chordFirstHotkey = HotkeyModifierState()
+expect(chordFirstHotkey.handleFlagsChanged(isOption: false, hasOtherMods: true) == .otherInput, "Cmd alone is other input")
+expect(chordFirstHotkey.handleFlagsChanged(isOption: true, hasOtherMods: true) == .none, "Option pressed with Cmd held never starts dictation")
+expect(chordFirstHotkey.handleFlagsChanged(isOption: true, hasOtherMods: false) == .none, "Cmd release while Option still down must not synthesize optionDown")
+expect(chordFirstHotkey.handleFlagsChanged(isOption: false, hasOtherMods: false) == .none, "dirty Option release after chord-first press emits nothing")
+expect(chordFirstHotkey.handleFlagsChanged(isOption: true, hasOtherMods: false) == .optionDown, "fresh clean Option press works after chord-first release")
+expect(chordFirstHotkey.handleFlagsChanged(isOption: false, hasOtherMods: false) == .optionUp, "fresh clean release emits optionUp")
+
+var chordKeyHotkey = HotkeyModifierState()
+expect(chordKeyHotkey.handleFlagsChanged(isOption: true, hasOtherMods: false) == .optionDown, "clean Option down before key chord")
+expect(chordKeyHotkey.handleKeyDown() == .optionComboCancel, "non-modifier key while Option down cancels once")
+expect(chordKeyHotkey.handleKeyDown() == .none, "further keys during dirty Option press emit nothing")
+expect(chordKeyHotkey.handleFlagsChanged(isOption: false, hasOtherMods: false) == .none, "release after key chord suppressed")
+expect(chordKeyHotkey.handleKeyDown() == .otherInput, "keydown without Option is other input for pending-tap clearing")
+
+var otherInputHotkey = HotkeyModifierState()
+expect(otherInputHotkey.handleKeyDown() == .otherInput, "key outside Option is other input")
+expect(otherInputHotkey.handleOtherInput() == .otherInput, "mouse outside Option is other input")
+expect(otherInputHotkey.handleFlagsChanged(isOption: true, hasOtherMods: false) == .optionDown, "Option down after other input still starts cleanly")
+expect(otherInputHotkey.handleOtherInput() == .optionComboCancel, "mouse while Option held cancels clean press")
+expect(otherInputHotkey.handleFlagsChanged(isOption: false, hasOtherMods: false) == .none, "release after mouse chord suppressed")
+
+var escapeHotkey = HotkeyModifierState()
+expect(escapeHotkey.handleFlagsChanged(isOption: true, hasOtherMods: false) == .optionDown, "Option down before Escape")
+escapeHotkey.invalidatePressForEscape()
+expect(escapeHotkey.handleFlagsChanged(isOption: false, hasOtherMods: false) == .none, "Option release after Escape emits nothing")
+expect(escapeHotkey.handleFlagsChanged(isOption: true, hasOtherMods: false) == .optionDown, "new press after Escape still works")
+
+var interruptedHotkey = HotkeyModifierState()
+expect(interruptedHotkey.handleFlagsChanged(isOption: true, hasOtherMods: false) == .optionDown, "Option down before monitor interruption")
+interruptedHotkey.reset()
+expect(interruptedHotkey.handleFlagsChanged(isOption: false, hasOtherMods: false) == .otherInput, "reset clears physical Option tracking")
+expect(interruptedHotkey.handleFlagsChanged(isOption: true, hasOtherMods: false) == .optionDown, "clean press works after monitor interruption")
+
+// AppState interaction boundaries: click/toggle captures and busy pipelines own the session.
+let idleGesture = DictationGesture()
+expect(!shortcutGestureEventsAllowed(gesture: idleGesture, recorderRecording: true, pipelineBusy: false), "Option events ignored while click/toggle recording active")
+expect(!shortcutGestureEventsAllowed(gesture: idleGesture, recorderRecording: false, pipelineBusy: true), "Option events ignored while pipeline or worker unwind busy")
+expect(!shortcutGestureEventsAllowed(gesture: idleGesture, recorderRecording: true, pipelineBusy: true), "Option events ignored while both click capture and pipeline busy")
+expect(shortcutGestureEventsAllowed(gesture: idleGesture, recorderRecording: false, pipelineBusy: false), "Option events handled when idle")
+
+var shortcutGesture = makeGesture()
+_ = shortcutGesture.handle(.optionDown(atMs: 0))
+expect(shortcutGesture.isCapturing, "shortcut press active")
+expect(shortcutGestureEventsAllowed(gesture: shortcutGesture, recorderRecording: true, pipelineBusy: false), "active shortcut capture receives its own release/chord events despite recorder active")
+_ = shortcutGesture.handle(.optionUp(atMs: 100))
+expect(shortcutGesture.isPendingDoubleTap, "shortcut gesture pending first tap")
+expect(shortcutGestureEventsAllowed(gesture: shortcutGesture, recorderRecording: false, pipelineBusy: false), "pending shortcut tap may receive second tap")
+expect(!shortcutGestureEventsAllowed(gesture: shortcutGesture, recorderRecording: true, pipelineBusy: false), "pending shortcut tap blocked if unrelated recording becomes active")
+expect(!shortcutGestureEventsAllowed(gesture: shortcutGesture, recorderRecording: false, pipelineBusy: true), "pending shortcut tap blocked while pipeline busy")
+
+expect(canBeginCapture(recorderRecording: false, pipelineBusy: false), "capture may begin when idle")
+expect(!canBeginCapture(recorderRecording: true, pipelineBusy: false), "capture blocked while recorder already active")
+expect(!canBeginCapture(recorderRecording: false, pipelineBusy: true), "capture blocked while processing/inserting/unwinding")
+expect(!canBeginCapture(recorderRecording: true, pipelineBusy: true), "capture blocked when both busy")
+
+expect(escapeShouldCancelCapture(recorderRecording: true, pipelineBusy: false), "Escape cancels click/toggle recording")
+expect(escapeShouldCancelCapture(recorderRecording: false, pipelineBusy: true), "Escape cancels busy processing/inserting pipeline")
+expect(escapeShouldCancelCapture(recorderRecording: true, pipelineBusy: true), "Escape cancels when both")
+expect(!escapeShouldCancelCapture(recorderRecording: false, pipelineBusy: false), "Escape idle does nothing")
+
+// MARK: - Indicator envelope and delayed shoulder sampler
+
+var envelope = VoiceLevelEnvelope()
+envelope.ingest(1.0, deltaTime: 0.05)
+let attackValue = envelope.value
+let attackAlpha = 1.0 - exp(-0.05 / 0.035)
+expect(abs(attackValue - attackAlpha) < 1e-9, "envelope attacks quickly", "\(attackValue)")
+envelope.ingest(0.0, deltaTime: 0.05)
+let releaseAlpha = 1.0 - exp(-0.05 / 0.18)
+expect(abs(envelope.value - attackAlpha * (1.0 - releaseAlpha)) < 1e-9, "envelope decays more slowly than attack")
+expect(attackAlpha > releaseAlpha, "attack is faster than release")
+var quietEnvelope = VoiceLevelEnvelope()
+quietEnvelope.ingest(0.1, deltaTime: 0.05)
+expect(quietEnvelope.value > 0 && quietEnvelope.value < 0.1, "quiet speech stays a small smoothed level")
+var zeroEnvelope = VoiceLevelEnvelope()
+zeroEnvelope.ingest(0, deltaTime: 0.05)
+expect(zeroEnvelope.value == 0, "silence envelope is zero")
+
+var sampler = IndicatorSampler()
+expect(sampler.sample(at: 1.0) == .silence, "empty sampler is silent")
+for i in 0..<20 {
+    let t = Double(i) * 0.05
+    let level = 0.2 + 0.03 * Double(i % 5)
+    sampler.ingest(level: level, at: t)
+}
+let probeTime = 0.72
+let probe = sampler.sample(at: probeTime)
+let expectedDelayed = sampler.sample(at: probeTime - IndicatorSampler.shoulderDelaySeconds).current
+expect(abs(probe.delayed - expectedDelayed) < 1e-9, "shoulder sample is delayed by 75 ms")
+expect(sampler.sample(at: -1.0).current == 0, "sampler before first sample is zero")
+let boundedBefore = sampler.sample(at: 0.95)
+expect(boundedBefore.current >= 0 && boundedBefore.current <= 1, "sampled current remains normalized")
+sampler.reset()
+expect(sampler.sample(at: 1.0) == .silence, "reset clears sampler history")
+expect(IndicatorSample.staticShape.current > 0 && IndicatorSample.staticShape.delayed > 0, "Reduce Motion uses the approved static shape")
+expect(IndicatorSampler.shoulderDelaySeconds == 0.075, "indicator shoulder delay matches ~75 ms plan")
 
 print("\n\(passed) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

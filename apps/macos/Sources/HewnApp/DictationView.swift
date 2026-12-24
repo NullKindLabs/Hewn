@@ -10,12 +10,16 @@ struct DictationView: View {
                 shortcutHero
                 if let receipt = state.activeSession?.receipt {
                     receiptBanner(receipt)
+                } else if let session = state.activeSession,
+                          session.stage == .error,
+                          let message = session.errorMessage,
+                          !message.isEmpty {
+                    sessionNotice(message)
+                } else if state.activeSession?.stage == .cancelled {
+                    sessionNotice("Dictation cancelled. Nothing was inserted or saved.")
                 }
                 statusGrid
                 typedTester
-                if state.appSettings.saveHistory {
-                    historyPanel
-                }
             }
             .frame(maxWidth: 820, alignment: .leading)
             .padding(.horizontal, 28)
@@ -29,16 +33,23 @@ struct DictationView: View {
                 Text("Dictation")
                     .font(.system(size: 28, weight: .semibold))
                     .tracking(-0.5)
-                Text("Hold Option, speak, and release to paste locally at your cursor.")
+                Text("Hold Option, speak, and release to paste locally at your cursor. Double-tap Option for hands-free.")
                     .font(.system(size: 14))
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
-            if state.activeSession != nil {
-                Button("Open Review") {
-                    state.destination = .review
+            HStack(spacing: 8) {
+                Button("History") {
+                    state.destination = .history
                 }
                 .controlSize(.small)
+                if state.activeSession != nil {
+                    Button("Open Review") {
+                        state.destination = .review
+                    }
+                    .controlSize(.small)
+                }
             }
         }
     }
@@ -55,15 +66,19 @@ struct DictationView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 8) {
                         KeyCap(text: "⌥ Option")
-                        Text(state.activeSession?.stage == .recording ? "Listening…" : "Hold to talk")
+                        Text(heroTitle)
                             .font(.system(size: 15, weight: .semibold))
                         if !state.hotkeyActive {
                             StatusBadge(text: "Inactive", tone: .warn)
                         }
+                        if state.isHandsFreeRecording {
+                            StatusBadge(text: "Hands-free", tone: .accent)
+                        }
                     }
-                    Text("Release Option to transcribe and paste. Press Esc or any Option combo to cancel.")
+                    Text("Hold Option, speak, and release to paste. Double-tap Option for hands-free; one clean Option tap or Esc finishes or cancels.")
                         .font(.system(size: 12.5))
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Spacer()
@@ -75,10 +90,34 @@ struct DictationView: View {
                     .buttonStyle(.borderedProminent)
                     .tint(.red)
                 } else {
-                    Button("Start dictation") {
+                    HewnPrimaryButton("Start dictation") {
                         state.startDictation(triggerMode: "toggle")
                     }
-                    .buttonStyle(.borderedProminent)
+                }
+            }
+        }
+    }
+
+    private var heroTitle: String {
+        guard state.activeSession?.stage == .recording else { return "Hold to talk" }
+        return state.isHandsFreeRecording ? "Hands-free listening…" : "Listening…"
+    }
+
+    private func sessionNotice(_ message: String) -> some View {
+        GlassCard(cornerRadius: 12) {
+            HStack(alignment: .top, spacing: 12) {
+                StatusBadge(text: "Dictation", tone: .warn)
+                Text(message)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                if state.settingsTab != .privacy {
+                    Button("Open Privacy") {
+                        state.settingsTab = .privacy
+                        state.destination = .settings
+                    }
+                    .controlSize(.small)
                 }
             }
         }
@@ -181,7 +220,7 @@ struct DictationView: View {
                 Divider().opacity(0.45)
                 statusRow(
                     title: "Option shortcut",
-                    value: state.hotkeyActive ? "Global hold-Option listener running." : "Allow Input Monitoring to detect Option in other apps.",
+                    value: state.hotkeyActive ? "Global hold and double-tap listener running." : "Allow Input Monitoring to detect Option in other apps.",
                     badge: state.hotkeyActive ? ("Active", .ok) : ("Inactive", .warn),
                     actionTitle: state.hotkeyActive ? nil : "Enable",
                     action: { state.enableOptionShortcut() }
@@ -222,7 +261,7 @@ struct DictationView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Offline renderer test")
                     .font(.system(size: 13.5, weight: .semibold))
-                Text("Exercise Hewn's real local Rust renderer and Review view without using the microphone.")
+                Text("Exercise Afterquill's real local Rust renderer and Review view without using the microphone.")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                 HStack(spacing: 10) {
@@ -237,48 +276,4 @@ struct DictationView: View {
         }
     }
 
-    private var historyPanel: some View {
-        GlassCard {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("Local history")
-                        .font(.system(size: 13.5, weight: .semibold))
-                    Spacer()
-                    if !state.history.isEmpty {
-                        Button("Clear") { state.clearHistory() }
-                            .controlSize(.small)
-                    }
-                }
-                if state.history.isEmpty {
-                    Text("No saved dictations yet.")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(state.history.prefix(20)) { entry in
-                        HStack(alignment: .top, spacing: 10) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(entry.text)
-                                    .font(.system(size: 13))
-                                    .textSelection(.enabled)
-                                HStack(spacing: 6) {
-                                    if let app = entry.appName, !app.isEmpty {
-                                        Text(app)
-                                    }
-                                    Text(Date(timeIntervalSince1970: TimeInterval(entry.createdAtUnix)), style: .relative)
-                                }
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button("Copy") { state.copyTextExplicit(entry.text) }
-                                .controlSize(.small)
-                        }
-                        if entry.id != state.history.prefix(20).last?.id {
-                            Divider().opacity(0.4)
-                        }
-                    }
-                }
-            }
-        }
-    }
 }

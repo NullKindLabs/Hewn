@@ -3,7 +3,7 @@ name = "hewn-runtime"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Hewn local runtime: model store, download service, worker supervision, session state."
+description = "Afterquill local runtime: model store, download service, worker supervision, session state."
 
 [dependencies]
 hewn-core = { path = "../hewn-core" }

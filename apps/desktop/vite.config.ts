@@ -1,7 +1,7 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-// Hewn desktop frontend. No remote origins are allowed by the Tauri CSP; every font and asset
+// Afterquill desktop frontend. No remote origins are allowed by the Tauri CSP; every font and asset
 // is bundled from local npm packages.
 export default defineConfig({
   plugins: [react()],

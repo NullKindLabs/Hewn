@@ -6,8 +6,8 @@
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use hewn_core::diff::{assemble_rewrite, validate_rewrite, RewriteReview};
@@ -34,20 +34,23 @@ use hewn_runtime::models::{
 };
 use hewn_runtime::paths::HewnPaths;
 use hewn_runtime::store::{
-    delete_history, load_app_settings, load_glossary, load_history, load_overrides,
-    load_preferences, now_unix, reset_app_override, save_app_settings, save_glossary,
-    save_history, save_preferences, set_app_override, HistoryEntry,
+    append_history_entry, delete_history, delete_history_entry_report, load_app_settings,
+    load_glossary, load_history_with_settings_report, load_overrides, load_preferences, now_unix,
+    prune_history_by_retention, reset_app_override, save_app_settings, save_glossary,
+    save_preferences, set_app_override,
+};
+use hewn_runtime::speech_helper::{
+    transcribe_speech, WarmSpeechManager, HELPER_BIN, HELPER_IDLE_TIMEOUT, HELPER_PREPARE_TIMEOUT,
 };
 use hewn_runtime::temp::cleanup_stale_files;
 use hewn_runtime::workers::{
-    rewrite_with_llama, transcribe_wav_with_task, SpeechTask, WorkerStatus, LLAMA_BIN,
-    LLAMA_FALLBACK_BIN, WHISPER_BIN,
+    rewrite_with_llama, SpeechTask, WorkerError, WorkerStatus, LLAMA_BIN, LLAMA_FALLBACK_BIN,
+    WHISPER_BIN,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 const TRANSCRIBE_TIMEOUT_SECS: u64 = 120;
-const MAX_HISTORY_ENTRIES: usize = 200;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -203,7 +206,40 @@ pub struct HewnHandle {
     download_service: DownloadService,
     download_cancel: Arc<AtomicBool>,
     worker_cancel: Arc<AtomicBool>,
+    prepare_cancel: Arc<AtomicBool>,
+    speech_helper: WarmSpeechManager,
+    /// Serializes every history read-modify-write and history-affecting settings change.
+    history_lock: Mutex<()>,
+    /// Bumped on whole-history destructive operations (clear/disable/enable reset) so a queued
+    /// append from before the operation can never resurrect deleted data.
+    history_epoch: AtomicU64,
+    /// Monotonic revision for ordering background UI updates against newer history snapshots.
+    history_revision: AtomicU64,
     sink: Arc<Mutex<EventSink>>,
+}
+
+fn lock_history(handle: &HewnHandle) -> Result<MutexGuard<'_, ()>, String> {
+    handle
+        .history_lock
+        .lock()
+        .map_err(|_| "local history is unavailable (lock poisoned)".to_string())
+}
+
+fn bump_history_revision(handle: &HewnHandle) {
+    handle.history_revision.fetch_add(1, Ordering::SeqCst);
+}
+
+fn worker_error_kind(error: &WorkerError) -> &'static str {
+    match error {
+        WorkerError::NotAvailable(_) => "unavailable",
+        WorkerError::Spawn(_) => "spawn",
+        WorkerError::Isolation(_) => "isolation",
+        WorkerError::TimedOut => "timeout",
+        WorkerError::Cancelled => "cancelled",
+        WorkerError::Failed { .. } => "failed",
+        WorkerError::TempFile(_) => "temp_file",
+        WorkerError::InvalidOutput(_) => "invalid_output",
+    }
 }
 
 impl HewnHandle {
@@ -295,7 +331,18 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
             let overrides = load_overrides(&handle.paths).unwrap_or_default();
             let settings = load_app_settings(&handle.paths).unwrap_or_default();
             let glossary = load_glossary(&handle.paths).unwrap_or_default();
-            let history = load_history(&handle.paths, settings.save_history).unwrap_or_default();
+            let history = {
+                let _guard = lock_history(handle)?;
+                match load_history_with_settings_report(&handle.paths, &settings, now_unix()) {
+                    Ok((entries, changed)) => {
+                        if changed {
+                            bump_history_revision(handle);
+                        }
+                        entries
+                    }
+                    Err(_) => Vec::new(),
+                }
+            };
             let catalog = handle.catalog()?;
             let installed = list_installed(&handle.paths);
             let workers = handle.worker_status();
@@ -340,10 +387,64 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
         }
 
         "save_app_settings" => {
-            let settings: AppSettings = serde_json::from_value(args).map_err(|e| e.to_string())?;
-            save_app_settings(&handle.paths, &settings).map_err(|e| e.to_string())?;
-            if !settings.save_history {
-                let _ = delete_history(&handle.paths);
+            let mut settings: AppSettings = serde_json::from_value(args).map_err(|e| e.to_string())?;
+            let _history_guard = lock_history(handle)?;
+            let previous = load_app_settings(&handle.paths).unwrap_or_default();
+            // Any fresh opt-in (off -> on) defaults to seven-day retention, even for callers
+            // that do not explicitly set historyRetention. Existing opted-in records without
+            // an explicit choice remain legacy KeepAll.
+            if !previous.save_history
+                && settings.save_history
+                && settings.history_retention.is_none()
+            {
+                settings.history_retention = Some(hewn_core::prefs::HistoryRetention::SevenDays);
+            }
+            let was_enabled = previous.save_history;
+            let now_enabled = settings.save_history;
+            let retention_changed = was_enabled
+                && now_enabled
+                && previous.effective_history_retention() != settings.effective_history_retention();
+            if was_enabled && !now_enabled {
+                // Turning history off must delete the file and surface delete errors instead of
+                // silently leaving deleted-intent data behind or allowing a queued append to land.
+                save_app_settings(&handle.paths, &settings).map_err(|e| e.to_string())?;
+                if let Err(error) = delete_history(&handle.paths) {
+                    let _ = save_app_settings(&handle.paths, &previous);
+                    return Err(format!(
+                        "could not delete local history when disabling: {error}"
+                    ));
+                }
+                handle.history_epoch.fetch_add(1, Ordering::SeqCst);
+                bump_history_revision(handle);
+            } else if !was_enabled && now_enabled {
+                // Fresh opt-in starts clean and cannot pick up stale or queued pre-consent data.
+                if let Err(error) = delete_history(&handle.paths) {
+                    return Err(format!(
+                        "could not clear stale local history when enabling: {error}"
+                    ));
+                }
+                save_app_settings(&handle.paths, &settings).map_err(|e| e.to_string())?;
+                handle.history_epoch.fetch_add(1, Ordering::SeqCst);
+                bump_history_revision(handle);
+            } else if retention_changed {
+                save_app_settings(&handle.paths, &settings).map_err(|e| e.to_string())?;
+                match prune_history_by_retention(&handle.paths, &settings, now_unix()) {
+                    Ok(removed) => {
+                        if removed > 0 {
+                            bump_history_revision(handle);
+                        }
+                    }
+                    Err(error) => {
+                        let _ = save_app_settings(&handle.paths, &previous);
+                        return Err(format!("could not apply history retention: {error}"));
+                    }
+                }
+            } else {
+                // Non-history setting changes must not touch or race the history files.
+                save_app_settings(&handle.paths, &settings).map_err(|e| e.to_string())?;
+            }
+            if !settings.warm_speech_helper {
+                handle.speech_helper.release();
             }
             Ok(serde_json::to_value(settings).map_err(|e| e.to_string())?)
         }
@@ -376,41 +477,105 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
             Ok(serde_json::to_value(glossary).map_err(|e| e.to_string())?)
         }
 
-        "list_history" => {
+        "history_epoch" => Ok(json!({
+            "epoch": handle.history_epoch.load(Ordering::SeqCst),
+        })),
+
+        "history_state" => {
+            let _guard = lock_history(handle)?;
             let settings = load_app_settings(&handle.paths).unwrap_or_default();
-            let entries = load_history(&handle.paths, settings.save_history).map_err(|e| e.to_string())?;
+            let (entries, changed) =
+                load_history_with_settings_report(&handle.paths, &settings, now_unix())
+                    .map_err(|e| e.to_string())?;
+            if changed {
+                bump_history_revision(handle);
+            }
+            Ok(json!({
+                "revision": handle.history_revision.load(Ordering::SeqCst),
+                "epoch": handle.history_epoch.load(Ordering::SeqCst),
+                "entries": entries,
+            }))
+        }
+
+        "list_history" => {
+            let _guard = lock_history(handle)?;
+            let settings = load_app_settings(&handle.paths).unwrap_or_default();
+            let (entries, changed) =
+                load_history_with_settings_report(&handle.paths, &settings, now_unix())
+                    .map_err(|e| e.to_string())?;
+            if changed {
+                bump_history_revision(handle);
+            }
             Ok(serde_json::to_value(entries).map_err(|e| e.to_string())?)
         }
 
         "append_history" => {
+            let _guard = lock_history(handle)?;
             let settings = load_app_settings(&handle.paths).unwrap_or_default();
             if !settings.save_history {
                 return Ok(json!([]));
             }
-            let text = args.get("text").and_then(Value::as_str).unwrap_or("").trim().to_string();
-            if text.is_empty() {
-                let entries = load_history(&handle.paths, true).unwrap_or_default();
+            if let Some(epoch) = args.get("epoch").and_then(Value::as_u64) {
+                if epoch != handle.history_epoch.load(Ordering::SeqCst) {
+                    // The history was cleared or disabled after this append was queued.
+                    // Drop the stale write and return the current stored state.
+                    let (entries, changed) = load_history_with_settings_report(
+                        &handle.paths,
+                        &settings,
+                        now_unix(),
+                    )
+                    .map_err(|e| e.to_string())?;
+                    if changed {
+                        bump_history_revision(handle);
+                    }
+                    return Ok(serde_json::to_value(entries).map_err(|e| e.to_string())?);
+                }
+            }
+            let text = args.get("text").and_then(Value::as_str).unwrap_or("");
+            if text.trim().is_empty() {
+                let (entries, changed) =
+                    load_history_with_settings_report(&handle.paths, &settings, now_unix())
+                        .map_err(|e| e.to_string())?;
+                if changed {
+                    bump_history_revision(handle);
+                }
                 return Ok(serde_json::to_value(entries).map_err(|e| e.to_string())?);
             }
             let app_name = args.get("appName").and_then(Value::as_str).map(|s| s.to_string());
-            let mut entries = load_history(&handle.paths, true).unwrap_or_default();
-            let id = format!("h-{}-{}", now_unix(), entries.len());
-            entries.insert(
-                0,
-                HistoryEntry {
-                    id,
-                    created_at_unix: now_unix(),
-                    app_name,
-                    text,
-                },
-            );
-            entries.truncate(MAX_HISTORY_ENTRIES);
-            save_history(&handle.paths, entries.clone()).map_err(|e| e.to_string())?;
+            let entries = append_history_entry(
+                &handle.paths,
+                &settings,
+                text,
+                app_name,
+                now_unix(),
+            )
+            .map_err(|e| e.to_string())?;
+            bump_history_revision(handle);
             Ok(serde_json::to_value(entries).map_err(|e| e.to_string())?)
         }
 
+        "delete_history_entry" => {
+            let id = args
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or("missing history entry id")?;
+            let _guard = lock_history(handle)?;
+            let settings = load_app_settings(&handle.paths).unwrap_or_default();
+            let (entries, changed) =
+                delete_history_entry_report(&handle.paths, id).map_err(|e| e.to_string())?;
+            if changed {
+                bump_history_revision(handle);
+            }
+            let visible = if settings.save_history { entries } else { Vec::new() };
+            Ok(serde_json::to_value(visible).map_err(|e| e.to_string())?)
+        }
+
         "clear_history" => {
-            delete_history(&handle.paths).map_err(|e| e.to_string())?;
+            let _guard = lock_history(handle)?;
+            delete_history(&handle.paths)
+                .map_err(|e| format!("could not clear local history: {e}"))?;
+            handle.history_epoch.fetch_add(1, Ordering::SeqCst);
+            bump_history_revision(handle);
             Ok(json!([]))
         }
 
@@ -453,6 +618,49 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
             Ok(serde_json::to_value(result).map_err(|e| e.to_string())?)
         }
 
+        "prepare_transcription" => {
+            let settings = load_app_settings(&handle.paths).unwrap_or_default();
+            if !settings.warm_speech_helper {
+                return Ok(json!({ "prepared": false, "worker": "cli", "reason": "disabled" }));
+            }
+            let Some(helper_bin) = handle.find_worker(HELPER_BIN) else {
+                return Ok(json!({ "prepared": false, "worker": "cli", "reason": "unavailable" }));
+            };
+            let Some(model) = active_model_for(&handle.paths, ModelKind::Speech) else {
+                return Ok(json!({ "prepared": false, "worker": "cli", "reason": "no_model" }));
+            };
+            let Ok(model_path) = model.primary_path(&handle.paths) else {
+                return Ok(json!({ "prepared": false, "worker": "cli", "reason": "model_unavailable" }));
+            };
+            handle.prepare_cancel.store(false, Ordering::SeqCst);
+            match handle.speech_helper.prepare(
+                &helper_bin,
+                &model.id,
+                &model_path,
+                HELPER_PREPARE_TIMEOUT,
+                &handle.prepare_cancel,
+            ) {
+                Ok(report) => Ok(json!({
+                    "prepared": true,
+                    "worker": "helper",
+                    "warm": report.warm,
+                    "queueMs": report.queue_ms,
+                    "launchMs": report.launch_ms,
+                    "modelLoadMs": report.model_load_ms,
+                })),
+                Err(error) => Ok(json!({
+                    "prepared": false,
+                    "worker": "cli",
+                    "reason": worker_error_kind(&error),
+                })),
+            }
+        }
+
+        "release_speech_helper" => {
+            let released = handle.speech_helper.release();
+            Ok(json!({ "released": released }))
+        }
+
         "transcribe_wav" => {
             let req: TranscribeArgs = serde_json::from_value(args).map_err(|e| e.to_string())?;
             let task = req.task.unwrap_or_default();
@@ -463,10 +671,23 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
                 .ok_or_else(|| "No local speech model is installed. Download or import one in Local models.".to_string())?;
             ensure_translation_model(task, &model)?;
             let model_path = model.primary_path(&handle.paths).map_err(|e| e.to_string())?;
+            let settings = load_app_settings(&handle.paths).unwrap_or_default();
+            let helper_bin = if settings.warm_speech_helper {
+                handle.find_worker(HELPER_BIN)
+            } else {
+                None
+            };
 
             handle.worker_cancel.store(false, Ordering::SeqCst);
-            let output = transcribe_wav_with_task(
+            let output = transcribe_speech(
                 &whisper_cli,
+                helper_bin.as_deref(),
+                if helper_bin.is_some() {
+                    Some(&handle.speech_helper)
+                } else {
+                    None
+                },
+                &model.id,
                 &model_path,
                 Path::new(&req.wav_path),
                 req.language,
@@ -482,6 +703,7 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
                 "elapsedMs": output.elapsed_ms,
                 "modelId": model.id,
                 "task": task,
+                "timings": output.timings,
             }))
         }
 
@@ -620,6 +842,7 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
                 &handle.download_cancel,
             )
             .map_err(|e| e.to_string())?;
+            handle.speech_helper.release();
             Ok(json!({
                 "installed": installed,
                 "installedModels": list_installed(&handle.paths),
@@ -636,6 +859,7 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
                 other => return Err(format!("unsupported model kind: {other}")),
             }
             .map_err(|e| e.to_string())?;
+            handle.speech_helper.release();
             Ok(json!({
                 "installed": installed,
                 "installedModels": list_installed(&handle.paths),
@@ -654,6 +878,7 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
         "rollback_model" => {
             let model_id = args.get("modelId").and_then(Value::as_str).ok_or("missing modelId")?;
             let rolled = rollback_model(&handle.paths, model_id).map_err(|e| e.to_string())?;
+            handle.speech_helper.release();
             Ok(json!({
                 "rolledBack": rolled,
                 "installedModels": list_installed(&handle.paths),
@@ -663,6 +888,7 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
         "remove_model" => {
             let model_id = args.get("modelId").and_then(Value::as_str).ok_or("missing modelId")?;
             remove_model(&handle.paths, model_id).map_err(|e| e.to_string())?;
+            handle.speech_helper.release();
             Ok(json!({ "installedModels": list_installed(&handle.paths) }))
         }
 
@@ -699,6 +925,11 @@ pub extern "C" fn hewn_init(data_dir: *const c_char, worker_dir: *const c_char) 
             download_service: DownloadService::approved(),
             download_cancel: Arc::new(AtomicBool::new(false)),
             worker_cancel: Arc::new(AtomicBool::new(false)),
+            prepare_cancel: Arc::new(AtomicBool::new(false)),
+            speech_helper: WarmSpeechManager::new(HELPER_IDLE_TIMEOUT),
+            history_lock: Mutex::new(()),
+            history_epoch: AtomicU64::new(0),
+            history_revision: AtomicU64::new(0),
             sink: Arc::new(Mutex::new(EventSink { ctx: 0, cb: None })),
         });
         Box::into_raw(handle)
@@ -715,6 +946,8 @@ pub extern "C" fn hewn_destroy(handle: *mut HewnHandle) {
         let boxed = unsafe { Box::from_raw(handle) };
         boxed.download_cancel.store(true, Ordering::SeqCst);
         boxed.worker_cancel.store(true, Ordering::SeqCst);
+        boxed.prepare_cancel.store(true, Ordering::SeqCst);
+        boxed.speech_helper.shutdown();
         if let Ok(mut sink) = boxed.sink.lock() {
             sink.cb = None;
         };
@@ -784,6 +1017,7 @@ pub extern "C" fn hewn_cancel_worker(handle: *mut HewnHandle) {
     }
     let h = unsafe { &*handle };
     h.worker_cancel.store(true, Ordering::SeqCst);
+    h.prepare_cancel.store(true, Ordering::SeqCst);
 }
 
 #[no_mangle]
@@ -1063,6 +1297,11 @@ mod tests {
             download_service: DownloadService::approved(),
             download_cancel: Arc::new(AtomicBool::new(false)),
             worker_cancel: Arc::new(AtomicBool::new(false)),
+            prepare_cancel: Arc::new(AtomicBool::new(false)),
+            speech_helper: WarmSpeechManager::new(HELPER_IDLE_TIMEOUT),
+            history_lock: Mutex::new(()),
+            history_epoch: AtomicU64::new(0),
+            history_revision: AtomicU64::new(0),
             sink: Arc::new(Mutex::new(EventSink { ctx: 0, cb: None })),
         };
         (handle, root)
@@ -1180,6 +1419,315 @@ mod tests {
         .unwrap();
         assert_eq!(old["rendered"], "déjà, ça");
         assert_eq!(old["status"], "rendered");
+        drop(handle);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn history_test_handle(name: &str) -> (HewnHandle, PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "hewn-ffi-history-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = HewnPaths::new(&root);
+        let _ = paths.ensure();
+        let handle = HewnHandle {
+            paths,
+            worker_dir: None,
+            download_service: DownloadService::approved(),
+            download_cancel: Arc::new(AtomicBool::new(false)),
+            worker_cancel: Arc::new(AtomicBool::new(false)),
+            prepare_cancel: Arc::new(AtomicBool::new(false)),
+            speech_helper: WarmSpeechManager::new(HELPER_IDLE_TIMEOUT),
+            history_lock: Mutex::new(()),
+            history_epoch: AtomicU64::new(0),
+            history_revision: AtomicU64::new(0),
+            sink: Arc::new(Mutex::new(EventSink { ctx: 0, cb: None })),
+        };
+        (handle, root)
+    }
+
+    fn enable_history(handle: &HewnHandle) -> serde_json::Value {
+        let mut settings = AppSettings::default();
+        settings.save_history = true;
+        dispatch(
+            handle,
+            "save_app_settings",
+            serde_json::to_value(settings).unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn disable_history(handle: &HewnHandle) -> Result<serde_json::Value, String> {
+        let mut settings = load_app_settings(&handle.paths).unwrap();
+        settings.save_history = false;
+        dispatch(
+            handle,
+            "save_app_settings",
+            serde_json::to_value(settings).unwrap(),
+        )
+    }
+
+    #[test]
+    fn ffi_history_epoch_drops_stale_queued_appends_after_clear_and_disable() {
+        let (handle, root) = history_test_handle("epoch");
+        let saved = enable_history(&handle);
+        assert_eq!(saved["historyRetention"], "sevenDays");
+        let epoch1 = dispatch(&handle, "history_epoch", json!({})).unwrap()["epoch"]
+            .as_u64()
+            .unwrap();
+
+        let appended = dispatch(
+            &handle,
+            "append_history",
+            json!({"text": "first", "appName": "Notes", "epoch": epoch1}),
+        )
+        .unwrap();
+        assert_eq!(appended.as_array().unwrap().len(), 1);
+        let state_before = dispatch(&handle, "history_state", json!({})).unwrap();
+        let rev_before_clear = state_before["revision"].as_u64().unwrap();
+        assert_eq!(state_before["entries"][0]["text"], "first");
+
+        dispatch(&handle, "clear_history", json!({})).unwrap();
+        let epoch2 = dispatch(&handle, "history_epoch", json!({})).unwrap()["epoch"]
+            .as_u64()
+            .unwrap();
+        assert!(epoch2 > epoch1);
+        let state_after_clear = dispatch(&handle, "history_state", json!({})).unwrap();
+        assert!(state_after_clear["revision"].as_u64().unwrap() > rev_before_clear);
+        assert!(state_after_clear["entries"].as_array().unwrap().is_empty());
+
+        // A queued append carrying the pre-clear epoch must not resurrect history.
+        let stale = dispatch(
+            &handle,
+            "append_history",
+            json!({"text": "ghost", "appName": "Notes", "epoch": epoch1}),
+        )
+        .unwrap();
+        assert!(stale.as_array().unwrap().is_empty());
+        assert!(dispatch(&handle, "list_history", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .is_empty());
+
+        let fresh = dispatch(
+            &handle,
+            "append_history",
+            json!({"text": "second", "appName": "Notes", "epoch": epoch2}),
+        )
+        .unwrap();
+        assert_eq!(fresh.as_array().unwrap().len(), 1);
+        assert_eq!(fresh[0]["text"], "second");
+        let state = dispatch(&handle, "history_state", json!({})).unwrap();
+        assert_eq!(state["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(state["entries"][0]["text"], "second");
+
+        let saved_off = disable_history(&handle).unwrap();
+        assert_eq!(saved_off["saveHistory"], false);
+        let epoch3 = dispatch(&handle, "history_epoch", json!({})).unwrap()["epoch"]
+            .as_u64()
+            .unwrap();
+        assert!(epoch3 > epoch2);
+        assert!(!handle.paths.history_file().exists(), "disabling deletes history file");
+        let after_disable = dispatch(
+            &handle,
+            "append_history",
+            json!({"text": "must not return", "appName": "Notes", "epoch": epoch2}),
+        )
+        .unwrap();
+        assert!(after_disable.as_array().unwrap().is_empty());
+        assert!(dispatch(&handle, "list_history", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .is_empty());
+        drop(handle);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ffi_history_delete_entry_and_state_revision() {
+        use hewn_runtime::store::HistoryEntry;
+        let (handle, root) = history_test_handle("delete");
+        enable_history(&handle);
+        let epoch = dispatch(&handle, "history_epoch", json!({})).unwrap()["epoch"]
+            .as_u64()
+            .unwrap();
+        dispatch(
+            &handle,
+            "append_history",
+            json!({"text": "keep one", "appName": "Notes", "epoch": epoch}),
+        )
+        .unwrap();
+        dispatch(
+            &handle,
+            "append_history",
+            json!({"text": "delete me", "appName": "Mail", "epoch": epoch}),
+        )
+        .unwrap();
+        let state = dispatch(&handle, "history_state", json!({})).unwrap();
+        let entries: Vec<HistoryEntry> =
+            serde_json::from_value(state["entries"].clone()).unwrap();
+        assert_eq!(entries.len(), 2);
+        let target = entries
+            .iter()
+            .find(|e| e.text == "delete me")
+            .unwrap()
+            .id
+            .clone();
+        let rev_before = state["revision"].as_u64().unwrap();
+        let remaining = dispatch(
+            &handle,
+            "delete_history_entry",
+            json!({"id": target}),
+        )
+        .unwrap();
+        assert_eq!(remaining.as_array().unwrap().len(), 1);
+        assert_eq!(remaining[0]["text"], "keep one");
+        let after = dispatch(&handle, "history_state", json!({})).unwrap();
+        assert!(after["revision"].as_u64().unwrap() > rev_before);
+        assert_eq!(after["entries"].as_array().unwrap().len(), 1);
+        drop(handle);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ffi_history_concurrent_appends_are_serialized() {
+        let (handle, root) = history_test_handle("concurrent");
+        enable_history(&handle);
+        let epoch = dispatch(&handle, "history_epoch", json!({})).unwrap()["epoch"]
+            .as_u64()
+            .unwrap();
+        std::thread::scope(|scope| {
+            let mut joins = Vec::new();
+            for i in 0..8u32 {
+                let handle_ref = &handle;
+                joins.push(scope.spawn(move || {
+                    dispatch(
+                        handle_ref,
+                        "append_history",
+                        json!({
+                            "text": format!("entry {i}"),
+                            "appName": "Notes",
+                            "epoch": epoch,
+                        }),
+                    )
+                    .unwrap()
+                }));
+            }
+            for join in joins {
+                let result = join.join().unwrap();
+                assert!(!result.as_array().unwrap().is_empty());
+            }
+        });
+        let state = dispatch(&handle, "history_state", json!({})).unwrap();
+        let entries = state["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 8, "no concurrent append may be lost: {entries:?}");
+        let mut texts: Vec<String> = entries
+            .iter()
+            .map(|e| e["text"].as_str().unwrap().to_string())
+            .collect();
+        texts.sort();
+        let mut expected: Vec<String> = (0..8).map(|i| format!("entry {i}")).collect();
+        expected.sort();
+        assert_eq!(texts, expected);
+        drop(handle);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ffi_history_retention_change_prunes_without_resurrecting_old_entries() {
+        use hewn_runtime::store::{save_history, HistoryEntry};
+        let (handle, root) = history_test_handle("retention");
+        let mut settings = AppSettings::default();
+        settings.save_history = true;
+        settings.history_retention = Some(hewn_core::prefs::HistoryRetention::KeepAll);
+        dispatch(
+            &handle,
+            "save_app_settings",
+            serde_json::to_value(settings.clone()).unwrap(),
+        )
+        .unwrap();
+        let epoch = dispatch(&handle, "history_epoch", json!({})).unwrap()["epoch"]
+            .as_u64()
+            .unwrap();
+        let now = now_unix();
+        save_history(
+            &handle.paths,
+            vec![HistoryEntry {
+                id: "old-entry".into(),
+                created_at_unix: now.saturating_sub(8 * 24 * 60 * 60),
+                app_name: None,
+                text: "stale old".into(),
+            }],
+        )
+        .unwrap();
+        let rev_before = dispatch(&handle, "history_state", json!({})).unwrap()["revision"]
+            .as_u64()
+            .unwrap();
+        settings.history_retention = Some(hewn_core::prefs::HistoryRetention::SevenDays);
+        dispatch(
+            &handle,
+            "save_app_settings",
+            serde_json::to_value(settings).unwrap(),
+        )
+        .unwrap();
+        let state = dispatch(&handle, "history_state", json!({})).unwrap();
+        assert!(state["entries"].as_array().unwrap().is_empty());
+        assert!(state["revision"].as_u64().unwrap() >= rev_before);
+
+        // A queued append from before the retention change may still complete, but it can
+        // only add its new entry; pruned old entries never come back.
+        let appended = dispatch(
+            &handle,
+            "append_history",
+            json!({"text": "new entry", "appName": "Notes", "epoch": epoch}),
+        )
+        .unwrap();
+        assert_eq!(appended.as_array().unwrap().len(), 1);
+        assert_eq!(appended[0]["text"], "new entry");
+        assert!(appended
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["text"] != "stale old"));
+        drop(handle);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ffi_history_disable_delete_error_is_reported_and_settings_roll_back() {
+        let (handle, root) = history_test_handle("disable-error");
+        enable_history(&handle);
+        let epoch = dispatch(&handle, "history_epoch", json!({})).unwrap()["epoch"]
+            .as_u64()
+            .unwrap();
+        dispatch(
+            &handle,
+            "append_history",
+            json!({"text": "keep safe", "appName": "Notes", "epoch": epoch}),
+        )
+        .unwrap();
+        let history_path = handle.paths.history_file();
+        std::fs::remove_file(&history_path).unwrap();
+        std::fs::create_dir(&history_path).unwrap();
+        let err = disable_history(&handle).unwrap_err();
+        assert!(
+            err.contains("delete local history") || err.contains("disabling"),
+            "unexpected error: {err}"
+        );
+        let settings = load_app_settings(&handle.paths).unwrap();
+        assert!(
+            settings.save_history,
+            "failed disable must roll settings back to enabled"
+        );
+        assert!(history_path.is_dir());
         drop(handle);
         let _ = std::fs::remove_dir_all(&root);
     }

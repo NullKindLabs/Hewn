@@ -41,10 +41,10 @@ function AppChrome({
           <i />
         </span>
       )}
-      <button className="brand-button" onClick={onHome} aria-label="Hewn home">
+      <button className="brand-button" onClick={onHome} aria-label="Afterquill home">
         <BrandMark size={20} />
         <span className="brand-word" data-tauri-drag-region>
-          Hewn
+          Afterquill
         </span>
       </button>
       <span className="chrome-spacer" data-tauri-drag-region />
@@ -344,9 +344,9 @@ function MainApp() {
       <div className="boot-shell">
         <div className="fatal-screen">
           <BrandMark size={44} />
-          <h1>Hewn could not read its local settings</h1>
+          <h1>Afterquill could not read its local settings</h1>
           <p>{bootError}</p>
-          <p className="muted">No data was sent anywhere. Fix or remove the local settings file and reopen Hewn.</p>
+          <p className="muted">No data was sent anywhere. Fix or remove the local settings file and reopen Afterquill.</p>
         </div>
       </div>
     );
@@ -357,7 +357,7 @@ function MainApp() {
       <div className="boot-shell">
         <div className="loading-screen" role="status" aria-live="polite">
           <BrandMark size={44} />
-          <p>Opening Hewn…</p>
+          <p>Opening Afterquill…</p>
         </div>
       </div>
     );

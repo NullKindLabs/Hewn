@@ -2,8 +2,9 @@ import { memo, useSyncExternalStore } from "react";
 import type { CSSProperties } from "react";
 
 /**
- * Folded-wave mark: a white folded ribbon on a black rounded tile. Kept inline so the shell,
- * Setup, Review and the loading/fatal screens never depend on a remote or generated asset.
+ * Approved Afterquill quill-A mark: a light mark on the graphite app tile (#191B20), copied
+ * from the approved 768 × 768 icon source. Kept inline so the shell, Setup, Review and the
+ * loading/fatal screens never depend on a remote or generated asset.
  */
 export function BrandMark({ size = 26, className }: { size?: number; className?: string }) {
   return (
@@ -11,15 +12,20 @@ export function BrandMark({ size = 26, className }: { size?: number; className?:
       className={className ? `brand-mark ${className}` : "brand-mark"}
       width={size}
       height={size}
-      viewBox="0 0 1280 1280"
+      viewBox="0 0 768 768"
       aria-hidden="true"
       focusable="false"
     >
-      <rect x="64" y="64" width="1152" height="1152" rx="256" fill="#000" />
-      <path
-        fill="#fff"
-        d="M274 765V566c0-35 16-61 45-82l151-108c48-35 108-6 108 48v158c0 38 35 54 69 34l157-105c25-17 36-39 36-64v-16a70 70 0 0 1 140 0v334a70 70 0 0 1-140 0v-47L652 835c-44 28-101-2-101-55V633c0-13-14-18-25-10l-104 70c-12 9-19 23-19 38v34a64.5 64.5 0 0 1-129 0Z"
-      />
+      <rect width="768" height="768" rx="172" fill="#191B20" />
+      <g transform="translate(108 160)" color="#F5F6F9">
+        <g fill="currentColor">
+          <path
+            fillRule="evenodd"
+            d="M2 445 198 41C222-10 299-12 322 41L384 182Q339 193 294 214L259 128 187 288C332 183 483 186 549 166Q540 193 516 225Q494 236 452 241Q474 246 498 247Q464 292 391 310Q414 311 434 306L496 445H386Q382 445 380 441L335 332Q226 332 164 362L129 441Q127 445 122 445ZM59 407Q185 284 410 233Q224 289 59 407Z"
+          />
+          <circle cx="514" cy="348" r="36" />
+        </g>
+      </g>
     </svg>
   );
 }

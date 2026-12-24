@@ -83,7 +83,7 @@ function previewSession(kind: string): SessionView | null {
         manualPasteRequired: false,
         headline: "Inserted at the cursor",
         detail:
-          "Pasted once at the cursor in the original field; the expected text was confirmed. The transcript remains on your clipboard; Hewn does not automatically restore your previous clipboard.",
+          "Pasted once at the cursor in the original field; the expected text was confirmed. The transcript remains on your clipboard; Afterquill does not automatically restore your previous clipboard.",
       },
     };
   }
@@ -101,7 +101,7 @@ function previewSession(kind: string): SessionView | null {
         reason: "targetChanged",
         headline: "Copied — press ⌘V to paste",
         detail:
-          "The destination changed during dictation, so Hewn did not paste into the new field. The transcript is on your clipboard; switch back to your original field and press ⌘V to paste it.",
+          "The destination changed during dictation, so Afterquill did not paste into the new field. The transcript is on your clipboard; switch back to your original field and press ⌘V to paste it.",
       },
     };
   }
@@ -119,7 +119,7 @@ function previewSession(kind: string): SessionView | null {
         reason: "clipboardOwnershipLost",
         headline: "Clipboard changed — not copied",
         detail:
-          "Another app changed the clipboard before Hewn could paste, so Hewn did not paste and left the newer clipboard contents untouched. The transcript is still in Hewn Review; copy it from there if you need it.",
+          "Another app changed the clipboard before Afterquill could paste, so Afterquill did not paste and left the newer clipboard contents untouched. The transcript is still in Afterquill Review; copy it from there if you need it.",
       },
     };
   }
@@ -249,7 +249,7 @@ export default function Overlay() {
     if (!session) {
       return {
         kind: "idle",
-        title: "Hewn is ready",
+        title: "Afterquill is ready",
         hint: "Hold ⌥ Option in any text field to dictate.",
         meta: previewMeta(tauri),
         swarm: "idle",
@@ -258,7 +258,7 @@ export default function Overlay() {
     }
     switch (session.stage) {
       case "recording": {
-        const hint = session.triggerMode === "toggle" ? "Finish from tray or Hewn · Esc cancels" : "Release Option to transcribe · Esc cancels";
+        const hint = session.triggerMode === "toggle" ? "Finish from tray or Afterquill · Esc cancels" : "Release Option to transcribe · Esc cancels";
         return {
           kind: "listening",
           title: "Listening",
@@ -304,7 +304,7 @@ export default function Overlay() {
         return {
           kind: "busy",
           title: running ? "Preparing rewrite" : "Ready to review",
-          hint: running ? "Local draft · nothing inserts without your choice." : "Review opens in Hewn · nothing inserts automatically.",
+          hint: running ? "Local draft · nothing inserts without your choice." : "Review opens in Afterquill · nothing inserts automatically.",
           meta: previewMeta(tauri),
           swarm: "rows",
           active: running,
@@ -329,12 +329,12 @@ export default function Overlay() {
             : "Could not finish";
         const actionHint = previewMeta(
           tauri,
-          code.startsWith("microphone") || code.startsWith("missing") ? "Open Hewn to fix setup" : "Press ⌥ Option to try again",
+          code.startsWith("microphone") || code.startsWith("missing") ? "Open Afterquill to fix setup" : "Press ⌥ Option to try again",
         );
         return {
           kind: "error",
           title,
-          hint: session.error?.message ?? "Something went wrong. Open Hewn for the next step.",
+          hint: session.error?.message ?? "Something went wrong. Open Afterquill for the next step.",
           meta: actionHint,
           swarm: "error",
           tone: "error",
@@ -378,7 +378,7 @@ export default function Overlay() {
         return {
           kind: "unconfirmed",
           title: "Finished — nothing confirmed",
-          hint: "Open Hewn to review and copy the transcript. Hewn did not confirm an insertion.",
+          hint: "Open Afterquill to review and copy the transcript. Afterquill did not confirm an insertion.",
           meta: previewMeta(tauri),
           swarm: "unconfirmed",
           tone: "warn",
@@ -387,7 +387,7 @@ export default function Overlay() {
       default:
         return {
           kind: "idle",
-          title: "Hewn is ready",
+          title: "Afterquill is ready",
           hint: "Hold ⌥ Option in any text field to dictate.",
           meta: previewMeta(tauri),
           swarm: "idle",

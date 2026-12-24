@@ -10,11 +10,11 @@ export const CHECKSUM_FILE = "SHA256SUMS.txt";
 export function expectedAssets(version) {
   const v = String(version).replace(/^v/, "");
   return [
-    { os: "macos", arch: "arm64", kind: "dmg", file: `Hewn_${v}_aarch64.dmg` },
-    { os: "macos", arch: "arm64", kind: "app-zip", file: `Hewn_${v}_aarch64.app.zip` },
-    { os: "windows", arch: "x64", kind: "portable-zip", file: `Hewn_${v}_x64_portable.zip` },
-    { os: "linux", arch: "amd64", kind: "appimage", file: `Hewn_${v}_amd64.AppImage` },
-    { os: "linux", arch: "amd64", kind: "deb", file: `Hewn_${v}_amd64.deb` },
+    { os: "macos", arch: "arm64", kind: "dmg", file: `Afterquill_${v}_aarch64.dmg` },
+    { os: "macos", arch: "arm64", kind: "app-zip", file: `Afterquill_${v}_aarch64.app.zip` },
+    { os: "windows", arch: "x64", kind: "portable-zip", file: `Afterquill_${v}_x64_portable.zip` },
+    { os: "linux", arch: "amd64", kind: "appimage", file: `Afterquill_${v}_amd64.AppImage` },
+    { os: "linux", arch: "amd64", kind: "deb", file: `Afterquill_${v}_amd64.deb` },
   ];
 }
 

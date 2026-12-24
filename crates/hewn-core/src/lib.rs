@@ -1,4 +1,4 @@
-//! Hewn core: deterministic, network-free logic shared by the desktop app, CLI and tests.
+//! Afterquill core: deterministic, network-free logic shared by the desktop app, CLI and tests.
 //!
 //! Nothing in this crate can open a socket. Inference workers, downloads and audio capture live
 //! in `hewn-runtime` / the shell so that rendering and rewrite validation stay independent of
@@ -15,7 +15,7 @@ pub mod render;
 pub mod rewrite;
 pub mod translit;
 
-pub const APP_NAME: &str = "Hewn";
+pub const APP_NAME: &str = "Afterquill";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub use lang::{OutputMode, ScriptPreference, SpokenLanguage};

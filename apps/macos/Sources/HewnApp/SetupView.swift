@@ -12,7 +12,7 @@ struct SetupView: View {
             HStack(spacing: 16) {
                 HStack(spacing: 8) {
                     BrandMark(size: 22)
-                    Text("Hewn")
+                    Text("Afterquill")
                         .font(.system(size: 14, weight: .semibold))
                 }
 
@@ -79,16 +79,14 @@ struct SetupView: View {
                 }
                 Spacer()
                 if step < steps.count - 1 {
-                    Button(step == 0 ? "Set up Hewn" : "Continue") {
+                    HewnPrimaryButton(step == 0 ? "Set up Afterquill" : "Continue") {
                         step += 1
                     }
-                    .buttonStyle(.borderedProminent)
                     .controlSize(.large)
                 } else {
-                    Button("Open Hewn") {
+                    HewnPrimaryButton("Open Afterquill") {
                         state.completeOnboarding()
                     }
-                    .buttonStyle(.borderedProminent)
                     .controlSize(.large)
                 }
             }
@@ -109,14 +107,13 @@ struct SetupView: View {
                     .font(.system(size: 32, weight: .semibold))
                     .tracking(-0.6)
 
-                Text("Hold Option in any app, speak, and release. Hewn transcribes locally on this Mac and inserts text at your cursor with no cloud calls.")
+                Text("Hold Option in any app, speak, and release. Double-tap Option for hands-free. Afterquill transcribes locally on this Mac and inserts text at your cursor with no cloud calls.")
                     .font(.system(size: 14.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
                 HStack(spacing: 12) {
-                    Button("Set up Hewn") { step = 1 }
-                        .buttonStyle(.borderedProminent)
+                    HewnPrimaryButton("Set up Afterquill") { step = 1 }
                         .controlSize(.large)
                     Button("I'll set it up later") { state.completeOnboarding() }
                         .buttonStyle(.plain)
@@ -131,9 +128,9 @@ struct SetupView: View {
                     HStack(spacing: 10) {
                         KeyCap(text: "⌥ Option")
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Hold to talk")
+                            Text("Hold to talk · double-tap hands-free")
                                 .font(.system(size: 13, weight: .semibold))
-                            Text("Release to paste · Esc cancels")
+                            Text("Release to paste · tap again or Esc cancels")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(.secondary)
                         }
@@ -158,7 +155,7 @@ struct SetupView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Permissions")
                     .font(.system(size: 26, weight: .semibold))
-                Text("Hewn only requests the macOS permissions needed for local dictation, the Option shortcut, and safe pasting.")
+                Text("Afterquill only requests the macOS permissions needed for local dictation, the Option shortcut, and safe pasting.")
                     .foregroundStyle(.secondary)
             }
 
@@ -176,7 +173,7 @@ struct SetupView: View {
             permissionRow(
                 icon: "hand.point.up.left.fill",
                 title: "Accessibility",
-                detail: "Verifies the focused field and caret before pasting once. Without it, Hewn copies the transcript for manual ⌘V.",
+                detail: "Verifies the focused field and caret before pasting once. Without it, Afterquill copies the transcript for manual ⌘V.",
                 statusText: state.permissions.accessibility ? "Granted" : "Off",
                 tone: state.permissions.accessibility ? .ok : .warn,
                 primaryTitle: state.permissions.accessibility ? nil : "Allow Accessibility",
@@ -187,7 +184,7 @@ struct SetupView: View {
             permissionRow(
                 icon: "keyboard.fill",
                 title: "Input Monitoring",
-                detail: "Lets Hewn detect holding and releasing Option alone in other apps. Option key combinations pass through untouched.",
+                detail: "Lets Afterquill detect holding, releasing or double-tapping Option alone in other apps. Option key combinations pass through untouched.",
                 statusText: state.permissions.inputMonitoring ? "Granted" : "Off",
                 tone: state.permissions.inputMonitoring ? .ok : .warn,
                 primaryTitle: state.permissions.inputMonitoring ? nil : "Enable Option shortcut",
@@ -232,8 +229,7 @@ struct SetupView: View {
 
                     HStack(spacing: 10) {
                         if let primaryTitle {
-                            Button(primaryTitle, action: primaryAction)
-                                .buttonStyle(.borderedProminent)
+                            HewnPrimaryButton(primaryTitle, action: primaryAction)
                                 .controlSize(.small)
                         }
                         Button("Open System Settings", action: settingsAction)
@@ -287,7 +283,7 @@ struct SetupView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Ready to dictate")
                     .font(.system(size: 26, weight: .semibold))
-                Text("Place your cursor in TextEdit, Notes, or any text field. Hold Option, speak, and release.")
+                Text("Place your cursor in TextEdit, Notes, or any text field. Hold Option, speak, and release. Or double-tap Option for hands-free and tap once more to finish.")
                     .foregroundStyle(.secondary)
             }
 
@@ -297,7 +293,7 @@ struct SetupView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Hold to speak · Release to paste")
                             .font(.system(size: 14, weight: .semibold))
-                        Text("Press Esc while recording or transcribing to cancel.")
+                        Text("Double-tap Option for hands-free. One clean tap finishes; Esc cancels.")
                             .font(.system(size: 12.5))
                             .foregroundStyle(.secondary)
                     }

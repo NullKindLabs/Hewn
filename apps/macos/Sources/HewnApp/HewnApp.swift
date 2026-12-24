@@ -6,7 +6,7 @@ struct HewnMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     var body: some Scene {
-        WindowGroup("Hewn") {
+        WindowGroup("Afterquill") {
             RootView(state: delegate.state)
                 .frame(minWidth: 820, minHeight: 580)
         }
@@ -23,6 +23,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let state = AppState()
     private var overlayController: OverlayPanelController?
     private var statusItem: NSStatusItem?
+    private var dictateMenuItem: NSMenuItem?
+    private var reviewMenuItem: NSMenuItem?
+    private var openItem: NSMenuItem?
     private weak var mainWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -32,6 +35,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         state.onOverlayChanged = { [weak self] visible in
             self?.overlayController?.setVisible(visible)
         }
+        state.onRecordingChanged = { [weak self] recording in
+            self?.updateRecordingPresentation(recording: recording)
+        }
         state.onAppearanceChanged = { [weak self] appearance in
             self?.applyAppearance(appearance)
         }
@@ -40,7 +46,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
 
         setupTrayIcon()
+        updateRecordingPresentation(recording: state.isRecording)
         applyAppearance(state.effectiveNSAppearance)
+        state.refreshIndicatorVisibility()
 
         DispatchQueue.main.async { [weak self] in
             self?.configureMainWindow()
@@ -91,30 +99,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func setupTrayIcon() {
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
             let img = makeTemplateIcon(size: NSSize(width: 18, height: 18))
             img.isTemplate = true
             button.image = img
-            button.toolTip = "Hewn — Local Dictation"
+            button.imagePosition = .imageLeft
+            button.toolTip = "Afterquill — Local Dictation"
         }
 
         let menu = NSMenu()
         let dictateItem = NSMenuItem(title: "Start / Stop Dictation", action: #selector(toggleDictation), keyEquivalent: "")
         dictateItem.target = self
         menu.addItem(dictateItem)
+        dictateMenuItem = dictateItem
 
-        let openItem = NSMenuItem(title: "Open Hewn", action: #selector(openHewn), keyEquivalent: "")
+        let openItem = NSMenuItem(title: "Open Afterquill", action: #selector(openHewn), keyEquivalent: "")
         openItem.target = self
         menu.addItem(openItem)
+        self.openItem = openItem
+
+        let historyItem = NSMenuItem(title: "Open History", action: #selector(openHistory), keyEquivalent: "")
+        historyItem.target = self
+        menu.addItem(historyItem)
 
         let reviewItem = NSMenuItem(title: "Open Review", action: #selector(openReview), keyEquivalent: "")
         reviewItem.target = self
         menu.addItem(reviewItem)
+        self.reviewMenuItem = reviewItem
 
         menu.addItem(NSMenuItem.separator())
 
-        let quitItem = NSMenuItem(title: "Quit Hewn", action: #selector(quitHewn), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "Quit Afterquill", action: #selector(quitHewn), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
 
@@ -122,11 +138,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         statusItem = item
     }
 
+    private func updateRecordingPresentation(recording: Bool) {
+        guard let button = statusItem?.button else { return }
+        if recording {
+            let title = state.isHandsFreeRecording ? " ●●" : " ●"
+            button.attributedTitle = NSAttributedString(
+                string: title,
+                attributes: [
+                    .foregroundColor: NSColor.systemRed,
+                    .font: NSFont.systemFont(ofSize: 9, weight: .bold),
+                ]
+            )
+            button.toolTip = state.isHandsFreeRecording
+                ? "Afterquill — Recording hands-free"
+                : "Afterquill — Recording"
+        } else {
+            button.attributedTitle = NSAttributedString(string: "")
+            button.toolTip = "Afterquill — Local Dictation"
+        }
+        dictateMenuItem?.title = recording ? "Stop Dictation & Transcribe" : "Start Dictation"
+    }
+
     @objc private func toggleDictation() {
         state.startDictation(triggerMode: "toggle")
     }
 
     @objc private func openHewn() {
+        showMainWindow()
+    }
+
+    @objc private func openHistory() {
+        state.destination = .history
         showMainWindow()
     }
 
@@ -145,10 +187,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let ctx = NSGraphicsContext.current?.cgContext {
             ctx.translateBy(x: 0, y: size.height)
             ctx.scaleBy(x: 1, y: -1)
-            let insetRect = CGRect(x: -1.6, y: -1.6, width: size.width + 3.2, height: size.height + 3.2)
-            let cgPath = FoldedWaveShape.buildPath(in: insetRect).cgPath
-            ctx.addPath(cgPath)
+            let rect = CGRect(origin: .zero, size: size).insetBy(dx: 0.4, dy: 1.4)
+            ctx.addPath(AfterquillMark.artPath(in: rect).cgPath)
             ctx.setFillColor(NSColor.black.cgColor)
+            ctx.fillPath(using: .evenOdd)
+            ctx.addPath(AfterquillMark.dotPath(in: rect).cgPath)
             ctx.fillPath()
         }
         image.unlockFocus()
@@ -187,6 +230,7 @@ struct RootView: View {
         }
         .background(Color.clear)
         .ignoresSafeArea(.container, edges: .top)
+        .environment(\.hewnAccent, state.appSettings.accent)
         .preferredColorScheme(state.effectiveColorScheme)
         .animation(state.effectiveReduceMotion ? nil : .easeOut(duration: 0.18), value: state.toast)
     }
@@ -201,7 +245,7 @@ struct RootView: View {
             } label: {
                 HStack(spacing: 9) {
                     BrandMark(size: 24)
-                    Text("Hewn")
+                    Text("Afterquill")
                         .font(.system(size: 15, weight: .semibold))
                 }
                 .padding(.horizontal, 10)
@@ -211,6 +255,7 @@ struct RootView: View {
             .padding(.bottom, 10)
 
             navButton(.dictation, title: "Dictation", icon: "waveform")
+            navButton(.history, title: "History", icon: "clock.arrow.circlepath")
             navButton(.languages, title: "Languages", icon: "globe")
             navButton(.models, title: "Local models", icon: "shippingbox")
             navButton(.settings, title: "Settings", icon: "gearshape")
@@ -299,7 +344,7 @@ struct RootView: View {
     private var detailContent: some View {
         if let err = state.bootstrapError {
             VStack(spacing: 12) {
-                Text("Could not start Hewn runtime")
+                Text("Could not start Afterquill runtime")
                     .font(.system(size: 18, weight: .semibold))
                 Text(err).foregroundStyle(.secondary)
             }
@@ -308,6 +353,8 @@ struct RootView: View {
             switch state.destination {
             case .dictation:
                 DictationView(state: state)
+            case .history:
+                HistoryView(state: state)
             case .settings, .languages, .models:
                 SettingsView(state: state)
             case .review:

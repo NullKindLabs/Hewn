@@ -3,7 +3,7 @@ name = "hewn-desktop"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Hewn — local-first offline dictation for macOS (preview)"
+description = "Afterquill — local-first offline dictation for macOS (preview)"
 authors = ["NullKind Labs"]
 
 [lib]

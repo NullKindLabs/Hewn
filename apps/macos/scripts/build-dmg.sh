@@ -4,11 +4,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 MACOS_DIR="$ROOT/apps/macos"
 BUILD_DIR="$MACOS_DIR/dist"
-APP_BUNDLE="$BUILD_DIR/Hewn.app"
+APP_BUNDLE="$BUILD_DIR/Afterquill.app"
 DMG_STAGING="$BUILD_DIR/dmg-staging"
 VERSION="${HEWN_VERSION:-0.1.0-alpha.3}"
-DMG_NAME="Hewn-${VERSION}-macos-arm64-unsigned.dmg"
-ZIP_NAME="Hewn-${VERSION}-macos-arm64-unsigned.zip"
+DMG_NAME="Afterquill-${VERSION}-macos-arm64-unsigned.dmg"
+ZIP_NAME="Afterquill-${VERSION}-macos-arm64-unsigned.zip"
 DMG_PATH="$BUILD_DIR/$DMG_NAME"
 ZIP_PATH="$BUILD_DIR/$ZIP_NAME"
 WORKER_SRC="$ROOT/apps/desktop/src-tauri/resources/worker"
@@ -20,16 +20,16 @@ if [[ -f "$HOME/.cargo/env" ]]; then
 fi
 MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --manifest-path "$ROOT/Cargo.toml" -p hewn-ffi --release
 
-echo "==> Building native SwiftUI HewnApp (release, arm64)..."
+echo "==> Building native SwiftUI Afterquill (release, arm64)..."
 cd "$MACOS_DIR"
 swift build -c release --arch arm64
-BIN_PATH="$(swift build -c release --arch arm64 --show-bin-path)/Hewn"
+BIN_PATH="$(swift build -c release --arch arm64 --show-bin-path)/Afterquill"
 
-echo "==> Assembling Hewn.app..."
+echo "==> Assembling Afterquill.app..."
 rm -rf "$APP_BUNDLE" "$DMG_STAGING" "$DMG_PATH" "$ZIP_PATH" "$DMG_PATH.sha256" "$ZIP_PATH.sha256" "$BUILD_DIR/SHA256SUMS"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources/worker"
-cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/Hewn"
-chmod +x "$APP_BUNDLE/Contents/MacOS/Hewn"
+cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/Afterquill"
+chmod +x "$APP_BUNDLE/Contents/MacOS/Afterquill"
 cp "$MACOS_DIR/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 
 if [[ -n "${HEWN_VERSION:-}" ]]; then
@@ -49,13 +49,13 @@ else
   echo "WARNING: worker directory not found at $WORKER_SRC" >&2
 fi
 
-echo "==> Ad-hoc signing Hewn.app..."
+echo "==> Ad-hoc signing Afterquill.app..."
 codesign --force --deep --sign - "$APP_BUNDLE"
 codesign --verify --deep --strict "$APP_BUNDLE"
 
 echo "==> Verifying binary linkage..."
-if otool -L "$APP_BUNDLE/Contents/MacOS/Hewn" | tail -n +2 | grep -vE '^\s+(/System/|/usr/lib/)'; then
-  echo "ERROR: Hewn binary links non-system libraries!" >&2
+if otool -L "$APP_BUNDLE/Contents/MacOS/Afterquill" | tail -n +2 | grep -vE '^\s+(/System/|/usr/lib/)'; then
+  echo "ERROR: Afterquill binary links non-system libraries!" >&2
   exit 1
 fi
 
@@ -64,7 +64,7 @@ mkdir -p "$DMG_STAGING"
 cp -R "$APP_BUNDLE" "$DMG_STAGING/"
 ln -s /Applications "$DMG_STAGING/Applications"
 hdiutil create \
-  -volname "Hewn" \
+  -volname "Afterquill" \
   -srcfolder "$DMG_STAGING" \
   -ov \
   -format UDZO \

@@ -1,6 +1,77 @@
 import AppKit
 import SwiftUI
 
+struct AccentPalette: Equatable, Sendable {
+    let primaryFill: Color
+    let primaryLabel: Color
+    let wave: Color
+}
+
+extension AccentPreference {
+    /// Prototype colors from the approved design. The recording indicator wave is the same in
+    /// Light and Dark; the primary button fill/label adapt to appearance.
+    func palette(isDark: Bool) -> AccentPalette {
+        switch self {
+        case .graphite:
+            let wave = Color(red: 0.945, green: 0.953, blue: 0.965) // #F1F3F6
+            if isDark {
+                return AccentPalette(
+                    primaryFill: wave,
+                    primaryLabel: Color(red: 0.067, green: 0.071, blue: 0.086), // #111216
+                    wave: wave
+                )
+            }
+            return AccentPalette(
+                primaryFill: Color(red: 0.098, green: 0.106, blue: 0.125), // #191B20
+                primaryLabel: .white,
+                wave: wave
+            )
+        case .petrol:
+            let wave = Color(red: 0.565, green: 0.863, blue: 0.851) // #90DCD9
+            if isDark {
+                return AccentPalette(
+                    primaryFill: wave,
+                    primaryLabel: Color(red: 0.035, green: 0.169, blue: 0.176), // #092B2D
+                    wave: wave
+                )
+            }
+            return AccentPalette(
+                primaryFill: Color(red: 0.031, green: 0.388, blue: 0.420), // #08636B
+                primaryLabel: .white,
+                wave: wave
+            )
+        case .purple:
+            let wave = Color(red: 0.725, green: 0.780, blue: 1.0) // #B9C7FF
+            if isDark {
+                return AccentPalette(
+                    primaryFill: wave,
+                    primaryLabel: Color(red: 0.090, green: 0.098, blue: 0.216), // #171937
+                    wave: wave
+                )
+            }
+            return AccentPalette(
+                primaryFill: Color(red: 0.227, green: 0.196, blue: 0.510), // #3A3282
+                primaryLabel: .white,
+                wave: wave
+            )
+        }
+    }
+
+    /// Indicator wave is independent of Light/Dark.
+    var indicatorWave: Color { palette(isDark: true).wave }
+}
+
+private struct HewnAccentKey: EnvironmentKey {
+    static let defaultValue: AccentPreference = .graphite
+}
+
+extension EnvironmentValues {
+    var hewnAccent: AccentPreference {
+        get { self[HewnAccentKey.self] }
+        set { self[HewnAccentKey.self] = newValue }
+    }
+}
+
 enum HewnPalette {
     /// Solid right-hand workspace background: deep black/charcoal in Dark, soft off-white in Light.
     static func contentBackground(isDark: Bool) -> Color {
@@ -74,66 +145,47 @@ struct VisualEffectView: NSViewRepresentable {
     }
 }
 
-/// Exact sculpted Folded Wave brand mark matching `icon.icns` and `favicon.svg` (1280×1280 space).
-struct FoldedWaveShape: Shape {
-    static func buildPath(in rect: CGRect) -> Path {
-        let s = min(rect.width, rect.height) / 1280.0
-        let ox = rect.midX - 640.0 * s
-        let oy = rect.midY - 640.0 * s
-        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-            CGPoint(x: ox + x * s, y: oy + y * s)
-        }
-        var path = Path()
-        path.move(to: p(274, 765))
-        path.addLine(to: p(274, 566))
-        path.addCurve(to: p(319, 484), control1: p(274, 531), control2: p(290, 505))
-        path.addLine(to: p(470, 376))
-        path.addCurve(to: p(578, 424), control1: p(518, 341), control2: p(578, 370))
-        path.addLine(to: p(578, 582))
-        path.addCurve(to: p(647, 616), control1: p(578, 620), control2: p(613, 636))
-        path.addLine(to: p(804, 511))
-        path.addCurve(to: p(840, 447), control1: p(829, 494), control2: p(840, 472))
-        path.addLine(to: p(840, 431))
-        path.addArc(center: p(910, 431), radius: 70 * s, startAngle: .degrees(180), endAngle: .degrees(0), clockwise: false)
-        path.addLine(to: p(980, 765))
-        path.addArc(center: p(910, 765), radius: 70 * s, startAngle: .degrees(0), endAngle: .degrees(180), clockwise: false)
-        path.addLine(to: p(840, 718))
-        path.addLine(to: p(652, 835))
-        path.addCurve(to: p(551, 780), control1: p(608, 863), control2: p(551, 833))
-        path.addLine(to: p(551, 633))
-        path.addCurve(to: p(526, 623), control1: p(551, 620), control2: p(537, 615))
-        path.addLine(to: p(422, 693))
-        path.addCurve(to: p(403, 731), control1: p(410, 702), control2: p(403, 716))
-        path.addLine(to: p(403, 765))
-        path.addArc(center: p(338.5, 765), radius: 64.5 * s, startAngle: .degrees(0), endAngle: .degrees(180), clockwise: false)
-        path.closeSubpath()
-        return path
-    }
-
-    func path(in rect: CGRect) -> Path {
-        Self.buildPath(in: rect)
-    }
-}
-
+/// Afterquill app mark: approved quill-A tile (#191B20 with #F5F6F9 mark, 768 × 768
+/// design with the 552 × 448 mark at translate(108 160)). Inline vector keeps the sidebar,
+/// Setup and Review independent of remote or generated assets.
 struct BrandMark: View {
     var size: CGFloat = 24
     var showTile: Bool = true
 
     var body: some View {
-        ZStack {
+        let side = max(1, size)
+        let scale = side / 768.0
+        let markRect = showTile
+            ? CGRect(x: 108 * scale, y: 160 * scale, width: 552 * scale, height: 448 * scale)
+            : aspectFitRect(in: CGRect(x: 0, y: 0, width: side, height: side))
+        ZStack(alignment: .topLeading) {
             if showTile {
-                RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
-                    .fill(Color.black)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75)
-                    )
+                RoundedRectangle(cornerRadius: 172 * scale, style: .continuous)
+                    .fill(Color(red: 25.0 / 255.0, green: 27.0 / 255.0, blue: 32.0 / 255.0))
+                    .frame(width: side, height: side)
             }
-            FoldedWaveShape()
-                .fill(showTile ? Color.white : Color.primary)
+            AfterquillMarkShape()
+                .fill(showTile ? markColor : Color.primary, style: FillStyle(eoFill: true))
+                .frame(width: markRect.width, height: markRect.height)
+                .offset(x: markRect.minX, y: markRect.minY)
+            AfterquillMarkDotShape()
+                .fill(showTile ? markColor : Color.primary)
+                .frame(width: markRect.width, height: markRect.height)
+                .offset(x: markRect.minX, y: markRect.minY)
         }
-        .frame(width: size, height: size)
+        .frame(width: side, height: side)
         .accessibilityHidden(true)
+    }
+
+    private var markColor: Color {
+        Color(red: 245.0 / 255.0, green: 246.0 / 255.0, blue: 249.0 / 255.0)
+    }
+
+    private func aspectFitRect(in rect: CGRect) -> CGRect {
+        let scale = min(rect.width / AfterquillMark.viewBox.width, rect.height / AfterquillMark.viewBox.height)
+        let width = AfterquillMark.viewBox.width * scale
+        let height = AfterquillMark.viewBox.height * scale
+        return CGRect(x: rect.midX - width / 2, y: rect.midY - height / 2, width: width, height: height)
     }
 }
 
@@ -149,6 +201,108 @@ struct KeyCap: View {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.20), lineWidth: 0.75)
             )
+    }
+}
+
+private struct HewnPrimaryMetrics {
+    let fontSize: CGFloat
+    let horizontalPadding: CGFloat
+    let verticalPadding: CGFloat
+}
+
+private struct HewnPrimaryButtonStyle: ButtonStyle {
+    let fill: Color
+    let label: Color
+    let metrics: HewnPrimaryMetrics
+    let isFocused: Bool
+    let isEnabled: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: metrics.fontSize, weight: .semibold))
+            .multilineTextAlignment(.center)
+            .foregroundStyle(label)
+            .padding(.horizontal, metrics.horizontalPadding)
+            .padding(.vertical, metrics.verticalPadding)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(fill)
+                    .brightness(configuration.isPressed ? -0.12 : 0)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.black.opacity(0.10), lineWidth: 0.75)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3)
+                    .padding(-4)
+                    .opacity(isFocused ? 1 : 0)
+                    .allowsHitTesting(false)
+            )
+            .opacity(isEnabled ? 1 : 0.45)
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+}
+
+/// Shared principal action button. Uses the persisted Graphite/Petrol/Purple accent
+/// independently of Light/Dark while keeping native Button keyboard activation, focus,
+/// disabled state and accessibility semantics. Secondary and destructive controls stay native.
+struct HewnPrimaryButton: View {
+    let title: String
+    let shortcut: KeyboardShortcut?
+    let action: () -> Void
+
+    @Environment(\.hewnAccent) private var accent
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.controlSize) private var controlSize
+    @Environment(\.controlActiveState) private var controlActiveState
+    @FocusState private var isFocused: Bool
+
+    init(_ title: String, shortcut: KeyboardShortcut? = nil, action: @escaping () -> Void) {
+        self.title = title
+        self.shortcut = shortcut
+        self.action = action
+    }
+
+    @ViewBuilder
+    var body: some View {
+        if let shortcut {
+            button.keyboardShortcut(shortcut)
+        } else {
+            button
+        }
+    }
+
+    private var button: some View {
+        let palette = accent.palette(isDark: colorScheme == .dark)
+        return Button(title, action: action)
+            .buttonStyle(
+                HewnPrimaryButtonStyle(
+                    fill: palette.primaryFill,
+                    label: palette.primaryLabel,
+                    metrics: metrics,
+                    isFocused: isFocused && controlActiveState == .key,
+                    isEnabled: isEnabled
+                )
+            )
+            .focused($isFocused)
+    }
+
+    private var metrics: HewnPrimaryMetrics {
+        switch controlSize {
+        case .mini:
+            return HewnPrimaryMetrics(fontSize: 11, horizontalPadding: 8, verticalPadding: 3.5)
+        case .small:
+            return HewnPrimaryMetrics(fontSize: 12, horizontalPadding: 10, verticalPadding: 4)
+        case .large:
+            return HewnPrimaryMetrics(fontSize: 14, horizontalPadding: 16, verticalPadding: 8)
+        case .regular:
+            return HewnPrimaryMetrics(fontSize: 13, horizontalPadding: 13, verticalPadding: 6)
+        @unknown default:
+            return HewnPrimaryMetrics(fontSize: 13, horizontalPadding: 13, verticalPadding: 6)
+        }
     }
 }
 

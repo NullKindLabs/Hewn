@@ -82,6 +82,36 @@ enum ThemePreference: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+enum AccentPreference: String, Codable, CaseIterable, Identifiable, Sendable {
+    case graphite
+    case petrol
+    case purple
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .graphite: return "Graphite"
+        case .petrol: return "Petrol"
+        case .purple: return "Purple"
+        }
+    }
+}
+
+enum HistoryRetention: String, Codable, CaseIterable, Identifiable, Sendable {
+    case sevenDays
+    case keepAll
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .sevenDays: return "7 days"
+        case .keepAll: return "Keep all"
+        }
+    }
+}
+
 struct GlobalPreferences: Codable, Equatable, Sendable {
     var schemaVersion: Int
     var spokenLanguage: SpokenLanguage
@@ -128,6 +158,10 @@ struct AppSettings: Codable, Equatable, Sendable {
     var rewriteEnabled: Bool
     var saveHistory: Bool
     var shortcut: String
+    var accent: AccentPreference = .graphite
+    var historyRetention: HistoryRetention? = nil
+    var warmSpeechHelper: Bool = true
+    var latencyDiagnostics: Bool = false
 
     static let `default` = AppSettings(
         schemaVersion: 1,
@@ -135,8 +169,62 @@ struct AppSettings: Codable, Equatable, Sendable {
         onboardingComplete: false,
         rewriteEnabled: false,
         saveHistory: false,
-        shortcut: "Option"
+        shortcut: "Option",
+        accent: .graphite,
+        historyRetention: nil,
+        warmSpeechHelper: true,
+        latencyDiagnostics: false
     )
+
+    /// Existing opted-in records without an explicit choice keep all existing entries so an
+    /// upgrade never silently purges them. New opt-ins explicitly store `.sevenDays`.
+    var effectiveHistoryRetention: HistoryRetention {
+        if let historyRetention { return historyRetention }
+        return saveHistory ? .keepAll : .sevenDays
+    }
+
+    init(
+        schemaVersion: Int,
+        theme: ThemePreference,
+        onboardingComplete: Bool,
+        rewriteEnabled: Bool,
+        saveHistory: Bool,
+        shortcut: String,
+        accent: AccentPreference = .graphite,
+        historyRetention: HistoryRetention? = nil,
+        warmSpeechHelper: Bool = true,
+        latencyDiagnostics: Bool = false
+    ) {
+        self.schemaVersion = schemaVersion
+        self.theme = theme
+        self.onboardingComplete = onboardingComplete
+        self.rewriteEnabled = rewriteEnabled
+        self.saveHistory = saveHistory
+        self.shortcut = shortcut
+        self.accent = accent
+        self.historyRetention = historyRetention
+        self.warmSpeechHelper = warmSpeechHelper
+        self.latencyDiagnostics = latencyDiagnostics
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion, theme, onboardingComplete, rewriteEnabled, saveHistory, shortcut, accent, historyRetention
+        case warmSpeechHelper, latencyDiagnostics
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+        theme = try container.decodeIfPresent(ThemePreference.self, forKey: .theme) ?? .dark
+        onboardingComplete = try container.decodeIfPresent(Bool.self, forKey: .onboardingComplete) ?? false
+        rewriteEnabled = try container.decodeIfPresent(Bool.self, forKey: .rewriteEnabled) ?? false
+        saveHistory = try container.decodeIfPresent(Bool.self, forKey: .saveHistory) ?? false
+        shortcut = try container.decodeIfPresent(String.self, forKey: .shortcut) ?? "Option"
+        accent = try container.decodeIfPresent(AccentPreference.self, forKey: .accent) ?? .graphite
+        historyRetention = try container.decodeIfPresent(HistoryRetention.self, forKey: .historyRetention)
+        warmSpeechHelper = try container.decodeIfPresent(Bool.self, forKey: .warmSpeechHelper) ?? true
+        latencyDiagnostics = try container.decodeIfPresent(Bool.self, forKey: .latencyDiagnostics) ?? false
+    }
 }
 
 struct GlossaryEntry: Codable, Equatable, Identifiable, Sendable {
@@ -157,6 +245,12 @@ struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
     var createdAtUnix: UInt64
     var appName: String?
     var text: String
+}
+
+struct HistoryStateResponse: Codable, Equatable, Sendable {
+    var revision: UInt64
+    var epoch: UInt64
+    var entries: [HistoryEntry]
 }
 
 struct WorkerStatus: Codable, Equatable, Sendable {
@@ -276,12 +370,36 @@ struct RenderResult: Codable, Equatable, Sendable {
     var detectedLanguage: String? { nil }
 }
 
+struct TranscriptionTimings: Codable, Equatable, Sendable {
+    var worker: String
+    var coldStart: Bool
+    var queueMs: UInt64?
+    var launchMs: UInt64?
+    var modelLoadMs: UInt64?
+    var inferenceMs: UInt64?
+    var encodeMs: UInt64?
+    var decodeMs: UInt64?
+    var workerMs: UInt64?
+    var fallbackFromHelper: Bool?
+}
+
 struct TranscriptionResponse: Codable, Sendable {
     var text: String
     var detectedLanguage: String?
     var elapsedMs: UInt64
     var modelId: String
     var task: SpeechTask? = nil
+    var timings: TranscriptionTimings? = nil
+}
+
+struct HelperPrepareResponse: Codable, Sendable {
+    var prepared: Bool
+    var worker: String
+    var warm: Bool?
+    var queueMs: UInt64?
+    var launchMs: UInt64?
+    var modelLoadMs: UInt64?
+    var reason: String?
 }
 
 struct HunkFlag: Codable, Equatable, Sendable {
@@ -486,6 +604,7 @@ struct PermissionStatus: Equatable, Sendable {
 
 enum SidebarDestination: String, CaseIterable, Identifiable {
     case dictation
+    case history
     case languages
     case models
     case settings

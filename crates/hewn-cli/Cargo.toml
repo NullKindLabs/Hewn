@@ -3,7 +3,7 @@ name = "hewn-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Hewn command-line spike and verification harness."
+description = "Afterquill command-line spike and verification harness."
 
 [[bin]]
 name = "hewn"

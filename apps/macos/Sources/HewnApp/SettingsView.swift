@@ -8,6 +8,7 @@ struct SettingsView: View {
     @State private var newOverrideOutputMode: OutputMode? = nil
     @State private var newGlossaryTerm = ""
     @State private var newGlossaryNote = ""
+    @State private var showClearHistoryConfirmation = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -49,6 +50,12 @@ struct SettingsView: View {
                 .padding(.vertical, 22)
             }
         }
+        .alert("Clear all dictation history?", isPresented: $showClearHistoryConfirmation) {
+            Button("Clear All", role: .destructive) { state.clearHistory() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This permanently deletes every saved transcript on this Mac. It cannot be undone.")
+        }
     }
 
     // MARK: - Dictation
@@ -62,18 +69,18 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Push-to-talk shortcut")
                             .font(.system(size: 14, weight: .semibold))
-                        Text("Hold Option on its own, speak, then release to transcribe and paste once. Option combinations cancel dictation and pass through.")
+                        Text("Hold Option on its own to talk and release to paste once. Two quick clean taps lock hands-free recording until one more clean tap finishes or Esc cancels. Option combinations pass through.")
                             .font(.system(size: 12.5))
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
                     if state.hotkeyActive {
                         StatusBadge(text: "Active", tone: .ok)
                     } else {
-                        Button("Enable Option shortcut") {
+                        HewnPrimaryButton("Enable Option shortcut") {
                             state.enableOptionShortcut()
                         }
-                        .buttonStyle(.borderedProminent)
                         .controlSize(.small)
                     }
                 }
@@ -102,10 +109,27 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Clipboard behavior")
                         .font(.system(size: 13.5, weight: .semibold))
-                    Text("Hewn writes the transcript to the clipboard once to paste and does not automatically restore your previous clipboard, preventing races with newer copies. Explicit Copy in Dictation or Review writes once on demand.")
+                    Text("Afterquill writes the transcript to the clipboard once to paste and does not automatically restore your previous clipboard, preventing races with newer copies. Explicit Copy in Dictation or Review writes once on demand.")
                         .font(.system(size: 12.5))
                         .foregroundStyle(.secondary)
                 }
+            }
+
+            GlassCard {
+                Toggle(isOn: Binding(
+                    get: { state.appSettings.warmSpeechHelper },
+                    set: { state.setWarmSpeechHelper($0) }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Warm speech helper (experimental)")
+                            .font(.system(size: 13.5, weight: .semibold))
+                        Text("Keeps the local speech model loaded between dictations to reduce release-to-text time. On by default. It uses the same pinned whisper.cpp build and weights and falls back once to whisper-cli on failure.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .disabled(state.speechModelInstalled == nil)
             }
         }
     }
@@ -321,6 +345,47 @@ struct SettingsView: View {
 
             GlassCard {
                 VStack(alignment: .leading, spacing: 12) {
+                    Text("Primary accent")
+                        .font(.system(size: 14, weight: .semibold))
+                    Text("Colors primary action buttons and the recording indicator. Independent of Light and Dark; standard controls keep your macOS accent.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Picker("Primary accent", selection: Binding(
+                        get: { state.appSettings.accent },
+                        set: { state.setAccent($0) }
+                    )) {
+                        ForEach(AccentPreference.allCases) { accent in
+                            Text(accent.displayName).tag(accent)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(maxWidth: 360)
+
+                    HStack(spacing: 14) {
+                        ForEach(AccentPreference.allCases) { accent in
+                            let palette = accent.palette(isDark: (state.effectiveColorScheme ?? .dark) == .dark)
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(palette.primaryFill)
+                                    .frame(width: 12, height: 12)
+                                Circle()
+                                    .fill(accent.indicatorWave)
+                                    .frame(width: 12, height: 12)
+                                Text(accent.displayName)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(state.appSettings.accent == accent ? .primary : .secondary)
+                            }
+                        }
+                    }
+                    .accessibilityHidden(true)
+                }
+            }
+
+            GlassCard {
+                VStack(alignment: .leading, spacing: 12) {
                     Text("Window glass theme")
                         .font(.system(size: 14, weight: .semibold))
 
@@ -349,7 +414,7 @@ struct SettingsView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Reduce Motion")
                                 .font(.system(size: 14, weight: .semibold))
-                            Text("Holds the Pixel Swarm steady and stops microphone amplitude updates in the recording HUD.")
+                            Text("Holds the recording indicator steady and stops microphone amplitude animation.")
                                 .font(.system(size: 12))
                                 .foregroundStyle(.secondary)
                         }
@@ -374,7 +439,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("On-device processing")
                         .font(.system(size: 14, weight: .semibold))
-                    Text("Speech recognition, transliteration, and optional rewrites run locally using bundled workers inside a network-denied macOS Seatbelt sandbox. During transcription, Hewn writes a private 0600 temporary local WAV file and deletes it immediately after.")
+                    Text("Speech recognition, transliteration, and optional rewrites run locally using bundled workers inside a network-denied macOS Seatbelt sandbox. During transcription, Afterquill writes a private 0600 temporary local WAV file and deletes it immediately after.")
                         .font(.system(size: 12.5))
                         .foregroundStyle(.secondary)
                     Text("Local data folder: \(state.dataDir)")
@@ -388,23 +453,81 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Toggle(isOn: Binding(
                         get: { state.appSettings.saveHistory },
-                        set: { on in
-                            var next = state.appSettings
-                            next.saveHistory = on
-                            state.saveAppSettings(next)
-                        }
+                        set: { on in state.setSaveHistory(on) }
                     )) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Save local dictation history")
                                 .font(.system(size: 13.5, weight: .semibold))
-                            Text("Opt-in, stored only on this Mac. Turning this off deletes saved history.")
+                            Text("Opt-in and stored only on this Mac: transcript text and source app, never audio. Turning this off deletes saved history.")
                                 .font(.system(size: 12))
                                 .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    if !state.history.isEmpty {
-                        Button("Delete all history") { state.clearHistory() }
+                    if state.appSettings.saveHistory {
+                        HStack(spacing: 12) {
+                            Text("Retention")
+                                .font(.system(size: 12.5, weight: .semibold))
+                            Picker("History retention", selection: Binding(
+                                get: { state.appSettings.effectiveHistoryRetention },
+                                set: { state.setHistoryRetention($0) }
+                            )) {
+                                ForEach(HistoryRetention.allCases) { retention in
+                                    Text(retention.displayName).tag(retention)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .frame(maxWidth: 220)
+                            Spacer()
+                            Button("Open History") { state.destination = .history }
+                                .controlSize(.small)
+                        }
+                        Text(state.appSettings.effectiveHistoryRetention == .sevenDays
+                             ? "Entries older than seven days are removed automatically."
+                             : "Saved transcripts stay until you delete them, clear all history or turn history off.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                        if state.appSettings.historyRetention == nil && state.appSettings.saveHistory {
+                            Text("Existing opted-in history is kept unchanged; nothing was purged by the update.")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                        }
+                        if !state.history.isEmpty {
+                            Button("Delete all history…") { showClearHistoryConfirmation = true }
+                                .controlSize(.small)
+                        }
+                    }
+                }
+            }
+
+            GlassCard {
+                VStack(alignment: .leading, spacing: 10) {
+                    Toggle(isOn: Binding(
+                        get: { state.appSettings.latencyDiagnostics },
+                        set: { state.setLatencyDiagnostics($0) }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Save local latency diagnostics")
+                                .font(.system(size: 13.5, weight: .semibold))
+                            Text("Opt-in numeric timings only: release-to-WAV, worker/model/inference phases, rendering, paste dispatch and confirmation. No audio, transcript text, target contents, app names or file paths are saved.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    if state.appSettings.latencyDiagnostics {
+                        HStack {
+                            Text("Stored locally in this app's data folder.")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Clear latency log") {
+                                state.clearLatencyLog()
+                                state.showToast("Latency log cleared", tone: .info)
+                            }
                             .controlSize(.small)
+                        }
                     }
                 }
             }
@@ -509,8 +632,7 @@ struct ModelCardView: View {
                 } else {
                     HStack(spacing: 8) {
                         if installed == nil {
-                            Button("Download", action: onDownload)
-                                .buttonStyle(.borderedProminent)
+                            HewnPrimaryButton("Download", action: onDownload)
                                 .controlSize(.small)
                                 .disabled(busy)
                             Button("Import local file…", action: onImport)

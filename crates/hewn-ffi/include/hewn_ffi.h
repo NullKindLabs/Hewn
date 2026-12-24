@@ -12,10 +12,10 @@ typedef struct HewnHandle HewnHandle;
 
 typedef void (*HewnEventCallback)(void *ctx, const char *event_json);
 
-/// Returns a newly allocated UTF-8 string with the Hewn version. Free with hewn_free_string.
+/// Returns a newly allocated UTF-8 string with the Afterquill version. Free with hewn_free_string.
 char *hewn_version(void);
 
-/// Initialize a Hewn runtime handle.
+/// Initialize a Afterquill runtime handle.
 /// If data_dir is NULL or empty, uses the platform default (~/Library/Application Support/dev.nullkind.hewn).
 /// worker_dir should point to the packaged Contents/Resources/worker directory.
 HewnHandle *hewn_init(const char *data_dir, const char *worker_dir);

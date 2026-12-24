@@ -36,7 +36,7 @@ impl Default for GlobalPreferences {
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum PrefsError {
-    #[error("preferences were written by a newer Hewn version (schema {found}, supported {supported})")]
+    #[error("preferences were written by a newer Afterquill version (schema {found}, supported {supported})")]
     NewerSchema { found: u32, supported: u32 },
     #[error("preferences JSON is invalid: {0}")]
     Invalid(String),
@@ -234,18 +234,51 @@ pub enum ThemePreference {
     Dark,
 }
 
+/// Primary button and recording-indicator accent. Independent of Light/Dark appearance;
+/// standard system controls keep the user's macOS accent until Afterquill replaces them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AccentPreference {
+    #[default]
+    Graphite,
+    Petrol,
+    Purple,
+}
+
+/// Retention for opt-in local dictation history. New opt-ins explicitly choose SevenDays;
+/// legacy opted-in records without this field keep existing entries (KeepAll) so an upgrade
+/// never silently purges history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HistoryRetention {
+    SevenDays,
+    KeepAll,
+}
+
+pub const HISTORY_RETENTION_DAYS: u64 = 7;
+pub const HISTORY_RETENTION_SECONDS: u64 = HISTORY_RETENTION_DAYS * 24 * 60 * 60;
+
 /// Local app state that is not part of the dictation preference record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
     pub schema_version: u32,
     pub theme: ThemePreference,
+    pub accent: AccentPreference,
     pub onboarding_complete: bool,
     /// Optional local rewrite before insertion. Off until a rewrite model is installed and chosen.
     pub rewrite_enabled: bool,
     /// Retained history is opt-in, local and deletable.
     pub save_history: bool,
+    /// Explicit history retention choice. Absent on legacy records: see
+    /// `effective_history_retention`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_retention: Option<HistoryRetention>,
     pub shortcut: String,
+    /// Experimental warm speech helper. Enabled by default.
+    pub warm_speech_helper: bool,
+    /// Opt-in local numeric latency diagnostics (no audio, transcript, app names or paths).
+    pub latency_diagnostics: bool,
 }
 
 pub const CURRENT_APP_SETTINGS_SCHEMA: u32 = 1;
@@ -255,10 +288,30 @@ impl Default for AppSettings {
         Self {
             schema_version: CURRENT_APP_SETTINGS_SCHEMA,
             theme: ThemePreference::Dark,
+            accent: AccentPreference::Graphite,
             onboarding_complete: false,
             rewrite_enabled: false,
             save_history: false,
+            history_retention: None,
             shortcut: if cfg!(target_os = "macos") { "Option" } else { "Control+Shift+Space" }.to_string(),
+            warm_speech_helper: true,
+            latency_diagnostics: false,
+        }
+    }
+}
+
+impl AppSettings {
+    /// Existing users who already opted in before retention existed keep all entries. New
+    /// opt-ins set `history_retention = Some(HistoryRetention::SevenDays)` explicitly. While
+    /// history is off, the default shown for a fresh opt-in is seven days.
+    pub fn effective_history_retention(&self) -> HistoryRetention {
+        if let Some(retention) = self.history_retention {
+            return retention;
+        }
+        if self.save_history {
+            HistoryRetention::KeepAll
+        } else {
+            HistoryRetention::SevenDays
         }
     }
 }
@@ -309,6 +362,77 @@ mod tests {
         // Global itself is never mutated by resolution.
         assert_eq!(global.spoken_language, SpokenLanguage::Hi);
         assert_eq!(global.kn_script, ScriptPreference::Native);
+    }
+
+    #[test]
+    fn app_settings_defaults_to_graphite_accent_and_old_json_still_decodes() {
+        let defaults = AppSettings::default();
+        assert_eq!(defaults.accent, AccentPreference::Graphite);
+        let legacy: AppSettings = serde_json::from_str(
+            r#"{"schemaVersion":1,"theme":"light","onboardingComplete":true,"rewriteEnabled":false,"saveHistory":false,"shortcut":"Option"}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.accent, AccentPreference::Graphite);
+        assert_eq!(legacy.theme, ThemePreference::Light);
+        assert!(legacy.onboarding_complete);
+    }
+
+    #[test]
+    fn accent_serializes_lowercase_and_roundtrips_all_three_values() {
+        for (accent, wire) in [
+            (AccentPreference::Graphite, "graphite"),
+            (AccentPreference::Petrol, "petrol"),
+            (AccentPreference::Purple, "purple"),
+        ] {
+            let mut settings = AppSettings::default();
+            settings.accent = accent;
+            let json = serde_json::to_string(&settings).unwrap();
+            assert!(json.contains(&format!("\"accent\":\"{wire}\"")), "{json}");
+            let decoded: AppSettings = serde_json::from_str(&json).unwrap();
+            assert_eq!(decoded.accent, accent);
+            assert_eq!(decoded, settings);
+        }
+    }
+
+    #[test]
+    fn helper_defaults_on_and_preserves_opt_out() {
+        let defaults = AppSettings::default();
+        assert!(defaults.warm_speech_helper);
+        assert!(!defaults.latency_diagnostics);
+        let legacy: AppSettings = serde_json::from_str(
+            r#"{"schemaVersion":1,"theme":"dark","onboardingComplete":true,"rewriteEnabled":false,"saveHistory":false,"shortcut":"Option"}"#,
+        )
+        .unwrap();
+        assert!(legacy.warm_speech_helper);
+        assert!(!legacy.latency_diagnostics);
+        let mut explicit_settings = defaults.clone();
+        explicit_settings.warm_speech_helper = false;
+        explicit_settings.latency_diagnostics = true;
+        let wire = serde_json::to_string(&explicit_settings).unwrap();
+        assert!(wire.contains("\"warmSpeechHelper\":false"), "{wire}");
+        assert!(wire.contains("\"latencyDiagnostics\":true"), "{wire}");
+        let decoded: AppSettings = serde_json::from_str(&wire).unwrap();
+        assert_eq!(decoded, explicit_settings);
+    }
+
+    #[test]
+    fn history_retention_defaults_safely_for_legacy_and_new_opt_ins() {
+        let mut settings = AppSettings::default();
+        settings.save_history = false;
+        assert_eq!(settings.history_retention, None);
+        assert_eq!(settings.effective_history_retention(), HistoryRetention::SevenDays);
+        // Legacy opted-in record without retention keeps all existing entries.
+        settings.save_history = true;
+        assert_eq!(settings.effective_history_retention(), HistoryRetention::KeepAll);
+        // Explicit new opt-in is seven days; explicit keep-all stays available.
+        settings.history_retention = Some(HistoryRetention::SevenDays);
+        assert_eq!(settings.effective_history_retention(), HistoryRetention::SevenDays);
+        settings.history_retention = Some(HistoryRetention::KeepAll);
+        assert_eq!(settings.effective_history_retention(), HistoryRetention::KeepAll);
+        let wire = serde_json::to_string(&settings).unwrap();
+        assert!(wire.contains("\"historyRetention\":\"keepAll\""), "{wire}");
+        let decoded: AppSettings = serde_json::from_str(&wire).unwrap();
+        assert_eq!(decoded.history_retention, Some(HistoryRetention::KeepAll));
     }
 
     #[test]
