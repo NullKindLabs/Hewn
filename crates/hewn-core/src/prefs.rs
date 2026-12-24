@@ -245,6 +245,19 @@ pub enum AccentPreference {
     Purple,
 }
 
+/// Retention for opt-in local dictation history. New opt-ins explicitly choose SevenDays;
+/// legacy opted-in records without this field keep existing entries (KeepAll) so an upgrade
+/// never silently purges history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HistoryRetention {
+    SevenDays,
+    KeepAll,
+}
+
+pub const HISTORY_RETENTION_DAYS: u64 = 7;
+pub const HISTORY_RETENTION_SECONDS: u64 = HISTORY_RETENTION_DAYS * 24 * 60 * 60;
+
 /// Local app state that is not part of the dictation preference record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -257,6 +270,10 @@ pub struct AppSettings {
     pub rewrite_enabled: bool,
     /// Retained history is opt-in, local and deletable.
     pub save_history: bool,
+    /// Explicit history retention choice. Absent on legacy records: see
+    /// `effective_history_retention`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_retention: Option<HistoryRetention>,
     pub shortcut: String,
 }
 
@@ -271,7 +288,24 @@ impl Default for AppSettings {
             onboarding_complete: false,
             rewrite_enabled: false,
             save_history: false,
+            history_retention: None,
             shortcut: if cfg!(target_os = "macos") { "Option" } else { "Control+Shift+Space" }.to_string(),
+        }
+    }
+}
+
+impl AppSettings {
+    /// Existing users who already opted in before retention existed keep all entries. New
+    /// opt-ins set `history_retention = Some(HistoryRetention::SevenDays)` explicitly. While
+    /// history is off, the default shown for a fresh opt-in is seven days.
+    pub fn effective_history_retention(&self) -> HistoryRetention {
+        if let Some(retention) = self.history_retention {
+            return retention;
+        }
+        if self.save_history {
+            HistoryRetention::KeepAll
+        } else {
+            HistoryRetention::SevenDays
         }
     }
 }
@@ -352,6 +386,26 @@ mod tests {
             assert_eq!(decoded.accent, accent);
             assert_eq!(decoded, settings);
         }
+    }
+
+    #[test]
+    fn history_retention_defaults_safely_for_legacy_and_new_opt_ins() {
+        let mut settings = AppSettings::default();
+        settings.save_history = false;
+        assert_eq!(settings.history_retention, None);
+        assert_eq!(settings.effective_history_retention(), HistoryRetention::SevenDays);
+        // Legacy opted-in record without retention keeps all existing entries.
+        settings.save_history = true;
+        assert_eq!(settings.effective_history_retention(), HistoryRetention::KeepAll);
+        // Explicit new opt-in is seven days; explicit keep-all stays available.
+        settings.history_retention = Some(HistoryRetention::SevenDays);
+        assert_eq!(settings.effective_history_retention(), HistoryRetention::SevenDays);
+        settings.history_retention = Some(HistoryRetention::KeepAll);
+        assert_eq!(settings.effective_history_retention(), HistoryRetention::KeepAll);
+        let wire = serde_json::to_string(&settings).unwrap();
+        assert!(wire.contains("\"historyRetention\":\"keepAll\""), "{wire}");
+        let decoded: AppSettings = serde_json::from_str(&wire).unwrap();
+        assert_eq!(decoded.history_retention, Some(HistoryRetention::KeepAll));
     }
 
     #[test]

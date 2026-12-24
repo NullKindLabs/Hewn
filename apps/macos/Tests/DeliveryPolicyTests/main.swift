@@ -547,6 +547,76 @@ expect(
     "Output status summary shows English · Plain"
 )
 
+// MARK: - History retention, search and grouping helpers
+
+do {
+    let legacyOptedIn = try decoder.decode(
+        AppSettings.self,
+        from: Data(#"{"schemaVersion":1,"theme":"dark","onboardingComplete":true,"rewriteEnabled":false,"saveHistory":true,"shortcut":"Option"}"#.utf8)
+    )
+    expect(legacyOptedIn.historyRetention == nil, "legacy opted-in settings omit historyRetention")
+    expect(legacyOptedIn.effectiveHistoryRetention == .keepAll, "legacy opted-in users keep existing history (no silent purge)")
+    var fresh = legacyOptedIn
+    fresh.saveHistory = false
+    expect(fresh.effectiveHistoryRetention == .sevenDays, "new/off history defaults to seven days")
+
+    let explicitSeven = try decoder.decode(
+        AppSettings.self,
+        from: Data(#"{"schemaVersion":1,"theme":"dark","onboardingComplete":false,"rewriteEnabled":false,"saveHistory":true,"shortcut":"Option","historyRetention":"sevenDays"}"#.utf8)
+    )
+    expect(explicitSeven.historyRetention == .sevenDays, "explicit seven-day retention decodes")
+    expect(explicitSeven.effectiveHistoryRetention == .sevenDays, "explicit seven-day retention is effective")
+    let explicitKeep = try decoder.decode(
+        AppSettings.self,
+        from: Data(#"{"schemaVersion":1,"theme":"dark","onboardingComplete":false,"rewriteEnabled":false,"saveHistory":true,"shortcut":"Option","historyRetention":"keepAll"}"#.utf8)
+    )
+    expect(explicitKeep.effectiveHistoryRetention == .keepAll, "explicit keep-all retention decodes")
+    let retainJSON = String(data: try encoder.encode(explicitSeven), encoding: .utf8) ?? ""
+    expect(retainJSON.contains("\"historyRetention\":\"sevenDays\""), "encoded settings persist historyRetention", retainJSON)
+    expect(HistoryRetention.allCases == [.sevenDays, .keepAll], "retention picker exposes seven days and keep all")
+} catch {
+    expect(false, "history settings decode tests did not throw", "\(error)")
+}
+
+let sampleHistory: [HistoryEntry] = [
+    HistoryEntry(id: "h1", createdAtUnix: 1_766_566_800, appName: "Notes", text: "Send PR_42 to Alex before lunch"),
+    HistoryEntry(id: "h2", createdAtUnix: 1_766_566_860, appName: "Slack", text: "Meeting notes for the release"),
+    HistoryEntry(id: "h3", createdAtUnix: 1_766_480_000, appName: nil, text: "Yesterday transcript with receipt"),
+]
+expect(HistoryQuery.filter(sampleHistory, search: " ").count == 3, "blank history search shows all entries")
+expect(HistoryQuery.filter(sampleHistory, search: "pr_42").map(\.id) == ["h1"], "search matches transcript case-insensitively")
+expect(HistoryQuery.filter(sampleHistory, search: "SLACK").map(\.id) == ["h2"], "search matches source app case-insensitively")
+expect(HistoryQuery.filter(sampleHistory, search: "release").map(\.id) == ["h2"], "search matches transcript text")
+expect(HistoryQuery.filter(sampleHistory, search: "zzz").isEmpty, "search with no match returns empty")
+expect(HistoryQuery.filter(sampleHistory, search: "  meeting  ").map(\.id) == ["h2"], "search trims surrounding whitespace")
+
+var utcCalendar = Calendar(identifier: .gregorian)
+utcCalendar.timeZone = TimeZone(secondsFromGMT: 0)!
+let groups = HistoryQuery.groupedByDay(sampleHistory, calendar: utcCalendar)
+expect(groups.count == 2, "history groups by local calendar day, newest day first")
+expect(groups.first?.entries.map(\.id) == ["h2", "h1"], "entries within a day are newest first")
+expect(groups.last?.entries.map(\.id) == ["h3"], "older day is second group")
+
+let dayReference = Date(timeIntervalSince1970: 1_766_566_800)
+let todayTitle = HistoryQuery.dayTitle(
+    utcCalendar.startOfDay(for: dayReference),
+    calendar: utcCalendar,
+    now: dayReference
+)
+expect(todayTitle == "Today", "history day title labels today")
+let yesterdayTitle = HistoryQuery.dayTitle(
+    utcCalendar.startOfDay(for: Date(timeIntervalSince1970: 1_766_480_000)),
+    calendar: utcCalendar,
+    now: dayReference
+)
+expect(yesterdayTitle == "Yesterday", "history day title labels yesterday")
+let olderTitle = HistoryQuery.dayTitle(
+    utcCalendar.startOfDay(for: Date(timeIntervalSince1970: 1_766_000_000)),
+    calendar: utcCalendar,
+    now: dayReference
+)
+expect(olderTitle != "Today" && olderTitle != "Yesterday" && !olderTitle.isEmpty, "older history day title uses a date label")
+
 // MARK: - Hands-free gesture state machine (deterministic timing)
 
 func makeGesture() -> DictationGesture {

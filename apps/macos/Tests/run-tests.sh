@@ -13,6 +13,7 @@ swiftc -O \
   "$APP_DIR/Sources/HewnApp/DeliveryPolicy.swift" \
   "$APP_DIR/Sources/HewnApp/DictationGesture.swift" \
   "$APP_DIR/Sources/HewnApp/IndicatorModel.swift" \
+  "$APP_DIR/Sources/HewnApp/HistoryModel.swift" \
   "$APP_DIR/Tests/DeliveryPolicyTests/main.swift" \
   -o "$BIN"
 

@@ -20,9 +20,6 @@ struct DictationView: View {
                 }
                 statusGrid
                 typedTester
-                if state.appSettings.saveHistory {
-                    historyPanel
-                }
             }
             .frame(maxWidth: 820, alignment: .leading)
             .padding(.horizontal, 28)
@@ -42,11 +39,17 @@ struct DictationView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
-            if state.activeSession != nil {
-                Button("Open Review") {
-                    state.destination = .review
+            HStack(spacing: 8) {
+                Button("History") {
+                    state.destination = .history
                 }
                 .controlSize(.small)
+                if state.activeSession != nil {
+                    Button("Open Review") {
+                        state.destination = .review
+                    }
+                    .controlSize(.small)
+                }
             }
         }
     }
@@ -273,48 +276,4 @@ struct DictationView: View {
         }
     }
 
-    private var historyPanel: some View {
-        GlassCard {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("Local history")
-                        .font(.system(size: 13.5, weight: .semibold))
-                    Spacer()
-                    if !state.history.isEmpty {
-                        Button("Clear") { state.clearHistory() }
-                            .controlSize(.small)
-                    }
-                }
-                if state.history.isEmpty {
-                    Text("No saved dictations yet.")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(state.history.prefix(20)) { entry in
-                        HStack(alignment: .top, spacing: 10) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(entry.text)
-                                    .font(.system(size: 13))
-                                    .textSelection(.enabled)
-                                HStack(spacing: 6) {
-                                    if let app = entry.appName, !app.isEmpty {
-                                        Text(app)
-                                    }
-                                    Text(Date(timeIntervalSince1970: TimeInterval(entry.createdAtUnix)), style: .relative)
-                                }
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button("Copy") { state.copyTextExplicit(entry.text) }
-                                .controlSize(.small)
-                        }
-                        if entry.id != state.history.prefix(20).last?.id {
-                            Divider().opacity(0.4)
-                        }
-                    }
-                }
-            }
-        }
-    }
 }

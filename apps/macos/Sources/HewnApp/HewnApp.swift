@@ -119,6 +119,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu.addItem(openItem)
         self.openItem = openItem
 
+        let historyItem = NSMenuItem(title: "Open History", action: #selector(openHistory), keyEquivalent: "")
+        historyItem.target = self
+        menu.addItem(historyItem)
+
         let reviewItem = NSMenuItem(title: "Open Review", action: #selector(openReview), keyEquivalent: "")
         reviewItem.target = self
         menu.addItem(reviewItem)
@@ -160,6 +164,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func openHewn() {
+        showMainWindow()
+    }
+
+    @objc private func openHistory() {
+        state.destination = .history
         showMainWindow()
     }
 
@@ -245,6 +254,7 @@ struct RootView: View {
             .padding(.bottom, 10)
 
             navButton(.dictation, title: "Dictation", icon: "waveform")
+            navButton(.history, title: "History", icon: "clock.arrow.circlepath")
             navButton(.languages, title: "Languages", icon: "globe")
             navButton(.models, title: "Local models", icon: "shippingbox")
             navButton(.settings, title: "Settings", icon: "gearshape")
@@ -342,6 +352,8 @@ struct RootView: View {
             switch state.destination {
             case .dictation:
                 DictationView(state: state)
+            case .history:
+                HistoryView(state: state)
             case .settings, .languages, .models:
                 SettingsView(state: state)
             case .review:

@@ -439,6 +439,33 @@ final class AppState: ObservableObject {
         }
     }
 
+    func setSaveHistory(_ enabled: Bool) {
+        guard appSettings.saveHistory != enabled else { return }
+        var next = appSettings
+        next.saveHistory = enabled
+        // A fresh opt-in defaults to seven-day retention; explicit/legacy KeepAll choices stay.
+        if enabled && next.historyRetention == nil {
+            next.historyRetention = .sevenDays
+        }
+        saveAppSettings(next)
+    }
+
+    func setHistoryRetention(_ retention: HistoryRetention) {
+        guard appSettings.historyRetention != retention else { return }
+        var next = appSettings
+        next.historyRetention = retention
+        saveAppSettings(next)
+    }
+
+    func deleteHistoryEntry(_ id: String) {
+        guard let bridge else { return }
+        do {
+            history = try bridge.deleteHistoryEntry(id: id)
+        } catch {
+            showToast("Could not delete history entry", detail: error.localizedDescription, tone: .error)
+        }
+    }
+
     func clearHistory() {
         guard let bridge else { return }
         do {

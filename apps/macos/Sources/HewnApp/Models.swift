@@ -98,6 +98,20 @@ enum AccentPreference: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+enum HistoryRetention: String, Codable, CaseIterable, Identifiable, Sendable {
+    case sevenDays
+    case keepAll
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .sevenDays: return "7 days"
+        case .keepAll: return "Keep all"
+        }
+    }
+}
+
 struct GlobalPreferences: Codable, Equatable, Sendable {
     var schemaVersion: Int
     var spokenLanguage: SpokenLanguage
@@ -145,6 +159,7 @@ struct AppSettings: Codable, Equatable, Sendable {
     var saveHistory: Bool
     var shortcut: String
     var accent: AccentPreference = .graphite
+    var historyRetention: HistoryRetention? = nil
 
     static let `default` = AppSettings(
         schemaVersion: 1,
@@ -153,8 +168,16 @@ struct AppSettings: Codable, Equatable, Sendable {
         rewriteEnabled: false,
         saveHistory: false,
         shortcut: "Option",
-        accent: .graphite
+        accent: .graphite,
+        historyRetention: nil
     )
+
+    /// Existing opted-in records without an explicit choice keep all existing entries so an
+    /// upgrade never silently purges them. New opt-ins explicitly store `.sevenDays`.
+    var effectiveHistoryRetention: HistoryRetention {
+        if let historyRetention { return historyRetention }
+        return saveHistory ? .keepAll : .sevenDays
+    }
 
     init(
         schemaVersion: Int,
@@ -163,7 +186,8 @@ struct AppSettings: Codable, Equatable, Sendable {
         rewriteEnabled: Bool,
         saveHistory: Bool,
         shortcut: String,
-        accent: AccentPreference = .graphite
+        accent: AccentPreference = .graphite,
+        historyRetention: HistoryRetention? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.theme = theme
@@ -172,10 +196,11 @@ struct AppSettings: Codable, Equatable, Sendable {
         self.saveHistory = saveHistory
         self.shortcut = shortcut
         self.accent = accent
+        self.historyRetention = historyRetention
     }
 
     enum CodingKeys: String, CodingKey {
-        case schemaVersion, theme, onboardingComplete, rewriteEnabled, saveHistory, shortcut, accent
+        case schemaVersion, theme, onboardingComplete, rewriteEnabled, saveHistory, shortcut, accent, historyRetention
     }
 
     init(from decoder: Decoder) throws {
@@ -187,6 +212,7 @@ struct AppSettings: Codable, Equatable, Sendable {
         saveHistory = try container.decodeIfPresent(Bool.self, forKey: .saveHistory) ?? false
         shortcut = try container.decodeIfPresent(String.self, forKey: .shortcut) ?? "Option"
         accent = try container.decodeIfPresent(AccentPreference.self, forKey: .accent) ?? .graphite
+        historyRetention = try container.decodeIfPresent(HistoryRetention.self, forKey: .historyRetention)
     }
 }
 
@@ -537,6 +563,7 @@ struct PermissionStatus: Equatable, Sendable {
 
 enum SidebarDestination: String, CaseIterable, Identifiable {
     case dictation
+    case history
     case languages
     case models
     case settings

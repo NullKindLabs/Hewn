@@ -34,9 +34,10 @@ use hewn_runtime::models::{
 };
 use hewn_runtime::paths::HewnPaths;
 use hewn_runtime::store::{
-    delete_history, load_app_settings, load_glossary, load_history, load_overrides,
-    load_preferences, now_unix, reset_app_override, save_app_settings, save_glossary,
-    save_history, save_preferences, set_app_override, HistoryEntry,
+    append_history_entry, delete_history, delete_history_entry, load_app_settings, load_glossary,
+    load_history_with_settings, load_overrides, load_preferences, now_unix,
+    prune_history_by_retention, reset_app_override, save_app_settings, save_glossary,
+    save_preferences, set_app_override,
 };
 use hewn_runtime::temp::cleanup_stale_files;
 use hewn_runtime::workers::{
@@ -47,7 +48,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 const TRANSCRIBE_TIMEOUT_SECS: u64 = 120;
-const MAX_HISTORY_ENTRIES: usize = 200;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -295,7 +295,8 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
             let overrides = load_overrides(&handle.paths).unwrap_or_default();
             let settings = load_app_settings(&handle.paths).unwrap_or_default();
             let glossary = load_glossary(&handle.paths).unwrap_or_default();
-            let history = load_history(&handle.paths, settings.save_history).unwrap_or_default();
+            let history = load_history_with_settings(&handle.paths, &settings, now_unix())
+                .unwrap_or_default();
             let catalog = handle.catalog()?;
             let installed = list_installed(&handle.paths);
             let workers = handle.worker_status();
@@ -344,6 +345,9 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
             save_app_settings(&handle.paths, &settings).map_err(|e| e.to_string())?;
             if !settings.save_history {
                 let _ = delete_history(&handle.paths);
+            } else {
+                prune_history_by_retention(&handle.paths, &settings, now_unix())
+                    .map_err(|e| e.to_string())?;
             }
             Ok(serde_json::to_value(settings).map_err(|e| e.to_string())?)
         }
@@ -378,7 +382,8 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
 
         "list_history" => {
             let settings = load_app_settings(&handle.paths).unwrap_or_default();
-            let entries = load_history(&handle.paths, settings.save_history).map_err(|e| e.to_string())?;
+            let entries = load_history_with_settings(&handle.paths, &settings, now_unix())
+                .map_err(|e| e.to_string())?;
             Ok(serde_json::to_value(entries).map_err(|e| e.to_string())?)
         }
 
@@ -387,26 +392,33 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
             if !settings.save_history {
                 return Ok(json!([]));
             }
-            let text = args.get("text").and_then(Value::as_str).unwrap_or("").trim().to_string();
-            if text.is_empty() {
-                let entries = load_history(&handle.paths, true).unwrap_or_default();
+            let text = args.get("text").and_then(Value::as_str).unwrap_or("");
+            if text.trim().is_empty() {
+                let entries = load_history_with_settings(&handle.paths, &settings, now_unix())
+                    .map_err(|e| e.to_string())?;
                 return Ok(serde_json::to_value(entries).map_err(|e| e.to_string())?);
             }
             let app_name = args.get("appName").and_then(Value::as_str).map(|s| s.to_string());
-            let mut entries = load_history(&handle.paths, true).unwrap_or_default();
-            let id = format!("h-{}-{}", now_unix(), entries.len());
-            entries.insert(
-                0,
-                HistoryEntry {
-                    id,
-                    created_at_unix: now_unix(),
-                    app_name,
-                    text,
-                },
-            );
-            entries.truncate(MAX_HISTORY_ENTRIES);
-            save_history(&handle.paths, entries.clone()).map_err(|e| e.to_string())?;
+            let entries = append_history_entry(
+                &handle.paths,
+                &settings,
+                text,
+                app_name,
+                now_unix(),
+            )
+            .map_err(|e| e.to_string())?;
             Ok(serde_json::to_value(entries).map_err(|e| e.to_string())?)
+        }
+
+        "delete_history_entry" => {
+            let id = args
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or("missing history entry id")?;
+            let settings = load_app_settings(&handle.paths).unwrap_or_default();
+            let entries = delete_history_entry(&handle.paths, id).map_err(|e| e.to_string())?;
+            let visible = if settings.save_history { entries } else { Vec::new() };
+            Ok(serde_json::to_value(visible).map_err(|e| e.to_string())?)
         }
 
         "clear_history" => {

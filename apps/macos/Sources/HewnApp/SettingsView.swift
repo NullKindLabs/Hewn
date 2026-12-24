@@ -8,6 +8,7 @@ struct SettingsView: View {
     @State private var newOverrideOutputMode: OutputMode? = nil
     @State private var newGlossaryTerm = ""
     @State private var newGlossaryNote = ""
+    @State private var showClearHistoryConfirmation = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -48,6 +49,12 @@ struct SettingsView: View {
                 .padding(.horizontal, 28)
                 .padding(.vertical, 22)
             }
+        }
+        .alert("Clear all dictation history?", isPresented: $showClearHistoryConfirmation) {
+            Button("Clear All", role: .destructive) { state.clearHistory() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This permanently deletes every saved transcript on this Mac. It cannot be undone.")
         }
     }
 
@@ -429,23 +436,50 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Toggle(isOn: Binding(
                         get: { state.appSettings.saveHistory },
-                        set: { on in
-                            var next = state.appSettings
-                            next.saveHistory = on
-                            state.saveAppSettings(next)
-                        }
+                        set: { on in state.setSaveHistory(on) }
                     )) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Save local dictation history")
                                 .font(.system(size: 13.5, weight: .semibold))
-                            Text("Opt-in, stored only on this Mac. Turning this off deletes saved history.")
+                            Text("Opt-in and stored only on this Mac: transcript text and source app, never audio. Turning this off deletes saved history.")
                                 .font(.system(size: 12))
                                 .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    if !state.history.isEmpty {
-                        Button("Delete all history") { state.clearHistory() }
-                            .controlSize(.small)
+                    if state.appSettings.saveHistory {
+                        HStack(spacing: 12) {
+                            Text("Retention")
+                                .font(.system(size: 12.5, weight: .semibold))
+                            Picker("History retention", selection: Binding(
+                                get: { state.appSettings.effectiveHistoryRetention },
+                                set: { state.setHistoryRetention($0) }
+                            )) {
+                                ForEach(HistoryRetention.allCases) { retention in
+                                    Text(retention.displayName).tag(retention)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .frame(maxWidth: 220)
+                            Spacer()
+                            Button("Open History") { state.destination = .history }
+                                .controlSize(.small)
+                        }
+                        Text(state.appSettings.effectiveHistoryRetention == .sevenDays
+                             ? "Entries older than seven days are removed automatically."
+                             : "Saved transcripts stay until you delete them, clear all history or turn history off.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                        if state.appSettings.historyRetention == nil && state.appSettings.saveHistory {
+                            Text("Existing opted-in history is kept unchanged; nothing was purged by the update.")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                        }
+                        if !state.history.isEmpty {
+                            Button("Delete all history…") { showClearHistoryConfirmation = true }
+                                .controlSize(.small)
+                        }
                     }
                 }
             }

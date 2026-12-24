@@ -132,6 +132,10 @@ final class HewnBridge: @unchecked Sendable {
         try invoke("clear_history")
     }
 
+    func deleteHistoryEntry(id: String) throws -> [HistoryEntry] {
+        try invoke("delete_history_entry", argsData: encodeJSON(["id": id]))
+    }
+
     func resolvePreferences(appId: String?) throws -> ResolvedPreferences {
         struct Args: Encodable { let appId: String? }
         return try invoke("resolve_prefs", argsData: encodeJSON(Args(appId: appId)))
