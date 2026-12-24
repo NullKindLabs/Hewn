@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorMessage, invoke, isTauriRuntime, listen } from "./lib/bridge";
-import { applyTheme, watchSystemTheme } from "./lib/theme";
-import type { Bootstrap, DownloadView, SessionView, SettingsSection, ViewName } from "./lib/types";
+import { applyAccent, applyReduceMotion, applyTheme, getReduceMotionPref, watchSystemTheme } from "./lib/theme";
+import { deviceLabel } from "./lib/platform";
+import type { AppearanceEvent, Bootstrap, DownloadView, HistoryStateResponse, SessionView, SettingsSection, ViewName } from "./lib/types";
 import { BrandMark } from "./components/Artwork";
+import History from "./components/History";
 import Home from "./components/Home";
 import Overlay from "./components/Overlay";
 import Review from "./components/Review";
@@ -26,10 +28,12 @@ export function needsReview(session: SessionView, settings: Bootstrap["settings"
 function AppChrome({
   localOnly,
   showPreviewDots,
+  deviceText,
   onHome,
 }: {
   localOnly: boolean;
   showPreviewDots: boolean;
+  deviceText: string;
   onHome: () => void;
 }) {
   return (
@@ -53,7 +57,7 @@ function AppChrome({
         data-tauri-drag-region
         title={
           localOnly
-            ? "Speech, script rendering and optional rewrites run on this Mac."
+            ? `Speech, script rendering and optional rewrites run on ${deviceText}.`
             : "Browser preview with synthetic fixtures only. No microphone, inference, clipboard or downloads run here."
         }
       >
@@ -64,8 +68,9 @@ function AppChrome({
   );
 }
 
-const SIDE_ITEMS: Array<{ id: "dictation" | "languages" | "models" | "settings"; label: string }> = [
+const SIDE_ITEMS: Array<{ id: "dictation" | "history" | "languages" | "models" | "settings"; label: string }> = [
   { id: "dictation", label: "Dictation" },
+  { id: "history", label: "History" },
   { id: "languages", label: "Languages" },
   { id: "models", label: "Local models" },
   { id: "settings", label: "Settings" },
@@ -74,6 +79,7 @@ const SIDE_ITEMS: Array<{ id: "dictation" | "languages" | "models" | "settings";
 function Sidebar({
   view,
   section,
+  hasSession,
   onNavigate,
   onOpenSettings,
   onOpenSetup,
@@ -81,6 +87,7 @@ function Sidebar({
 }: {
   view: ViewName;
   section: SettingsSection;
+  hasSession: boolean;
   onNavigate: (view: ViewName) => void;
   onOpenSettings: (section: SettingsSection) => void;
   onOpenSetup: () => void;
@@ -88,15 +95,21 @@ function Sidebar({
 }) {
   const activeId = view === "home"
     ? "dictation"
-    : view === "settings" && (section === "languages" || section === "models")
-      ? section
-      : view === "settings"
-        ? "settings"
-        : null;
+    : view === "history"
+      ? "history"
+      : view === "settings" && (section === "languages" || section === "models")
+        ? section
+        : view === "settings"
+          ? "settings"
+          : null;
 
   const select = (id: (typeof SIDE_ITEMS)[number]["id"]) => {
     if (id === "dictation") {
       onNavigate("home");
+      return;
+    }
+    if (id === "history") {
+      onNavigate("history");
       return;
     }
     if (id === "languages") {
@@ -127,6 +140,16 @@ function Sidebar({
             </button>
           );
         })}
+        {hasSession && (
+          <button
+            type="button"
+            className={`side-item ${view === "review" ? "is-active" : ""}`}
+            aria-current={view === "review" ? "page" : undefined}
+            onClick={() => onNavigate("review")}
+          >
+            Review
+          </button>
+        )}
       </nav>
       <div className="side-foot">
         <button type="button" className="side-item side-setup" onClick={onOpenSetup}>
@@ -147,6 +170,7 @@ function MainApp() {
   const [busy, setBusy] = useState(false);
   const bootRef = useRef<Bootstrap | null>(null);
   const viewInitialised = useRef(false);
+  const historyRevisionRef = useRef(0);
   const toastTimer = useRef<number | null>(null);
   const tauri = isTauriRuntime();
 
@@ -169,7 +193,11 @@ function MainApp() {
     const next = await invoke<Bootstrap>("bootstrap");
     bootRef.current = next;
     setBoot(next);
-    if (next.settings) applyTheme(next.settings.theme);
+    if (next.settings) {
+      applyTheme(next.settings.theme);
+      applyAccent(next.settings.accent ?? "graphite");
+      applyReduceMotion(getReduceMotionPref());
+    }
     return next;
   }, []);
 
@@ -192,6 +220,8 @@ function MainApp() {
         bootRef.current = initial;
         setBoot(initial);
         applyTheme(initial.settings.theme);
+        applyAccent(initial.settings.accent ?? "graphite");
+        applyReduceMotion(getReduceMotionPref());
         if (!viewInitialised.current) {
           viewInitialised.current = true;
           if (!initial.settings.onboardingComplete) setView("setup");
@@ -241,6 +271,35 @@ function MainApp() {
         });
         if (disposed) unDownload();
         else unlisteners.push(unDownload);
+
+        const unAppearance = await listen<AppearanceEvent>("hewn://appearance", (ev) => {
+          if (disposed) return;
+          applyTheme(ev.theme);
+          applyAccent(ev.accent);
+          setBoot((prev) =>
+            prev ? { ...prev, settings: { ...prev.settings, theme: ev.theme, accent: ev.accent } } : prev,
+          );
+        });
+        if (disposed) unAppearance();
+        else unlisteners.push(unAppearance);
+
+        const unHistory = await listen<HistoryStateResponse>("hewn://history", (state) => {
+          if (disposed) return;
+          if (state.revision < historyRevisionRef.current) return;
+          historyRevisionRef.current = state.revision;
+          setBoot((prev) => (prev ? { ...prev, history: state.entries } : prev));
+        });
+        if (disposed) unHistory();
+        else unlisteners.push(unHistory);
+
+        const unNav = await listen<string>("hewn://navigate", (dest) => {
+          if (disposed) return;
+          if (dest === "history") setView("history");
+          else if (dest === "review") setView("review");
+          else if (dest === "home") setView("home");
+        });
+        if (disposed) unNav();
+        else unlisteners.push(unNav);
       } catch {
         // Preview adapter never fails to register listeners; Tauri runtime logs no remote data.
       }
@@ -289,15 +348,7 @@ function MainApp() {
     try {
       const session = await invoke<SessionView>("start_dictation");
       setBoot((prev) => (prev ? { ...prev, session } : prev));
-      if (session.stage === "error" && session.error) {
-        if (session.error.nextAction === "openModels" || session.error.code === "missingSpeechModel") {
-          showToast({ headline: "Speech model needed", detail: session.error.message, tone: "warn" });
-        } else if (session.error.code.startsWith("microphone")) {
-          showToast({ headline: "Microphone permission needed", detail: session.error.message, tone: "warn" });
-        } else {
-          showToast({ headline: "Could not start dictation", detail: session.error.message, tone: "error" });
-        }
-      }
+      // Dictation errors stay quietly inside Dictation instead of raising popups/toasts.
     } catch (err) {
       showToast({ headline: "Could not start dictation", detail: errorMessage(err), tone: "error" });
     } finally {
@@ -411,12 +462,14 @@ function MainApp() {
           <AppChrome
             localOnly={tauri}
             showPreviewDots={!tauri}
+            deviceText={deviceLabel(boot.app)}
             onHome={() => handleNavigate("home")}
           />
           <div className="app-body">
             <Sidebar
               view={view}
               section={settingsSection}
+              hasSession={Boolean(boot.session)}
               onNavigate={handleNavigate}
               onOpenSettings={openSettings}
               onOpenSetup={() => setView("setup")}
@@ -430,12 +483,22 @@ function MainApp() {
                   onStartDictation={startDictation}
                   onStopDictation={stopDictation}
                   onTypedReview={startTypedReview}
+                  onOpenHistory={() => handleNavigate("history")}
                   onOpenSettings={openSettings}
                   onOpenReview={() => setView("review")}
                   onPreviewRewrite={openPreviewRewrite}
                   onBootChange={mergeBoot}
                   onRefresh={refreshBootstrap}
                   onRefreshModels={refreshModels}
+                  onToast={showToast}
+                />
+              )}
+              {view === "history" && (
+                <History
+                  boot={boot}
+                  onBootChange={mergeBoot}
+                  onOpenDictation={() => handleNavigate("home")}
+                  onOpenSettings={openSettings}
                   onToast={showToast}
                 />
               )}
@@ -447,6 +510,7 @@ function MainApp() {
                     setSettingsSection(next);
                     window.scrollTo({ top: 0 });
                   }}
+                  onOpenHistory={() => handleNavigate("history")}
                   onBootChange={mergeBoot}
                   onRefreshModels={refreshModels}
                   onRefreshBootstrap={refreshBootstrap}

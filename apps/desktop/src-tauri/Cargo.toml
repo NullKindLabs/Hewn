@@ -3,7 +3,7 @@ name = "hewn-desktop"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Afterquill — local-first offline dictation for macOS (preview)"
+description = "Afterquill — local-first offline dictation for macOS, Windows, and Linux"
 authors = ["NullKind Labs"]
 
 [lib]
@@ -26,13 +26,31 @@ serde_json = "1"
 hewn-core = { path = "../../../crates/hewn-core" }
 hewn-runtime = { path = "../../../crates/hewn-runtime" }
 cpal = "0.15"
-tokio = { version = "1", features = ["time"] }
+tokio = { version = "1", features = ["time", "sync"] }
 thiserror = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSArray", "NSData", "NSString", "NSObject", "NSValue"] }
 objc2-app-kit = { version = "0.3", features = ["NSPasteboard", "NSPasteboardItem", "NSWorkspace", "NSRunningApplication"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+x11rb = { version = "0.13", features = ["xtest"] }
+gtk = "0.19"
+gdk = "0.19"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
+  "Win32_System_Threading",
+  "Win32_UI_Controls",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
 
 [profile.dev]
 incremental = true

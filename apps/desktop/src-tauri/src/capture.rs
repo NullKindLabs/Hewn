@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, StreamConfig};
+use hewn_core::gesture::{IndicatorSample, IndicatorSampler};
 use hewn_runtime::temp::TempGuard;
 
 pub const MAX_RECORDING_SECS: u64 = 120;
@@ -104,14 +105,20 @@ impl CaptureBuffer {
     }
 }
 
-/// Smoothed local RMS amplitude, 0..=1. Used only for the recording overlay animation.
+/// Smoothed local RMS amplitude, 0..=1, plus 75 ms delayed shoulder sample for the 64x26 indicator.
 pub struct LiveLevel {
     bits: AtomicU32,
+    sampler: Mutex<IndicatorSampler>,
+    epoch: Instant,
 }
 
 impl LiveLevel {
     fn new() -> Self {
-        Self { bits: AtomicU32::new(0) }
+        Self {
+            bits: AtomicU32::new(0),
+            sampler: Mutex::new(IndicatorSampler::new()),
+            epoch: Instant::now(),
+        }
     }
 
     fn update_rms(&self, rms: f32) {
@@ -121,10 +128,21 @@ impl LiveLevel {
         // Fast attack, slower release so the line moves like a pen stroke.
         let next = if level > prev { prev * 0.35 + level * 0.65 } else { prev * 0.88 + level * 0.12 };
         self.bits.store(next.to_bits(), Ordering::Relaxed);
+        if let Ok(mut sampler) = self.sampler.try_lock() {
+            sampler.ingest(level as f64, self.epoch.elapsed().as_secs_f64());
+        }
     }
 
     pub fn level(&self) -> f32 {
         f32::from_bits(self.bits.load(Ordering::Relaxed)).clamp(0.0, 1.0)
+    }
+
+    pub fn indicator_sample(&self) -> IndicatorSample {
+        let now = self.epoch.elapsed().as_secs_f64();
+        self.sampler
+            .lock()
+            .map(|s| s.sample(now))
+            .unwrap_or(IndicatorSample::SILENCE)
     }
 }
 
@@ -199,6 +217,7 @@ fn record_thread(
         SampleFormat::F32 => build_stream::<f32>(&device, &config, buffer.clone(), live.clone()),
         SampleFormat::I16 => build_stream::<i16>(&device, &config, buffer.clone(), live.clone()),
         SampleFormat::U16 => build_stream::<u16>(&device, &config, buffer.clone(), live.clone()),
+        SampleFormat::I32 => build_stream::<i32>(&device, &config, buffer.clone(), live.clone()),
         other => Err(format!("The microphone uses an unsupported sample format ({other}).")),
     };
     let stream = match stream {
@@ -288,6 +307,16 @@ impl RecordingController {
         0.0
     }
 
+    /// Smoothed current + 75 ms delayed sample for the 64x26 indicator wave.
+    pub fn indicator_sample(&self) -> IndicatorSample {
+        if let Ok(guard) = self.active.lock() {
+            if let Some(active) = guard.as_ref() {
+                return active.live.indicator_sample();
+            }
+        }
+        IndicatorSample::SILENCE
+    }
+
     pub fn start(&self) -> Result<(), String> {
         let mut guard = self.active.lock().map_err(|_| "audio state is poisoned".to_string())?;
         if guard.is_some() {
@@ -315,7 +344,7 @@ impl RecordingController {
                 // Thread did not report readiness (for example a hanging device open). Dropping
                 // stop_tx makes it exit when it can; report a clear error instead of blocking.
                 let _ = stop_tx.send(());
-                Err("The microphone did not start. Check Privacy & Security › Microphone.".into())
+                Err("The microphone did not start. Check your system microphone settings and input device.".into())
             }
         }
     }

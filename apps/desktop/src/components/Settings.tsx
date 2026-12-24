@@ -2,14 +2,39 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { ToastMessage } from "../App";
 import { errorMessage, invoke, isTauriRuntime } from "../lib/bridge";
-import { formatBytes, formatPercent, formatTime, languageLabel, SPOKEN_LANGUAGE_COUNT, SPOKEN_OPTIONS } from "../lib/format";
-import { applyTheme } from "../lib/theme";
+import { formatBytes, formatPercent, languageLabel, outputModeLabel, SPOKEN_LANGUAGE_COUNT, SPOKEN_OPTIONS } from "../lib/format";
+import {
+  applyingOutputModeToggle,
+  deviceLabel,
+  effectiveHistoryRetention,
+  effectiveOutputMode,
+  insertShortcut,
+  isLinux,
+  isMacOS,
+  isWayland,
+  isWindows,
+  overrideIdExample,
+  pasteShortcut,
+  sandboxDescription,
+  settingsAppName,
+} from "../lib/platform";
+import {
+  ACCENT_OPTIONS,
+  applyAccent,
+  applyReduceMotion,
+  applyTheme,
+  getReduceMotionPref,
+  prefersReducedMotion,
+} from "../lib/theme";
 import type {
+  AccentPreference,
   AppOverride,
   AppSettings,
   Bootstrap,
   GlobalPreferences,
+  HistoryRetention,
   ModelKind,
+  OutputMode,
   PreferenceOverride,
   RenderResult,
   ScriptPreference,
@@ -22,6 +47,7 @@ interface SettingsProps {
   boot: Bootstrap;
   section: SettingsSection;
   onSection: (section: SettingsSection) => void;
+  onOpenHistory: () => void;
   onBootChange: (patch: Partial<Bootstrap>) => void;
   onRefreshModels: () => Promise<void>;
   onRefreshBootstrap: () => Promise<Bootstrap>;
@@ -71,10 +97,18 @@ function DictationSection({ boot, onBootChange, onToast }: Pick<SettingsProps, "
   const [saving, setSaving] = useState(false);
   const [enablingShortcut, setEnablingShortcut] = useState(false);
   const installed = boot.models.installed;
+  const speechModel = installed.find((m) => m.kind === "speech");
   const rewriteModel = installed.find((m) => m.kind === "rewrite");
   const rewriteWorker = boot.models.workers.llamaAvailable;
   const canRewrite = Boolean(rewriteModel) && rewriteWorker;
   const settings = boot.settings;
+  const mac = isMacOS(boot.app);
+  const linux = isLinux(boot.app);
+  const wayland = isWayland(boot.permissions);
+  const paste = pasteShortcut(boot.app);
+  const insert = insertShortcut(boot.app);
+  const sysSettings = settingsAppName(boot.app);
+  const shortcutLabel = boot.shortcut.display || (mac ? "⌥ Option" : "Ctrl+Shift+Space");
 
   async function enableShortcut() {
     setEnablingShortcut(true);
@@ -83,7 +117,7 @@ function DictationSection({ boot, onBootChange, onToast }: Pick<SettingsProps, "
       onBootChange({ shortcut: { ...boot.shortcut, registered } });
       if (!registered) {
         await invoke("open_privacy_pane", { pane: "inputMonitoring" });
-        onToast({ headline: "Allow Input Monitoring", detail: "Enable Afterquill in System Settings, then return and click Enable Option shortcut again. If macOS asks you to quit and reopen Afterquill, do that first.", tone: "info" });
+        onToast({ headline: "Allow Input Monitoring", detail: `Enable Afterquill in ${sysSettings}, then return and click Enable Option shortcut again. If macOS asks you to quit and reopen Afterquill, do that first.`, tone: "info" });
       }
     } catch (err) {
       onToast({ headline: "Could not enable the shortcut", detail: errorMessage(err), tone: "error" });
@@ -111,6 +145,25 @@ function DictationSection({ boot, onBootChange, onToast }: Pick<SettingsProps, "
     }
   };
 
+  const setWarmHelper = async (next: boolean) => {
+    setSaving(true);
+    try {
+      const saved = await invoke<AppSettings>("update_app_settings", { patch: { warmSpeechHelper: next } });
+      onBootChange({ settings: saved });
+      onToast({
+        headline: next ? "Warm speech helper on" : "Warm speech helper off",
+        detail: next
+          ? "Speech capture warms an isolated local helper and falls back once to whisper-cli if needed."
+          : "Each dictation runs a short-lived whisper-cli process inside the OS network-denied sandbox.",
+        tone: "info",
+      });
+    } catch (err) {
+      onToast({ headline: "Could not update helper setting", detail: errorMessage(err), tone: "error" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div className="settings-section">
       <header className="section-head">
@@ -122,26 +175,69 @@ function DictationSection({ boot, onBootChange, onToast }: Pick<SettingsProps, "
       <section className="setting-block" aria-labelledby="shortcut-heading">
         <h2 id="shortcut-heading">Global shortcut</h2>
         <div className="shortcut-setting">
-          <div className="keys" aria-label="Option">
-            <kbd className="kbd-wide">⌥ Option</kbd>
+          <div className="keys" aria-label={shortcutLabel}>
+            <kbd className="kbd-wide">{shortcutLabel}</kbd>
           </div>
           <div className="shortcut-setting-copy">
-            <strong>{boot.shortcut.registered ? "Hold to talk is active" : "Shortcut is not registered"}</strong>
+            <strong>
+              {wayland
+                ? "Bind a compositor shortcut to toggle dictation"
+                : boot.shortcut.registered
+                  ? "Hold-to-talk and hands-free are active"
+                  : "Shortcut is not registered"}
+            </strong>
             <p>
-              Hold Option on its own, speak, then release. Afterquill transcribes locally and pastes once at the cursor with no
-              preview or extra click. While listening, <kbd>Esc</kbd> cancels.
+              {wayland ? (
+                <>
+                  Wayland compositors restrict global key listeners. Afterquill attempts to bind through the XDG GlobalShortcuts
+                  portal automatically when your compositor supports it; otherwise bind a shortcut in {sysSettings} to run{" "}
+                  <code>afterquill --toggle</code> (launches Afterquill and starts dictation if not running, or toggles the
+                  running instance), or use the tray menu and Dictation home. While listening,{" "}
+                  <kbd>Esc</kbd> cancels when the window is focused.
+                </>
+              ) : (
+                <>
+                  Hold <kbd>{shortcutLabel}</kbd> to talk and release to transcribe. Double-tap to latch hands-free recording;
+                  tap once cleanly to stop and transcribe. Chords and other input pass through untouched. While listening,{" "}
+                  <kbd>Esc</kbd> cancels.
+                </>
+              )}
             </p>
-            {!boot.shortcut.registered && (
+            {mac && !boot.shortcut.registered && (
               <button className="button small" onClick={() => void enableShortcut()} disabled={enablingShortcut}>
                 Enable Option shortcut
               </button>
             )}
             <p className="field-hint">
-              Shortcut input mode is fixed to hold-to-talk in this preview build. The tray menu and the Home button also start
-              and stop dictation when you prefer a click.
+              The tray menu and the Home button also start and stop dictation when you prefer a click. Shortcut recordings show
+              the quiet 64 × 26 indicator capsule only while capture is active — never a completion or failure popup.
             </p>
           </div>
         </div>
+      </section>
+
+      <section className="setting-block" aria-labelledby="helper-heading">
+        <div className="setting-row-head">
+          <div>
+            <h2 id="helper-heading">Warm speech helper <span className="status-chip experimental">Experimental</span></h2>
+            <p>
+              On by default. Starts an OS-isolated local helper over private stdin/stdout pipes (no listening port) once capture
+              begins so the model stays warm across dictations. Releases on idle (90 s), model change, removal or quit. Helper
+              failures fall back once to <code>whisper-cli</code> within the original deadline; cancellation and sandbox refusals
+              never fall back.
+            </p>
+          </div>
+          <Toggle
+            id="toggle-warm-helper"
+            checked={Boolean(settings.warmSpeechHelper)}
+            disabled={!speechModel || saving}
+            onChange={(next) => void setWarmHelper(next)}
+            label={settings.warmSpeechHelper ? "On — reuse loaded model" : "Off — fresh worker per run"}
+          />
+        </div>
+        {!speechModel && (
+          <p className="field-hint">Install a local speech model in Local models to use the warm helper.</p>
+        )}
       </section>
 
       <section className="setting-block" aria-labelledby="rewrite-heading">
@@ -180,24 +276,30 @@ function DictationSection({ boot, onBootChange, onToast }: Pick<SettingsProps, "
         <h2 id="delivery-heading">How finished text is delivered</h2>
         <ol className="policy-list">
           <li>
-            <strong>Clean render, rewrites off:</strong> Afterquill re-checks the frontmost app, the focused field and the cursor
-            position captured when you pressed the shortcut. Only if all still match does it paste once with <kbd>⌘</kbd><kbd>V</kbd>.
+            <strong>Clean render, rewrites off:</strong>{" "}
+            {wayland
+              ? <>Wayland blocks blind cross-app paste, so Afterquill copies the transcript cleanly to your clipboard and shows a <kbd>{paste}</kbd> receipt inside Dictation.</>
+              : mac
+                ? <>Afterquill re-checks the frontmost app, the focused field and the cursor position captured when you started speaking. Only if all still match and the field baseline is readable does it paste once with <kbd>{paste}</kbd>.</>
+                : linux
+                  ? <>On X11, Afterquill re-checks the active window, PID, class and focus target before sending a single <kbd>{paste}</kbd> via XTest, and reports delivery honestly as unconfirmed where readback is unavailable.</>
+                  : <>Afterquill re-checks the foreground window, PID, focus control, caret and password-field flags before sending a single <kbd>{paste}</kbd>. Classic Edit controls confirm readback; other controls report honest unconfirmed status.</>}
           </li>
           <li>
-            <strong>Clipboard care:</strong> auto-paste replaces your clipboard with the transcript. After a verified
-            paste the transcript stays on your clipboard — Afterquill does not automatically restore your previous clipboard. If
+            <strong>Clipboard care:</strong> auto-paste replaces your clipboard with the transcript once. After a paste,
+            the transcript stays on your clipboard — Afterquill does not automatically restore your previous clipboard. If
             another app changed the clipboard, Afterquill leaves the newer contents alone.
           </li>
           <li>
-            <strong>Target changed, cursor moved, secure field, or Accessibility unavailable:</strong> Afterquill never pastes into a
-            new target. It copies the transcript to the clipboard and shows a clear <kbd>⌘</kbd><kbd>V</kbd> prompt.
+            <strong>Target changed, cursor moved, secure field, or focus unverified:</strong> Afterquill never pastes into a
+            new target. It copies the transcript to the clipboard and shows a clear <kbd>{paste}</kbd> prompt inside Dictation.
           </li>
           <li>
             <strong>Renderer warning or failure:</strong> the original recognition text is retained. You decide explicitly in
             Review; nothing is auto-inserted.
           </li>
           <li>
-            <strong>Rewrites on:</strong> Review always opens, and Insert is always an explicit click or <kbd>⌘</kbd><kbd>↩</kbd>.
+            <strong>Rewrites on:</strong> Review always opens, and Insert is always an explicit click or <kbd>{insert}</kbd>.
             A dictation is delivered at most once.
           </li>
         </ol>
@@ -210,10 +312,10 @@ function DictationSection({ boot, onBootChange, onToast }: Pick<SettingsProps, "
 // Languages
 // ---------------------------------------------------------------------------------------------
 
-function spokenHelp(code: SpokenLanguage): string {
+function spokenHelp(code: SpokenLanguage, dev: string): string {
   switch (code) {
     case "auto":
-      return "The recognizer detects the language on this Mac. English words are always allowed. If it reports a language outside the supported ones, Afterquill keeps the text and asks for review instead of substituting English.";
+      return `The recognizer detects the language on ${dev}. English words are always allowed. If it reports a language outside the supported ones, Afterquill keeps the text and asks for review instead of substituting English.`;
     case "en":
       return "Guides recognition toward English. Existing Latin text, accents, emoji and punctuation are preserved.";
     case "es":
@@ -235,6 +337,12 @@ function LanguagesSection({
   onToast,
 }: Pick<SettingsProps, "boot" | "onBootChange" | "onToast">) {
   const prefs = boot.preferences;
+  const dev = deviceLabel(boot.app);
+  const idExample = overrideIdExample(boot.app);
+  const activeMode = effectiveOutputMode(prefs);
+  const translateOn = activeMode === "translateToEnglish";
+  const hinglishOn = activeMode === "hinglish";
+  const hasTranslationModel = boot.models.installed.some((m) => m.kind === "speech" && m.id === "whisper-small-q5_1");
   const [hiRomanized, setHiRomanized] = useState<string>("");
   const [knRomanized, setKnRomanized] = useState<string>("");
   const [saving, setSaving] = useState<string | null>(null);
@@ -243,6 +351,7 @@ function LanguagesSection({
   const [ovAppId, setOvAppId] = useState("");
   const [ovAppName, setOvAppName] = useState("");
   const [ovSpoken, setOvSpoken] = useState<string>("inherit");
+  const [ovOutputMode, setOvOutputMode] = useState<string>("inherit");
   const [ovHi, setOvHi] = useState<string>("inherit");
   const [ovKn, setOvKn] = useState<string>("inherit");
 
@@ -286,8 +395,8 @@ function LanguagesSection({
         setKnRomanized(kn.rendered);
       } catch {
         if (!disposed) {
-          setHiRomanized("kya kar rahe ho? · open the Mac app for live examples");
-          setKnRomanized("naale meeting ide · open the Mac app for live examples");
+          setHiRomanized("kya kar rahe ho? · open the desktop app for live examples");
+          setKnRomanized("naale meeting ide · open the desktop app for live examples");
         }
       }
     })();
@@ -299,11 +408,12 @@ function LanguagesSection({
   const saveOverride = async () => {
     const appId = ovAppId.trim();
     if (!appId) {
-      onToast({ headline: "App identifier needed", detail: "Enter a bundle identifier such as com.apple.TextEdit.", tone: "warn" });
+      onToast({ headline: "App identifier needed", detail: `Enter a stable app identifier such as ${idExample}.`, tone: "warn" });
       return;
     }
     const values: PreferenceOverride = {};
     if (ovSpoken !== "inherit") values.spokenLanguage = ovSpoken as SpokenLanguage;
+    if (ovOutputMode !== "inherit") values.outputMode = ovOutputMode as OutputMode;
     if (ovHi !== "inherit") values.hiScript = ovHi as ScriptPreference;
     if (ovKn !== "inherit") values.knScript = ovKn as ScriptPreference;
     if (Object.keys(values).length === 0) {
@@ -315,11 +425,13 @@ function LanguagesSection({
         appId,
         appName: ovAppName.trim() || null,
         values,
+        clearOutputMode: ovOutputMode === "inherit",
       });
       onBootChange({ overrides });
       setOvAppId("");
       setOvAppName("");
       setOvSpoken("inherit");
+      setOvOutputMode("inherit");
       setOvHi("inherit");
       setOvKn("inherit");
       onToast({ headline: "App override saved", detail: "It applies to the next dictation that starts in this app. Unset fields inherit global values.", tone: "success" });
@@ -342,6 +454,7 @@ function LanguagesSection({
     setOvAppId(o.appId);
     setOvAppName(o.appName ?? "");
     setOvSpoken(o.spokenLanguage ?? "inherit");
+    setOvOutputMode(o.outputMode ?? "inherit");
     setOvHi(o.hiScript ?? "inherit");
     setOvKn(o.knScript ?? "inherit");
   };
@@ -396,6 +509,7 @@ function LanguagesSection({
   const overrideSummary = (o: AppOverride): string => {
     const bits: string[] = [];
     if (o.spokenLanguage) bits.push(`spoken: ${languageLabel(o.spokenLanguage)}`);
+    if (o.outputMode) bits.push(`mode: ${outputModeLabel(o.outputMode)}`);
     if (o.hiScript) bits.push(`Hindi: ${o.hiScript === "romanized" ? "Hinglish" : "Devanagari"}`);
     if (o.knScript) bits.push(`Kannada: ${o.knScript === "romanized" ? "Kanglish" : "Kannada script"}`);
     return bits.join(" · ");
@@ -407,10 +521,11 @@ function LanguagesSection({
     <div className="settings-section">
       <header className="section-head">
         <p className="eyebrow">Languages</p>
-        <h1>{SPOKEN_LANGUAGE_COUNT} spoken languages. Two independent script switches.</h1>
+        <h1>{SPOKEN_LANGUAGE_COUNT} spoken languages. Output modes that stay clear.</h1>
         <p className="lede narrow">
-          Pick one language or leave detection on Auto. Choosing Hinglish or Kanglish changes only how the
-          same local speech model's Hindi or Kannada text is written — never a second model, never a translation.
+          Pick one language or leave detection on Auto. Translate to English and Hinglish are mutually exclusive output modes
+          using the same local speech model — never a second download. Results from Beta languages or garbled speech open in
+          Review and are never pasted automatically.
         </p>
       </header>
 
@@ -438,14 +553,35 @@ function LanguagesSection({
             );
           })}
         </div>
-        <p className="field-hint">{spokenHelp(prefs.spokenLanguage)}</p>
+        <p className="field-hint">{spokenHelp(prefs.spokenLanguage, dev)}</p>
       </section>
 
       <section className="setting-block" aria-labelledby="writing-heading">
-        <h2 id="writing-heading">Writing preferences</h2>
-        <p>Independent switches. Both default to native script. Changing one never changes the other or the spoken language.</p>
+        <h2 id="writing-heading">Output mode &amp; writing preferences</h2>
+        <p>Translate to English and Hinglish cannot both be on at once. Turning one on turns the other off immediately.</p>
 
         <div className="writing-list">
+          <div className="writing-row">
+            <div className="writing-head">
+              <div>
+                <h3>Translate to English <span className="status-chip experimental">Whisper Small</span></h3>
+                <p>One-pass local translation into plain English text using the curated Whisper Small model. Direct output skips rewrite hijacking and disables script switches while active.</p>
+              </div>
+              <Toggle
+                id="toggle-translate"
+                checked={translateOn}
+                disabled={busy}
+                onChange={(next) => void savePrefs(applyingOutputModeToggle(prefs, "translate", next), "translate")}
+                label={translateOn ? "On — output plain English" : "Off — transcribe in spoken language"}
+              />
+            </div>
+            {!hasTranslationModel && (
+              <p className="field-hint">
+                Requires the curated <code>whisper-small-q5_1</code> model. Imported models are not guaranteed to support English translation.
+              </p>
+            )}
+          </div>
+
           <div className="writing-row">
             <div className="writing-head">
               <div>
@@ -454,23 +590,23 @@ function LanguagesSection({
               </div>
               <Toggle
                 id="toggle-hi"
-                checked={prefs.hiScript === "romanized"}
+                checked={hinglishOn}
                 disabled={busy}
-                onChange={(next) => void savePrefs({ hiScript: next ? "romanized" : "native" }, "hi")}
-                label="Write Hindi in English letters"
+                onChange={(next) => void savePrefs(applyingOutputModeToggle(prefs, "hinglish", next), "hinglish")}
+                label="Hinglish (Romanized Hindi)"
               />
             </div>
             <div className="example-pair">
-              <div className={`example-box ${prefs.hiScript === "native" ? "is-current" : ""}`}>
-                <span className="example-label">Native · Devanagari {prefs.hiScript === "native" && <span className="active-tag">Active</span>}</span>
+              <div className={`example-box ${!translateOn && prefs.hiScript === "native" ? "is-current" : ""}`}>
+                <span className="example-label">Native · Devanagari {!translateOn && prefs.hiScript === "native" && <span className="active-tag">Active</span>}</span>
                 <p lang="hi">{HI_EXAMPLE}</p>
               </div>
-              <div className={`example-box ${prefs.hiScript === "romanized" ? "is-current" : ""}`}>
-                <span className="example-label">Romanized · Hinglish {prefs.hiScript === "romanized" && <span className="active-tag">Active</span>}</span>
+              <div className={`example-box ${hinglishOn ? "is-current" : ""}`}>
+                <span className="example-label">Romanized · Hinglish {hinglishOn && <span className="active-tag">Active</span>}</span>
                 <p lang="en">{hiRomanized || "Rendering live example…"}</p>
               </div>
             </div>
-            <p className="field-hint">Live offline example. Protected values such as <code>PR_42</code> or a URL are never converted.</p>
+            <p className="field-hint">Live offline example. Turning Hinglish on turns off Translate to English. Protected values such as <code>PR_42</code> or a URL are never converted.</p>
           </div>
 
           <div className="writing-row">
@@ -481,23 +617,27 @@ function LanguagesSection({
               </div>
               <Toggle
                 id="toggle-kn"
-                checked={prefs.knScript === "romanized"}
-                disabled={busy}
+                checked={!translateOn && prefs.knScript === "romanized"}
+                disabled={busy || translateOn}
                 onChange={(next) => void savePrefs({ knScript: next ? "romanized" : "native" }, "kn")}
                 label="Write Kannada in English letters"
               />
             </div>
             <div className="example-pair">
-              <div className={`example-box ${prefs.knScript === "native" ? "is-current" : ""}`}>
-                <span className="example-label">Native · Kannada {prefs.knScript === "native" && <span className="active-tag">Active</span>}</span>
+              <div className={`example-box ${!translateOn && prefs.knScript === "native" ? "is-current" : ""}`}>
+                <span className="example-label">Native · Kannada {!translateOn && prefs.knScript === "native" && <span className="active-tag">Active</span>}</span>
                 <p lang="kn">{KN_EXAMPLE}</p>
               </div>
-              <div className={`example-box ${prefs.knScript === "romanized" ? "is-current" : ""}`}>
-                <span className="example-label">Romanized · Kanglish {prefs.knScript === "romanized" && <span className="active-tag">Active</span>}</span>
+              <div className={`example-box ${!translateOn && prefs.knScript === "romanized" ? "is-current" : ""}`}>
+                <span className="example-label">Romanized · Kanglish {!translateOn && prefs.knScript === "romanized" && <span className="active-tag">Active</span>}</span>
                 <p lang="en">{knRomanized || "Rendering live example…"}</p>
               </div>
             </div>
-            <p className="field-hint">Live offline example. English words such as “meeting” and “please join” are preserved as written.</p>
+            <p className="field-hint">
+              {translateOn
+                ? "Disabled while Translate to English is on."
+                : "Live offline example. English words such as “meeting” and “please join” are preserved as written."}
+            </p>
           </div>
         </div>
       </section>
@@ -532,17 +672,26 @@ function LanguagesSection({
         <div className="override-form">
           <div className="field">
             <label htmlFor="ov-app-id">App identifier</label>
-            <input id="ov-app-id" className="input" value={ovAppId} onChange={(e) => setOvAppId(e.target.value)} placeholder="com.apple.TextEdit" spellCheck={false} />
+            <input id="ov-app-id" className="input" value={ovAppId} onChange={(e) => setOvAppId(e.target.value)} placeholder={idExample} spellCheck={false} />
           </div>
           <div className="field">
             <label htmlFor="ov-app-name">Display name <span className="optional-inline">optional</span></label>
-            <input id="ov-app-name" className="input" value={ovAppName} onChange={(e) => setOvAppName(e.target.value)} placeholder="TextEdit" />
+            <input id="ov-app-name" className="input" value={ovAppName} onChange={(e) => setOvAppName(e.target.value)} placeholder="Notes" />
           </div>
           <div className="field">
             <label htmlFor="ov-spoken">Spoken language</label>
             <select id="ov-spoken" className="select" value={ovSpoken} onChange={(e) => setOvSpoken(e.target.value)}>
               <option value="inherit">Inherit global</option>
               {SPOKEN_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="ov-mode">Output mode</label>
+            <select id="ov-mode" className="select" value={ovOutputMode} onChange={(e) => setOvOutputMode(e.target.value)}>
+              <option value="inherit">Inherit global</option>
+              <option value="plain">Plain transcription</option>
+              <option value="hinglish">Hinglish (Romanized)</option>
+              <option value="translateToEnglish">Translate to English</option>
             </select>
           </div>
           <div className="field">
@@ -776,7 +925,7 @@ function ModelsSection({ boot, onBootChange, onRefreshModels, onToast }: Pick<Se
               <span className={`status-tag ${models.workers.whisperAvailable ? "ok" : "needs"}`}>
                 {models.workers.whisperAvailable ? "Available" : "Missing"}
               </span>
-              <span className="break mono subtle">{models.workers.whisperCliPath ?? "Not found in bundle or PATH"}</span>
+              <span className="break mono subtle">{models.workers.whisperCliPath ?? "Not found in app bundle"}</span>
             </dd>
           </div>
           <div>
@@ -785,7 +934,16 @@ function ModelsSection({ boot, onBootChange, onRefreshModels, onToast }: Pick<Se
               <span className={`status-tag ${models.workers.llamaAvailable ? "ok" : "needs"}`}>
                 {models.workers.llamaAvailable ? "Available" : "Missing"}
               </span>
-              <span className="break mono subtle">{models.workers.llamaCliPath ?? "Not found in bundle or PATH"}</span>
+              <span className="break mono subtle">{models.workers.llamaCliPath ?? "Not found in app bundle"}</span>
+            </dd>
+          </div>
+          <div>
+            <dt>Network isolation</dt>
+            <dd>
+              <span className={`status-tag ${boot.permissions.sandboxBackend && boot.permissions.sandboxBackend !== "unavailable" ? "ok" : "needs"}`}>
+                {boot.permissions.sandboxBackend && boot.permissions.sandboxBackend !== "unavailable" ? "Enforced" : "Unavailable"}
+              </span>
+              <span className="subtle">{sandboxDescription(boot.permissions)}</span>
             </dd>
           </div>
           <div>
@@ -989,14 +1147,19 @@ function ModelsSection({ boot, onBootChange, onRefreshModels, onToast }: Pick<Se
 // ---------------------------------------------------------------------------------------------
 
 const THEMES: Array<{ id: ThemePreference; title: string; note: string; swatches: [string, string, string] }> = [
-  { id: "system", title: "System", note: "Follows macOS appearance and updates live when it changes.", swatches: ["#232250", "#1c1d31", "#d9e0ff"] },
-  { id: "light", title: "Light", note: "Frosted daylight glass with indigo ink and controls.", swatches: ["#e6dcfa", "#fbf8ff", "#28264e"] },
+  { id: "system", title: "System", note: "Follows OS appearance and updates live when it changes.", swatches: ["#232250", "#1c1d31", "#d9e0ff"] },
+  { id: "light", title: "Light", note: "Frosted daylight glass with crisp ink and controls.", swatches: ["#e6dcfa", "#fbf8ff", "#28264e"] },
   { id: "dark", title: "Dark", note: "Smoked Glass on an indigo dusk scene, the default.", swatches: ["#232250", "#171825", "#d9e0ff"] },
 ];
 
 function AppearanceSection({ boot, onBootChange, onToast }: Pick<SettingsProps, "boot" | "onBootChange" | "onToast">) {
   const settings = boot.settings;
-  const choose = async (theme: ThemePreference) => {
+  const activeAccent: AccentPreference = settings.accent ?? "graphite";
+  const [reduceMotion, setReduceMotion] = useState(() => getReduceMotionPref());
+  const osReduced = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const resolvedDark = settings.theme === "dark" || (settings.theme === "system" && typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+
+  const chooseTheme = async (theme: ThemePreference) => {
     try {
       const saved = await invoke<AppSettings>("update_app_settings", { patch: { theme } });
       onBootChange({ settings: saved });
@@ -1005,14 +1168,30 @@ function AppearanceSection({ boot, onBootChange, onToast }: Pick<SettingsProps, 
       onToast({ headline: "Could not save appearance", detail: errorMessage(err), tone: "error" });
     }
   };
+
+  const chooseAccent = async (accent: AccentPreference) => {
+    try {
+      const saved = await invoke<AppSettings>("update_app_settings", { patch: { accent } });
+      onBootChange({ settings: saved });
+      applyAccent(saved.accent);
+    } catch (err) {
+      onToast({ headline: "Could not save accent", detail: errorMessage(err), tone: "error" });
+    }
+  };
+
+  const toggleReduceMotion = (next: boolean) => {
+    setReduceMotion(next);
+    applyReduceMotion(next);
+  };
+
   return (
     <div className="settings-section">
       <header className="section-head">
         <p className="eyebrow">Appearance</p>
-        <h1>Choose your theme</h1>
+        <h1>Choose your theme and accent</h1>
         <p className="lede narrow">
-          System follows macOS live. Manual choices persist locally and apply before first paint across the main window,
-          tray popovers, the recording overlay, previews and dialogs.
+          System follows your OS live. Theme and accent persist locally across the main window, the quiet recording capsule,
+          previews and dialogs.
         </p>
       </header>
       <section className="setting-block" aria-labelledby="theme-heading">
@@ -1026,7 +1205,7 @@ function AppearanceSection({ boot, onBootChange, onToast }: Pick<SettingsProps, 
                 role="radio"
                 aria-checked={active}
                 className={`theme-option ${active ? "is-active" : ""}`}
-                onClick={() => !active && void choose(t.id)}
+                onClick={() => !active && void chooseTheme(t.id)}
               >
                 <span className="theme-swatches" aria-hidden="true">
                   {t.swatches.map((c) => (
@@ -1036,6 +1215,35 @@ function AppearanceSection({ boot, onBootChange, onToast }: Pick<SettingsProps, 
                 <span className="theme-option-text">
                   <strong>{t.title}</strong>
                   <span>{t.note}</span>
+                </span>
+                <span className="radio-dot" aria-hidden="true" />
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      <section className="setting-block" aria-labelledby="accent-heading">
+        <h2 id="accent-heading">Primary accent</h2>
+        <p>Applies to primary action buttons and the 64 × 26 recording indicator wave in both light and dark modes.</p>
+        <div className="accent-options" role="radiogroup" aria-labelledby="accent-heading">
+          {ACCENT_OPTIONS.map((a) => {
+            const active = activeAccent === a.id;
+            const fill = resolvedDark ? a.darkFill : a.lightFill;
+            return (
+              <button
+                key={a.id}
+                role="radio"
+                aria-checked={active}
+                className={`accent-option ${active ? "is-active" : ""}`}
+                onClick={() => !active && void chooseAccent(a.id)}
+              >
+                <span className="accent-swatch" style={{ background: fill }} aria-hidden="true">
+                  <span className="accent-wave-dot" style={{ background: a.wave }} />
+                </span>
+                <span className="accent-option-text">
+                  <strong>{a.label}</strong>
+                  {a.id === "graphite" && <span className="subtle">Default</span>}
                 </span>
                 <span className="radio-dot" aria-hidden="true" />
               </button>
@@ -1054,10 +1262,24 @@ function AppearanceSection({ boot, onBootChange, onToast }: Pick<SettingsProps, 
             </div>
           </div>
         </div>
-        <p className="field-hint">
-          Afterquill follows the system Reduce Motion setting automatically: the recording HUD’s Pixel Swarm holds its resolved
-          state without drifting, and transitions are removed.
-        </p>
+      </section>
+
+      <section className="setting-block" aria-labelledby="motion-heading">
+        <div className="setting-row-head">
+          <div>
+            <h2 id="motion-heading">Reduce Motion</h2>
+            <p>
+              Holds the recording capsule wave and Home Pixel Swarm on their clean static shapes and removes UI transitions.
+              {osReduced ? " Your OS Reduce Motion setting is currently active." : " Follows the OS setting automatically as well."}
+            </p>
+          </div>
+          <Toggle
+            id="toggle-reduce-motion"
+            checked={reduceMotion}
+            onChange={toggleReduceMotion}
+            label={prefersReducedMotion() ? "Reduced motion active" : "Standard motion"}
+          />
+        </div>
       </section>
     </div>
   );
@@ -1070,23 +1292,36 @@ function AppearanceSection({ boot, onBootChange, onToast }: Pick<SettingsProps, 
 function PrivacySection({
   boot,
   onBootChange,
+  onOpenHistory,
   onRefreshBootstrap,
   onToast,
-}: Pick<SettingsProps, "boot" | "onBootChange" | "onRefreshBootstrap" | "onToast">) {
+}: Pick<SettingsProps, "boot" | "onBootChange" | "onOpenHistory" | "onRefreshBootstrap" | "onToast">) {
   const tauri = isTauriRuntime();
   const settings = boot.settings;
+  const dev = deviceLabel(boot.app);
+  const paste = pasteShortcut(boot.app);
+  const mac = isMacOS(boot.app);
+  const win = isWindows(boot.app);
+  const sysSettings = settingsAppName(boot.app);
+  const retention = effectiveHistoryRetention(settings);
   const [saving, setSaving] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
 
   const setHistory = async (next: boolean) => {
     setSaving(true);
     try {
-      const saved = await invoke<AppSettings>("update_app_settings", { patch: { saveHistory: next } });
+      const patch: Record<string, unknown> = { saveHistory: next };
+      if (next && !settings.historyRetention) {
+        patch.historyRetention = "sevenDays";
+      }
+      const saved = await invoke<AppSettings>("update_app_settings", { patch });
       onBootChange({ settings: saved });
       const fresh = await onRefreshBootstrap();
+      setConfirmClear(false);
       if (!next) {
-        onToast({ headline: "Local history off and deleted", detail: "Retained transcripts were removed from this Mac.", tone: "info" });
+        onToast({ headline: "Local history off and deleted", detail: `Retained transcripts were removed from ${dev}.`, tone: "info" });
       } else {
-        onToast({ headline: "Local history on", detail: "Only final delivered text is stored locally (max 50). No audio or waveforms are saved.", tone: "info" });
+        onToast({ headline: "Local history on", detail: "Only final delivered text is stored locally (up to 200 entries). No audio or waveforms are saved.", tone: "info" });
       }
       return fresh;
     } catch (err) {
@@ -1096,13 +1331,66 @@ function PrivacySection({
     }
   };
 
+  const setRetention = async (next: HistoryRetention) => {
+    setSaving(true);
+    try {
+      const saved = await invoke<AppSettings>("update_app_settings", { patch: { historyRetention: next } });
+      onBootChange({ settings: saved });
+      await onRefreshBootstrap();
+      onToast({
+        headline: next === "sevenDays" ? "7-day retention selected" : "Keep-all retention selected",
+        detail: next === "sevenDays" ? "Entries older than seven days are removed automatically." : "Entries remain until you delete them or turn history off.",
+        tone: "info",
+      });
+    } catch (err) {
+      onToast({ headline: "Could not update retention", detail: errorMessage(err), tone: "error" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const clearHistory = async () => {
+    setSaving(true);
     try {
       await invoke("clear_history");
+      setConfirmClear(false);
       await onRefreshBootstrap();
-      onToast({ headline: "Local history deleted", detail: "The history file was removed from this Mac.", tone: "info" });
+      onToast({ headline: "Local history deleted", detail: `The history file was removed from ${dev}.`, tone: "info" });
     } catch (err) {
       onToast({ headline: "Could not clear history", detail: errorMessage(err), tone: "error" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const setLatencyDiagnostics = async (next: boolean) => {
+    setSaving(true);
+    try {
+      const saved = await invoke<AppSettings>("update_app_settings", { patch: { latencyDiagnostics: next } });
+      onBootChange({ settings: saved });
+      onToast({
+        headline: next ? "Local latency diagnostics on" : "Local latency diagnostics off",
+        detail: next
+          ? "Numeric timing intervals append to logs/latency.jsonl. No audio, text, app names or file paths are recorded."
+          : "No further latency records will be written.",
+        tone: "info",
+      });
+    } catch (err) {
+      onToast({ headline: "Could not change diagnostics setting", detail: errorMessage(err), tone: "error" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const clearLatencyLog = async () => {
+    setSaving(true);
+    try {
+      await invoke("clear_latency_log_cmd");
+      onToast({ headline: "Latency log cleared", detail: `Removed logs/latency.jsonl on ${dev}.`, tone: "info" });
+    } catch (err) {
+      onToast({ headline: "Could not clear latency log", detail: errorMessage(err), tone: "error" });
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -1121,7 +1409,7 @@ function PrivacySection({
         <p className="eyebrow">Privacy</p>
         <h1>The network is for weights you ask for. Nothing else.</h1>
         <p className="lede narrow">
-          All speech recognition, script rendering, transliteration and rewriting run on this Mac. Afterquill has no hosted model
+          All speech recognition, script rendering, transliteration and rewriting run on {dev}. Afterquill has no hosted model
           option, API keys, proxy setting, remote logging, telemetry or crash uploader.
         </p>
       </header>
@@ -1130,9 +1418,9 @@ function PrivacySection({
         <h2 id="boundary-heading">Privacy boundary</h2>
         <ul className="boundary-list">
           <li>
-            <strong>Inference stays local.</strong> Speech runs through the bundled local <code>whisper-cli</code> worker; rewrites
-            run through a local llama.cpp completion worker. Workers get cleared environments, private pipes, a deadline and
-            cancellation. No audio, text, prompt, clipboard, glossary, app context or diagnostic is ever sent to a model server.
+            <strong>Inference stays local and network-denied.</strong> Speech runs through the bundled{" "}
+            <code>whisper-cli</code> worker or warm helper; rewrites run through <code>llama-completion</code>. Sandbox:{" "}
+            {sandboxDescription(boot.permissions)}. If OS isolation is unavailable, workers fail closed and will not start.
           </li>
           <li>
             <strong>Only explicit downloads use the network.</strong> Pressing Download in Local models or Setup sends an HTTPS
@@ -1146,11 +1434,10 @@ function PrivacySection({
             is retained. Transcripts are never persisted unless you turn on local history below.
           </li>
           <li>
-            <strong>Insertion is narrow and verified.</strong> A clean dictation is pasted once only if the same original app,
-            focused field and cursor position are still present. Otherwise Afterquill copies the text and shows a <kbd>⌘</kbd><kbd>V</kbd>{" "}
-            prompt — it never pastes into a different target or a secure field. After a confirmed paste the transcript
-            remains on your clipboard; Afterquill does not automatically restore previous clipboard contents and never overwrites
-            a newer clipboard written by another app.
+            <strong>Insertion is narrow and verified.</strong> Direct paste runs only when the original target passes
+            OS-specific focus validation. Otherwise Afterquill copies the text and shows a <kbd>{paste}</kbd>{" "}
+            prompt inside Dictation — it never pastes into a different target or a secure field. After a paste the transcript
+            remains on your clipboard; if another app changed the clipboard, Afterquill leaves that newer content untouched.
           </li>
           <li>
             <strong>Receiving apps have their own rules.</strong> Where the destination app or the OS clipboard sync keeps or
@@ -1160,7 +1447,27 @@ function PrivacySection({
       </section>
 
       <section className="setting-block" aria-labelledby="diagnostics-heading">
-        <h2 id="diagnostics-heading">Diagnostics</h2>
+        <div className="setting-row-head">
+          <div>
+            <h2 id="diagnostics-heading">Diagnostics</h2>
+            <p>
+              Opt-in local latency diagnostics write numeric-only JSON lines (<code>logs/latency.jsonl</code>) with phase timings
+              and fixed worker/outcome labels — never audio, transcripts, app names or file paths.
+            </p>
+          </div>
+          <Toggle
+            id="toggle-latency-diagnostics"
+            checked={Boolean(settings.latencyDiagnostics)}
+            disabled={saving}
+            onChange={(next) => void setLatencyDiagnostics(next)}
+            label={settings.latencyDiagnostics ? "On — numeric timings only" : "Off — no latency log written"}
+          />
+        </div>
+        <div className="button-row">
+          <button className="button small quiet" onClick={() => void clearLatencyLog()} disabled={saving || !tauri}>
+            Clear latency log
+          </button>
+        </div>
         <dl className="kv-list">
           <div><dt>Telemetry</dt><dd><span className="status-tag ok">Off</span> No analytics client is included.</dd></div>
           <div><dt>Crash uploads</dt><dd><span className="status-tag ok">Off</span> Afterquill includes no crash reporter or uploader.</dd></div>
@@ -1173,7 +1480,7 @@ function PrivacySection({
         <div className="row-between">
           <div>
             <h2 id="permissions-heading">Permission status</h2>
-            <p>Live state from macOS. Changes apply immediately; use Re-check after changing System Settings.</p>
+            <p>Live state from your OS. Changes apply immediately; use Re-check after updating {sysSettings}.</p>
           </div>
           <button className="button small" onClick={() => void refreshPerms()}>Re-check permissions</button>
         </div>
@@ -1184,7 +1491,7 @@ function PrivacySection({
               <span className={`status-tag ${boot.permissions.microphoneAuthorized ? "ok" : "needs"}`}>
                 {boot.permissions.microphoneAuthorized ? "Allowed" : boot.permissions.microphone}
               </span>
-              {!boot.permissions.microphoneAuthorized && tauri && (
+              {!boot.permissions.microphoneAuthorized && tauri && (mac || win) && (
                 <button className="text-button inline-action" onClick={() => void invoke("open_privacy_pane", { pane: "microphone" })}>
                   Open Microphone settings
                 </button>
@@ -1192,15 +1499,19 @@ function PrivacySection({
             </dd>
           </div>
           <div>
-            <dt>Accessibility</dt>
+            <dt>{mac ? "Accessibility" : isWayland(boot.permissions) ? "Clipboard fallback" : "Paste verification"}</dt>
             <dd>
-              <span className={`status-tag ${boot.permissions.accessibilityTrusted ? "ok" : "needs"}`}>
-                {boot.permissions.accessibilityTrusted ? "Allowed" : "Not granted"}
+              <span className={`status-tag ${boot.permissions.accessibilityTrusted ? "ok" : isWayland(boot.permissions) ? "neutral" : "needs"}`}>
+                {boot.permissions.accessibilityTrusted ? "Ready" : isWayland(boot.permissions) ? "Wayland safe" : "Not granted"}
               </span>
               {!boot.permissions.accessibilityTrusted && (
                 <>
-                  <span className="subtle">Without it, finished dictations are copied to the clipboard for manual ⌘V paste.</span>
-                  {tauri && (
+                  <span className="subtle">
+                    {isWayland(boot.permissions)
+                      ? `Finished dictations copy to the clipboard for ${paste} paste.`
+                      : `Without it, finished dictations are copied to the clipboard for manual ${paste} paste.`}
+                  </span>
+                  {tauri && mac && (
                     <button className="text-button inline-action" onClick={() => void invoke("open_privacy_pane", { pane: "accessibility" })}>
                       Open Accessibility settings
                     </button>
@@ -1217,9 +1528,9 @@ function PrivacySection({
           <div>
             <h2 id="history-heading">Local history</h2>
             <p>
-              Off by default. When on, only the final text you inserted or copied is saved in this Mac’s data folder, capped at
-              50 entries, and you can delete it at any time. Turning the switch off deletes the history file immediately.
-              History is never included in diagnostics or glossary exports.
+              Off by default. When on, only final delivered text and source app name are saved locally (up to 200 entries).
+              New opt-ins default to 7-day retention; existing opted-in records keep all entries until changed. Turning history
+              off deletes the history file immediately.
             </p>
           </div>
           <Toggle
@@ -1227,30 +1538,56 @@ function PrivacySection({
             checked={settings.saveHistory}
             disabled={saving}
             onChange={(next) => void setHistory(next)}
-            label={settings.saveHistory ? "On — saved only on this Mac" : "Off — transcripts stay in memory"}
+            label={settings.saveHistory ? `On — saved only on ${dev}` : "Off — transcripts stay in memory"}
           />
         </div>
         {settings.saveHistory && (
           <>
-            {boot.history.length > 0 ? (
-              <ul className="history-list settings-history">
-                {boot.history.slice().reverse().map((entry) => (
-                  <li key={entry.id}>
-                    <span className="history-meta">
-                      {formatTime(entry.createdAtUnix)}
-                      {entry.appName ? ` · ${entry.appName}` : ""}
-                    </span>
-                    <p>{entry.text}</p>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="field-hint">No transcripts have been saved yet.</p>
-            )}
+            <div className="retention-row">
+              <span className="retention-label">Retention</span>
+              <div className="segmented" role="radiogroup" aria-label="History retention">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={retention === "sevenDays"}
+                  className={retention === "sevenDays" ? "is-active" : ""}
+                  disabled={saving}
+                  onClick={() => retention !== "sevenDays" && void setRetention("sevenDays")}
+                >
+                  7 days
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={retention === "keepAll"}
+                  className={retention === "keepAll" ? "is-active" : ""}
+                  disabled={saving}
+                  onClick={() => retention !== "keepAll" && void setRetention("keepAll")}
+                >
+                  Keep all
+                </button>
+              </div>
+              <span className="subtle">{boot.history.length} saved</span>
+            </div>
             <div className="button-row">
-              <button className="button small" onClick={() => void clearHistory()} disabled={boot.history.length === 0}>
-                Delete all history
+              <button className="button small primary" onClick={onOpenHistory}>
+                Open History
               </button>
+              {!confirmClear ? (
+                <button className="button small danger-quiet" onClick={() => setConfirmClear(true)} disabled={boot.history.length === 0 || saving}>
+                  Delete all history…
+                </button>
+              ) : (
+                <>
+                  <span className="field-hint">Delete permanently?</span>
+                  <button className="button small danger" onClick={() => void clearHistory()} disabled={saving}>
+                    Delete All
+                  </button>
+                  <button className="button small quiet" onClick={() => setConfirmClear(false)} disabled={saving}>
+                    Cancel
+                  </button>
+                </>
+              )}
             </div>
           </>
         )}

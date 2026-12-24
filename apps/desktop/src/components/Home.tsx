@@ -1,7 +1,8 @@
 import { useState } from "react";
 import type { ToastMessage } from "../App";
 import { errorMessage, invoke, isTauriRuntime } from "../lib/bridge";
-import { formatBytes, formatTime, languageLabel, SPOKEN_LANGUAGE_COUNT } from "../lib/format";
+import { formatBytes, languageLabel, outputModeLabel, SPOKEN_LANGUAGE_COUNT } from "../lib/format";
+import { deviceLabel, effectiveOutputMode, isMacOS, isWayland, pasteShortcut, settingsAppName } from "../lib/platform";
 import type { Bootstrap, SessionView, SettingsSection } from "../lib/types";
 
 interface HomeProps {
@@ -10,6 +11,7 @@ interface HomeProps {
   onStartDictation: () => Promise<void>;
   onStopDictation: () => Promise<void>;
   onTypedReview: (text: string) => Promise<void>;
+  onOpenHistory: () => void;
   onOpenSettings: (section: SettingsSection) => void;
   onOpenReview: () => void;
   onPreviewRewrite: () => Promise<void>;
@@ -23,13 +25,18 @@ const HI_SAMPLE = "भाई कल meeting है, please join at 5 PM.";
 const KN_SAMPLE = "ನಾಳೆ meeting ಇದೆ, please join.";
 
 export default function Home(props: HomeProps) {
-  const { boot, busy, onOpenSettings, onOpenReview, onTypedReview, onBootChange, onRefresh, onRefreshModels, onToast } = props;
+  const { boot, busy, onOpenHistory, onOpenSettings, onOpenReview, onTypedReview, onBootChange, onRefresh, onRefreshModels, onToast } = props;
   const tauri = isTauriRuntime();
   const [typed, setTyped] = useState("");
   const [working, setWorking] = useState<string | null>(null);
-  const [clearing, setClearing] = useState(false);
 
   const { permissions, settings } = boot;
+  const mac = isMacOS(boot.app);
+  const wayland = isWayland(permissions);
+  const dev = deviceLabel(boot.app);
+  const paste = pasteShortcut(boot.app);
+  const sysSettings = settingsAppName(boot.app);
+  const keyLabel = boot.shortcut.display || (mac ? "⌥ Option" : "Ctrl+Shift+Space");
   const session: SessionView | null = boot.session ?? null;
   const installed = boot.models.installed;
   const speech = installed.find((m) => m.kind === "speech");
@@ -39,8 +46,10 @@ export default function Home(props: HomeProps) {
   const speechReady = Boolean(speech) && whisperReady;
   const rewriteOn = settings.rewriteEnabled && Boolean(rewrite) && llamaReady;
   const recording = session?.stage === "recording" && session.source === "microphone";
+  const handsFree = recording && session?.triggerMode === "handsFree";
   const busyTranscribing = session?.stage === "transcribing" && session.source === "microphone";
   const prefs = boot.preferences;
+  const activeMode = effectiveOutputMode(prefs);
 
   const refreshPermissions = async () => {
     try {
@@ -98,21 +107,9 @@ export default function Home(props: HomeProps) {
     try {
       await onRefresh();
       await onRefreshModels();
-      onToast({ headline: "Status refreshed", detail: "Permissions, models and workers re-checked on this Mac.", tone: "info" });
+      onToast({ headline: "Status refreshed", detail: `Permissions, models and workers re-checked on ${dev}.`, tone: "info" });
     } catch (err) {
       onToast({ headline: "Refresh failed", detail: errorMessage(err), tone: "error" });
-    }
-  };
-
-  const clearHistory = async () => {
-    setClearing(true);
-    try {
-      await invoke("clear_history");
-      await onRefresh();
-    } catch (err) {
-      onToast({ headline: "Could not clear history", detail: errorMessage(err), tone: "error" });
-    } finally {
-      setClearing(false);
     }
   };
 
@@ -172,37 +169,57 @@ export default function Home(props: HomeProps) {
 
   const speechValue = speech && whisperReady ? speech.displayName : speech ? "Worker missing" : "Not installed";
   const speechDetail = speech && whisperReady
-    ? `Installed on this Mac · ${formatBytes(speech.downloadSizeBytes)} · one model serves all ${SPOKEN_LANGUAGE_COUNT} languages.`
+    ? `Installed on ${dev} · ${formatBytes(speech.downloadSizeBytes)} · one model serves all ${SPOKEN_LANGUAGE_COUNT} languages.`
     : speech
       ? "Installed, but the bundled whisper-cli worker was not found. Re-check or reinstall Afterquill."
       : "Required before recording can start. Nothing downloads until you press Download.";
 
   const rewriteValue = rewriteOn ? "On · review first" : "Off · dictation only";
   const rewriteDetail = rewriteOn
-    ? "Each dictation opens Review with a local draft. Nothing inserts until you choose Insert."
+    ? "Plain dictations open Review with a local draft. Nothing inserts until you choose Insert."
     : rewrite
       ? llamaReady
         ? "The local rewrite model is installed and off by default. Turn it on in Settings › Dictation."
-        : "The rewrite model is installed, but the llama-completion worker is not available on this Mac."
+        : `The rewrite model is installed, but the llama-completion worker is not available on ${dev}.`
       : "Optional local polished drafts with a review step. Off until you download a model and enable it.";
 
   return (
     <main className="page home-page">
       <section className="home-hero" aria-labelledby="home-heading">
-        <h1 id="home-heading" className="display-heading home-display">Dictation</h1>
-        <p className="lede">Hold Option, speak, and release to paste at your cursor.</p>
+        <div className="home-hero-row">
+          <div>
+            <h1 id="home-heading" className="display-heading home-display">Dictation</h1>
+            <p className="lede">Hold {keyLabel}, speak, and release. Double-tap for hands-free.</p>
+          </div>
+          <div className="button-row">
+            <button className="button small quiet" onClick={onOpenHistory}>History</button>
+            {session && (
+              <button className="button small" onClick={onOpenReview}>Open Review</button>
+            )}
+          </div>
+        </div>
       </section>
 
       <div className="shortcut-panel" aria-label="Global dictation shortcut">
-        <kbd className="kbd-key" aria-hidden="true">⌥</kbd>
+        <kbd className="kbd-key" aria-hidden="true">{mac ? "⌥" : "⌃⇧"}</kbd>
         <div className="shortcut-text">
-          <strong>{recording ? "Listening…" : busyTranscribing ? "Transcribing on this Mac…" : "Hold to talk"}</strong>
+          <strong>
+            {handsFree
+              ? "Hands-free listening…"
+              : recording
+                ? "Listening…"
+                : busyTranscribing
+                  ? `Transcribing on ${dev}…`
+                  : "Hold to talk"}
+          </strong>
           <span>
-            {recording
-              ? "Release or stop to transcribe · Esc cancels"
-              : busyTranscribing
-                ? "Speech is processed locally; Review opens if a check is needed."
-                : "Hold Option on its own, speak, then release to paste."}
+            {handsFree
+              ? `Tap ${keyLabel} cleanly or click Stop to finish · Esc cancels`
+              : recording
+                ? "Release or stop to transcribe · Esc cancels"
+                : busyTranscribing
+                  ? "Speech is processed locally with no network access."
+                  : `Hold ${keyLabel} to speak and release; double-tap for hands-free.`}
           </span>
         </div>
         {recording ? (
@@ -217,8 +234,8 @@ export default function Home(props: HomeProps) {
         )}
       </div>
       <p className="field-hint hero-hint">
-        The button toggles dictation while Afterquill is focused, so finished text is copied for you to paste with ⌘V. Use the
-        global Option shortcut in another app for automatic insertion at the cursor.
+        Click-started sessions stay inside Afterquill and the tray menu (never showing the floating capsule). Use {keyLabel} in
+        another app for the quiet 64 × 26 indicator{wayland ? " and clipboard delivery." : " and verified delivery."}
       </p>
 
       {showError && session?.error && (
@@ -249,7 +266,7 @@ export default function Home(props: HomeProps) {
 
       {showReceipt && receipt && (
         <section
-          className={`delivery-banner ${receipt.pasted ? "delivery-paste" : receipt.copiedToClipboard ? "delivery-clipboard" : "delivery-manual"}`}
+          className={`delivery-banner ${receipt.pasted ? "delivery-paste" : receipt.outcome === "unconfirmed" ? "delivery-unconfirmed" : receipt.copiedToClipboard ? "delivery-clipboard" : "delivery-manual"}`}
           role="status"
           aria-live="polite"
         >
@@ -258,7 +275,7 @@ export default function Home(props: HomeProps) {
               <svg width="20" height="20" viewBox="0 0 22 22"><path d="M4 11.5l4.4 4.3L18 6.4" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
             </div>
           ) : receipt.copiedToClipboard ? (
-            <div className="delivery-keys" aria-hidden="true"><kbd>⌘</kbd><kbd>V</kbd></div>
+            <div className="delivery-keys" aria-hidden="true"><kbd>{paste}</kbd></div>
           ) : (
             <div className="delivery-icon delivery-icon-warn" aria-hidden="true">!</div>
           )}
@@ -295,10 +312,17 @@ export default function Home(props: HomeProps) {
         <div className="home-row tone-neutral">
           <div className="row-label">
             <strong><span className="row-dot" aria-hidden="true" />Output</strong>
-            <small>Verified paste at the original cursor, or a clipboard copy with a ⌘V prompt when the target cannot be verified.</small>
+            <small>
+              {wayland
+                ? `Wayland session: copies to clipboard (${permissions.clipboardTool ?? "wl-copy"}) for manual ${paste}.`
+                : `Verified target check before ${paste}, or clipboard fallback when focus cannot be verified.`}
+            </small>
           </div>
           <div className="row-side">
-            <span className="row-value">Paste automatically</span>
+            <span className="row-value">{languageLabel(prefs.spokenLanguage)} · {outputModeLabel(activeMode)}</span>
+            <div className="row-actions">
+              <button className="row-action" onClick={() => onOpenSettings("languages")}>Languages</button>
+            </div>
           </div>
         </div>
 
@@ -349,9 +373,9 @@ export default function Home(props: HomeProps) {
             <strong><span className="row-dot" aria-hidden="true" />Microphone</strong>
             <small>
               {permissions.microphoneAuthorized
-                ? "Afterquill records only while dictation is active. Audio stays in memory on this Mac."
+                ? `Afterquill records only while dictation is active. Audio stays in memory on ${dev}.`
                 : permissions.microphone === "denied" || permissions.microphone === "restricted"
-                  ? "Enable Afterquill in System Settings › Privacy & Security › Microphone, then re-check."
+                  ? `Enable Afterquill in ${sysSettings}, then re-check.`
                   : "Allow microphone access to record your dictation locally."}
             </small>
           </div>
@@ -360,7 +384,7 @@ export default function Home(props: HomeProps) {
             <div className="row-actions">
               {!permissions.microphoneAuthorized && permissions.microphone !== "denied" && permissions.microphone !== "restricted" && (
                 <button className="row-action" onClick={() => void allowMicrophone()} disabled={working === "mic"}>
-                  {working === "mic" ? "Asking…" : "Allow microphone"}
+                  {working === "mic" ? "Checking…" : "Allow microphone"}
                 </button>
               )}
               {!permissions.microphoneAuthorized && tauri && (permissions.microphone === "denied" || permissions.microphone === "restricted") && (
@@ -372,24 +396,24 @@ export default function Home(props: HomeProps) {
           </div>
         </div>
 
-        <div className={`home-row tone-${permissions.accessibilityTrusted ? "ok" : "needs"}`}>
+        <div className={`home-row tone-${permissions.accessibilityTrusted ? "ok" : "neutral"}`}>
           <div className="row-label">
-            <strong><span className="row-dot" aria-hidden="true" />Accessibility</strong>
+            <strong><span className="row-dot" aria-hidden="true" />{mac ? "Accessibility" : wayland ? "Clipboard fallback" : "Paste verification"}</strong>
             <small>
               {permissions.accessibilityTrusted
-                ? "Afterquill verifies the original field and pastes once at the cursor. If focus moved, it copies instead."
-                : "Without Accessibility, Afterquill still transcribes locally, copies the finished text, and shows a clear ⌘V prompt."}
+                ? `Checks the original app and focus before posting ${paste} once. If focus moved, it copies instead.`
+                : `Transcribes locally and copies to clipboard for manual ${paste} — never blind keystrokes.`}
             </small>
           </div>
           <div className="row-side">
-            <span className="row-value">{permissions.accessibilityTrusted ? "Allowed" : "Not granted"}</span>
+            <span className="row-value">{permissions.accessibilityTrusted ? "Ready" : wayland ? "Wayland safe" : "Fallback"}</span>
             <div className="row-actions">
-              {!permissions.accessibilityTrusted && (
+              {!permissions.accessibilityTrusted && mac && (
                 <button className="row-action" onClick={() => void grantAccessibility()} disabled={working === "ax"}>
                   {working === "ax" ? "Opening…" : "Grant Accessibility"}
                 </button>
               )}
-              {!permissions.accessibilityTrusted && tauri && (
+              {!permissions.accessibilityTrusted && tauri && mac && (
                 <button className="row-action" onClick={() => void invoke("open_privacy_pane", { pane: "accessibility" })}>
                   Open settings
                 </button>
@@ -415,7 +439,7 @@ export default function Home(props: HomeProps) {
         </span>
       </div>
 
-      <div className={`home-workspace ${settings.saveHistory && boot.history.length > 0 ? "has-history" : ""}`}>
+      <div className="home-workspace">
         <section className="typed-panel" aria-labelledby="typed-heading">
           <div className="typed-head">
             <div>
@@ -467,31 +491,6 @@ export default function Home(props: HomeProps) {
               : "Browser preview: known example sentences use real hewn-core outputs exported as static fixtures; other text is not rendered here."}
           </p>
         </section>
-
-        {settings.saveHistory && boot.history.length > 0 && (
-          <section className="history-panel" aria-labelledby="history-heading">
-            <div className="history-head">
-              <div>
-                <h2 id="history-heading">Recent transcripts</h2>
-                <p className="muted">Saved only on this Mac because you turned on history (max 50). Never included in diagnostics or glossary exports.</p>
-              </div>
-              <button className="text-button small-text" onClick={() => void clearHistory()} disabled={clearing}>
-                {clearing ? "Deleting…" : "Delete all"}
-              </button>
-            </div>
-            <ul className="history-list">
-              {boot.history.slice().reverse().map((entry) => (
-                <li key={entry.id}>
-                  <span className="history-meta">
-                    {formatTime(entry.createdAtUnix)}
-                    {entry.appName ? ` · ${entry.appName}` : ""}
-                  </span>
-                  <p dir="auto">{entry.text}</p>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
       </div>
     </main>
   );

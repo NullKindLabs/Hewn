@@ -58,10 +58,14 @@ function defaultState(): PreviewState {
     settings: {
       schemaVersion: 1,
       theme: "dark",
+      accent: "graphite",
       onboardingComplete: false,
       rewriteEnabled: false,
       saveHistory: false,
+      historyRetention: null,
       shortcut: "Option",
+      warmSpeechHelper: true,
+      latencyDiagnostics: false,
     },
     overrides: [],
     glossary: {
@@ -74,6 +78,11 @@ function defaultState(): PreviewState {
       microphoneAuthorized: true,
       accessibilityTrusted: true,
       directPasteSupported: true,
+      sessionType: "macos",
+      clipboardTool: "nspasteboard",
+      sandboxBackend: "seatbelt",
+      focusVerification: "ax",
+      inputMonitoringRequired: true,
     },
     session: null,
     generation: 0,
@@ -178,7 +187,7 @@ function renderFor(text: string, over?: RenderOverrides | null): RenderResult {
     if (prefs.hiScript === "romanized" && prefs.knScript === "romanized") {
       return lookup("mixedBoth");
     }
-    const synthetic = previewOnlyRender(text, prefs, "This switch combination is not pre-rendered in the browser preview. Open the Mac app for live rendering.");
+    const synthetic = previewOnlyRender(text, prefs, "This switch combination is not pre-rendered in the browser preview. Open the desktop app for live rendering.");
     return synthetic;
   }
   if (text === "कल send PR_42 to https://example.com" && prefs.hiScript === "romanized") {
@@ -279,12 +288,17 @@ function bootstrap(): Bootstrap {
     history: state.settings.saveHistory ? state.history : [],
     download: null,
     session: state.session,
-    events: { session: "hewn://session", download: "hewn://download" },
+    events: {
+      session: "hewn://session",
+      download: "hewn://download",
+      appearance: "hewn://appearance",
+      history: "hewn://history",
+    },
   };
 }
 
 function reportPreviewAction(name: string): never {
-  throw new Error(`Browser preview: ${name} is not available here. Use the installed Afterquill app on this Mac.`);
+  throw new Error(`Browser preview: ${name} is not available here. Use the installed Afterquill app.`);
 }
 
 function updateSession(session: SessionView): SessionView {
@@ -324,6 +338,7 @@ export async function previewInvoke<T>(cmd: string, args?: Record<string, unknow
         state.overrides = state.overrides.filter((o) => o.appId !== a.appId);
       } else {
         const entry: AppOverride = { appId: a.appId, appName: a.appName ?? null, ...cleaned };
+        if (a.clearOutputMode) delete entry.outputMode;
         if (existingIndex >= 0) state.overrides[existingIndex] = entry;
         else state.overrides = [...state.overrides, entry];
       }
@@ -341,15 +356,30 @@ export async function previewInvoke<T>(cmd: string, args?: Record<string, unknow
       state.settings = { ...state.settings, ...patch, schemaVersion: 1 };
       if (patch.saveHistory === false) state.history = [];
       persist();
+      emit("hewn://appearance", { theme: state.settings.theme, accent: state.settings.accent });
       result = state.settings;
       break;
     }
+    case "get_history_state":
+      result = { revision: 1, entries: state.settings.saveHistory ? state.history : [] };
+      break;
     case "list_history":
       result = state.settings.saveHistory ? state.history : [];
+      break;
+    case "delete_history_entry_cmd":
+      state.history = state.history.filter((e) => e.id !== a.id);
+      persist();
+      result = { revision: 1, entries: state.settings.saveHistory ? state.history : [] };
       break;
     case "clear_history":
       state.history = [];
       persist();
+      result = null;
+      break;
+    case "clear_latency_log_cmd":
+      result = null;
+      break;
+    case "copy_text":
       result = null;
       break;
     case "add_glossary_term": {
@@ -420,7 +450,7 @@ export async function previewInvoke<T>(cmd: string, args?: Record<string, unknow
       result = state.session;
       break;
     case "get_audio_level":
-      result = { level: 0, elapsedMs: 0, recording: false };
+      result = { level: 0, delayedLevel: 0, elapsedMs: 0, recording: false };
       break;
     case "start_dictation":
       reportPreviewAction("microphone dictation");
@@ -499,6 +529,7 @@ export async function previewInvoke<T>(cmd: string, args?: Record<string, unknow
       if (!cur || cur.id !== a.sessionId) throw new Error("This session is no longer active.");
       const receipt = {
         mode: "manualOnly" as const,
+        outcome: "manualOnly",
         pasted: false,
         copiedToClipboard: false,
         clipboardRestored: null,
@@ -506,7 +537,7 @@ export async function previewInvoke<T>(cmd: string, args?: Record<string, unknow
         reason: "previewOnly",
         headline: "Preview only — nothing was inserted",
         detail:
-          "The browser preview cannot access the macOS clipboard or paste into other apps. The installed Afterquill app performs the verified insert or clipboard fallback.",
+          "The browser preview cannot access the system clipboard or paste into other apps. The installed Afterquill app performs the verified insert or clipboard fallback.",
       };
       if (cmd === "insert_session") {
         updateSession({ ...cur, committed: true, stage: "ready", insertion: receipt });
