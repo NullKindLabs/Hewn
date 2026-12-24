@@ -1,6 +1,6 @@
 # Afterquill release path and contract (not yet executed)
 
-No release has been published. This document and `.github/workflows/release.yml` implement the planning contract modeled on Keyriven's release workflow: a version tag drives jobs; artifacts are aggregated and verified against an expected asset list and SHA-256 checksums; publication happens only after all required jobs pass. The product name is Afterquill; internal repository path `NullKindLabs/Hewn`, bundle ID `dev.nullkind.hewn`, local data paths and crate names remain stable for compatibility.
+No release has been published. This document and `.github/workflows/release.yml` implement the planning contract modeled on Keyriven's release workflow: a version tag drives jobs; artifacts are aggregated and verified against an expected asset list and SHA-256 checksums; publication happens only after all required jobs pass. The product name is Afterquill; the repository path is now `NullKindLabs/afterquill` (old `NullKindLabs/Hewn` links redirect), while bundle ID `dev.nullkind.hewn`, local data paths and crate names remain stable for compatibility.
 
 ## Alpha asset list (Apple silicon + Windows + Linux preview scope)
 

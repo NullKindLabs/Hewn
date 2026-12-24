@@ -2,7 +2,7 @@
 
 Offline, local-first desktop dictation by NullKind Labs. Push the shortcut, speak naturally, and Afterquill places the transcript at your cursor. Speech recognition, script rendering, Hinglish/Kanglish transliteration and optional rewrites all run on the local machine. There are no hosted models, API keys, proxies, telemetry or cloud fallbacks.
 
-Afterquill is the product name adopted for this preview (the repository path `NullKindLabs/Hewn`, crates, bundle ID `dev.nullkind.hewn`, local data folder and stored preferences/history/models keep their original identifiers for compatibility). The approved quill-A mark is source-identical from `apps/desktop/src-tauri/icons/afterquill-icon.svg` and `afterquill-mark.svg`; generated app/DMG/desktop icons and the menu-bar template derive from those sources.
+Afterquill is the product name adopted for this preview (the repository is now `NullKindLabs/afterquill`; old `NullKindLabs/Hewn` links redirect. Crate names, bundle ID `dev.nullkind.hewn`, local data folder and stored preferences/history/models keep their original identifiers for compatibility). The approved quill-A mark is source-identical from `apps/desktop/src-tauri/icons/afterquill-icon.svg` and `afterquill-mark.svg`; generated app/DMG/desktop icons and the menu-bar template derive from those sources.
 
 This repository currently delivers the **Apple silicon macOS preview** first. Windows and Linux packaging and the multilingual speech pilot remain later milestones.
 
