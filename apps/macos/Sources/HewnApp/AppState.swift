@@ -11,6 +11,17 @@ private enum DictationPipelineWork: Sendable {
     case failure(Error, TranscriptionMetrics)
 }
 
+/// Creates the sendable timing callback without relying on nested closure inference through
+/// `Optional.map`, which Swift 6 fails to diagnose at the enclosing `Task` expression.
+private func makeDeliveryTimingHandler(
+    _ capture: DeliveryTimingCapture?
+) -> (@Sendable (DeliveryTimingMark) -> Void)? {
+    guard let capture else { return nil }
+    return { @Sendable mark in
+        capture.mark(mark)
+    }
+}
+
 @MainActor
 final class AppState: ObservableObject {
     @Published var destination: SidebarDestination = .dictation
@@ -878,11 +889,11 @@ final class AppState: ObservableObject {
             func applyMetrics(_ metrics: TranscriptionMetrics) {
                 trace?.apply(metrics)
             }
-            func recordLatency(outcome: String) {
+            @MainActor func recordLatency(outcome: String) {
                 guard let trace, self.appSettings.latencyDiagnostics else { return }
                 LatencyLogWriter.append(trace.record(outcome: outcome), dataDir: self.dataDir)
             }
-            func finishLatency(outcome: String, confirmationAt: TimeInterval) {
+            @MainActor func finishLatency(outcome: String, confirmationAt: TimeInterval) {
                 guard trace != nil else { return }
                 if trace?.confirmationAt == nil {
                     trace?.confirmationAt = confirmationAt
@@ -926,9 +937,7 @@ final class AppState: ObservableObject {
                     // Never activate Afterquill or jump to Review; fallback stays in-app and on clipboard.
                     self.activeSession?.stage = .inserting
                     let capture = latencyEnabled ? DeliveryTimingCapture() : nil
-                    let timing: (@Sendable (DeliveryTimingMark) -> Void)? = capture.map { box in
-                        { mark in box.mark(mark) }
-                    }
+                    let timing = makeDeliveryTimingHandler(capture)
                     let delivery = await Task.detached { () -> (DeliveryReceipt, DeliveryTimingCapture?) in
                         let receipt = TextInserter.deliver(
                             text: text,
@@ -962,9 +971,7 @@ final class AppState: ObservableObject {
                     // Never activate Afterquill or switch destination to Review automatically.
                     self.activeSession?.stage = .inserting
                     let capture = latencyEnabled ? DeliveryTimingCapture() : nil
-                    let timing: (@Sendable (DeliveryTimingMark) -> Void)? = capture.map { box in
-                        { mark in box.mark(mark) }
-                    }
+                    let timing = makeDeliveryTimingHandler(capture)
                     let delivery = await Task.detached { () -> (DeliveryReceipt, DeliveryTimingCapture?) in
                         let receipt = TextInserter.deliver(
                             text: text,
