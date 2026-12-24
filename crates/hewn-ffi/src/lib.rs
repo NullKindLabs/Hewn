@@ -359,7 +359,17 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
         }
 
         "save_app_settings" => {
-            let settings: AppSettings = serde_json::from_value(args).map_err(|e| e.to_string())?;
+            let mut settings: AppSettings = serde_json::from_value(args).map_err(|e| e.to_string())?;
+            let previous = load_app_settings(&handle.paths).unwrap_or_default();
+            // Any fresh opt-in (off -> on) defaults to seven-day retention, even for callers
+            // that do not explicitly set historyRetention. Existing opted-in records without
+            // an explicit choice remain legacy KeepAll.
+            if !previous.save_history
+                && settings.save_history
+                && settings.history_retention.is_none()
+            {
+                settings.history_retention = Some(hewn_core::prefs::HistoryRetention::SevenDays);
+            }
             save_app_settings(&handle.paths, &settings).map_err(|e| e.to_string())?;
             if !settings.save_history {
                 let _ = delete_history(&handle.paths);
