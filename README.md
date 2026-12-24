@@ -4,7 +4,7 @@ Offline, local-first desktop dictation by NullKind Labs. Push the shortcut, spea
 
 Afterquill is the product name adopted for this preview (the repository is now `NullKindLabs/afterquill`; old `NullKindLabs/Hewn` links redirect. Crate names, bundle ID `dev.nullkind.hewn`, local data folder and stored preferences/history/models keep their original identifiers for compatibility). The approved quill-A mark is source-identical from `apps/desktop/src-tauri/icons/afterquill-icon.svg` and `afterquill-mark.svg`; generated app/DMG/desktop icons and the menu-bar template derive from those sources.
 
-This repository currently delivers the **Apple silicon macOS preview** first. Windows and Linux packaging and the multilingual speech pilot remain later milestones.
+This repository supports **macOS (Apple silicon, native SwiftUI + AppKit)**, **Windows (x64 NSIS installer, Tauri 2 + React)**, and **Linux (amd64 AppImage & `.deb`, Tauri 2 + React)** sharing the same Rust core and runtime. See [`docs/CROSS_PLATFORM.md`](docs/CROSS_PLATFORM.md) for the platform-by-feature parity matrix, OS-specific limitations (including Wayland and X11/Windows focus verification), and validation status.
 
 ## Mac preview artifacts
 

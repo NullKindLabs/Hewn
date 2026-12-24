@@ -9,7 +9,7 @@ For version `<v>` (from tag `v<v>`, e.g. tag `v0.1.0-preview.1` → version `0.1
 | Platform | Assets | Gate |
 | --- | --- | --- |
 | macOS | `Afterquill_<v>_aarch64.dmg`, `Afterquill_<v>_aarch64.app.zip` | Apple silicon only in alpha. Universal/Intel and Developer ID + notarization are stable gates. |
-| Windows | `Afterquill_<v>_x64_portable.zip` (bundled inference runtime; document/check WebView2 offline install) | Attestation/Authenticode, per-user installer, elevated-app input, clean image — stable gates. |
+| Windows | `Afterquill_<v>_x64-setup.exe` (NSIS per-user installer with bundled static CPU-only workers; downloads WebView2 bootstrapper if absent) | Authenticode signing, UIA `IsPassword`, elevated-app input, clean image — stable gates. |
 | Linux | `Afterquill_<v>_amd64.AppImage`, `Afterquill_<v>_amd64.deb` | X11 + GNOME/KDE Wayland insertion capability matrix; clean install/launch/removal — stable gates. |
 | Aggregate | `SHA256SUMS.txt` | Listed hashes must match every expected asset. |
 
@@ -19,9 +19,10 @@ For version `<v>` (from tag `v<v>`, e.g. tag `v0.1.0-preview.1` → version `0.1
 
 - Trigger: push of tags matching `v*` only; no pull-request job ever receives release credentials.
 - `meta`: validates SemVer-ish tag and derives version, tag and prerelease flag.
-- `build-macos`: runs on macOS arm64; installs Rust + cmake; caches/builds the static self-contained workers (`scripts/bundle-workers.sh`, including the optional warm helper prototype, deployment target 11.0); runs `cargo test --workspace` and native macOS delivery policy tests; builds `Afterquill.app`, DMG, ZIP and SHA-256 checksums via `apps/macos/scripts/build-dmg.sh` (which copies `icon.icns` and the static workers into the bundle); uploads macOS artifacts.
-- `publish`: only after `build-macos` succeeds; `permissions: contents: write` only; downloads artifacts, verifies `SHA256SUMS`, and creates/updates a prerelease GitHub Release using the verified files. No assets are replaced after a final publication (a new tag/version is required). No remote repository rename is performed by this workflow.
-- Windows/Linux packages are listed in the release contract for future milestones; their build jobs/packaging are not implemented in this macOS preview branch and the contract intentionally fails closed if expected assets are absent.
+- `build-macos`: runs on `macos-26` (arm64); installs Rust + cmake; caches/builds the static self-contained workers (`scripts/bundle-workers.sh`, including the optional warm helper, deployment target 11.0); runs `cargo test --workspace` and native macOS delivery policy tests; builds `Afterquill.app`, DMG and ZIP via `apps/macos/scripts/build-dmg.sh`; uploads macOS artifacts.
+- `build-linux`: runs on `ubuntu-22.04` (amd64); installs GTK/WebKit/ALSA/X11/XTest/`bubblewrap`/`cmake` deps; runs `cargo test --workspace` (incl. live `bwrap` isolation tests); caches/builds static CPU-only workers (`scripts/bundle-workers-linux.sh`); builds frontend + Tauri tests; packages `AppImage` and `.deb` via `tauri.linux.conf.json`; verifies bundled workers inside `.deb`; stages contract filenames and uploads Linux artifacts.
+- `build-windows`: runs on `windows-latest` (x64); caches/builds static `/MT` CPU-only workers (`scripts/bundle-workers-windows.ps1`); runs `cargo test --workspace` (incl. `windows_appcontainer_denies_loopback_while_control_connects`); builds frontend + Tauri tests; packages NSIS `setup.exe` via `tauri.windows.conf.json`; stages contract filename and uploads Windows artifact.
+- `publish`: only after `build-macos`, `build-linux`, and `build-windows` succeed; `permissions: contents: write` only; stages all five contract filenames, writes and verifies `SHA256SUMS.txt` via `scripts/verify-release.mjs`, and creates/updates the GitHub Release. No assets are replaced after a final publication (a new tag/version is required).
 
 Model packs and weights are **not** release assets and never go inside app installers. They are served from the signed catalog by the app's explicit download service. The catalog signing key (`catalog/keys/dev-signing-key.json`) is a development key and must be rotated into protected CI secrets before any public release; the public key constant in `crates/hewn-runtime/src/catalog.rs` must be updated in the same commit.
 
