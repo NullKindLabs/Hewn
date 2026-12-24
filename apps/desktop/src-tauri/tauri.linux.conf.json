@@ -1,5 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
+  "mainBinaryName": "afterquill",
   "app": {
     "windows": [
       {
@@ -26,10 +27,10 @@
           "libwebkit2gtk-4.1-0",
           "libgtk-3-0",
           "libayatana-appindicator3-1",
-          "libasound2t64 | libasound2"
+          "libasound2t64 | libasound2",
+          "bubblewrap"
         ],
         "recommends": [
-          "bubblewrap",
           "wl-clipboard",
           "xclip"
         ],

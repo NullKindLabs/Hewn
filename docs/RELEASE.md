@@ -9,8 +9,8 @@ For version `<v>` (from tag `v<v>`, e.g. tag `v0.1.0-preview.1` → version `0.1
 | Platform | Assets | Gate |
 | --- | --- | --- |
 | macOS | `Afterquill_<v>_aarch64.dmg`, `Afterquill_<v>_aarch64.app.zip` | Apple silicon only in alpha. Universal/Intel and Developer ID + notarization are stable gates. |
-| Windows | `Afterquill_<v>_x64-setup.exe` (NSIS per-user installer with bundled static CPU-only workers; downloads WebView2 bootstrapper if absent) | Authenticode signing, UIA `IsPassword`, elevated-app input, clean image — stable gates. |
-| Linux | `Afterquill_<v>_amd64.AppImage`, `Afterquill_<v>_amd64.deb` | X11 + GNOME/KDE Wayland insertion capability matrix; clean install/launch/removal — stable gates. |
+| Windows | `Afterquill_<v>_x64-setup.exe` (NSIS per-user installer with bundled static CPU-only workers; downloads WebView2 bootstrapper if absent) | Authenticode signing, real Windows CI/VM UIA & AppContainer checks, elevated-app input, clean image — stable gates. |
+| Linux | `Afterquill_<v>_amd64.AppImage`, `Afterquill_<v>_amd64.deb` (`.deb` requires `bubblewrap` in `Depends`; AppImage gives install guidance when host `bubblewrap` is missing) | X11 AT-SPI2 + GNOME/KDE Wayland portal/clipboard capability matrix; clean install/launch/removal — stable gates. |
 | Aggregate | `SHA256SUMS.txt` | Listed hashes must match every expected asset. |
 
 `scripts/release-contract.mjs` defines this list, checksum parsing/generation and directory verification. `scripts/verify-release.mjs --dir <dir> --version <v>` runs the check locally; `--write-checksums` writes `SHA256SUMS.txt` for an artifact directory. The publish job must run the verifier before `gh release create` and must fail on any missing, extra, empty, tampered or unlisted file (covered by `scripts/verify-release.test.mjs`).

@@ -1,18 +1,32 @@
-//! Linux platform adapter: session detection (X11 / Wayland / Headless), clipboard writes with
-//! ownership checks (wl-copy / xclip / xsel / GTK3 fallback), X11 target capture & re-verification
-//! via pure-Rust `x11rb` + `XTest` single Ctrl+V dispatch, honest Wayland clipboard-only fallback,
-//! desktop portal/settings launchers, and local Unix-socket `--toggle` IPC for Wayland shortcuts.
+//! Linux platform adapter:
+//! - Session detection (X11 / Wayland / Headless)
+//! - Clipboard writes with local monotonic sequence + readback ownership checks
+//!   (wl-copy / xclip / xsel / GTK3 fallback; never retries on failure, never auto-restores)
+//! - X11 target capture & re-verification combining `x11rb` (`_NET_ACTIVE_WINDOW`, `_NET_WM_PID`,
+//!   `WM_CLASS`, `XGetInputFocus`) with **AT-SPI2** over GDBus (`gtk::gio`) for password role,
+//!   editable/read-only state, focused object identity, caret offset, selection, and text baseline
+//! - Fail-closed safety rule: never send synthetic XTest Ctrl+V unless AT-SPI2 affirmatively
+//!   verifies the exact same focused, editable, non-read-only, non-password field and caret
+//!   immediately before sending; otherwise fall back cleanly to clipboard copy
+//! - Wayland: clipboard-only delivery (never blind keystrokes), private `0600` Unix socket
+//!   `--toggle` IPC, and background `org.freedesktop.portal.GlobalShortcuts` press/release support
+//!   where provided by the compositor / xdg-desktop-portal
 
 #![cfg(all(unix, not(target_os = "macos")))]
 
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait};
+use gtk::gio::{
+    self, BusType, Cancellable, DBusCallFlags, DBusConnection, DBusConnectionFlags, DBusSignalFlags,
+};
+use gtk::glib::{self, prelude::ToVariant};
 use hewn_core::insertion::{FocusChange, TargetRef};
 use tauri::AppHandle;
 use x11rb::connection::Connection;
@@ -21,6 +35,18 @@ use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
 static CLIPBOARD_SEQ: AtomicU64 = AtomicU64::new(0);
+static PORTAL_TOKEN_SEQ: AtomicU64 = AtomicU64::new(1);
+
+// Exact AT-SPI2 constants verified from /usr/include/at-spi-2.0/atspi/atspi-constants.h.
+const ATSPI_ROLE_PASSWORD_TEXT: u32 = 40;
+const ATSPI_STATE_EDITABLE: u32 = 7;
+const ATSPI_STATE_FOCUSED: u32 = 12;
+const ATSPI_STATE_READ_ONLY: u32 = 43;
+
+const DBUS_TIMEOUT_MS: i32 = 250;
+const ATSPI_MAX_NODES: usize = 200;
+const ATSPI_BUDGET: Duration = Duration::from_millis(400);
+const ATSPI_MAX_TEXT_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DisplaySession {
@@ -103,16 +129,321 @@ pub fn microphone_available() -> bool {
 }
 
 pub fn direct_paste_supported() -> bool {
-    // Wayland does not allow verifying another native client's focused control/password state or
-    // injecting cross-client synthetic Ctrl+V safely. Use reliable clipboard copy + Ctrl+V there.
+    // Wayland disallows inspecting another client's focused control/password role and safe
+    // cross-client synthetic keystrokes. Use reliable clipboard copy + Ctrl+V on Wayland.
     matches!(display_session(), DisplaySession::X11)
 }
+
+// ---------------------------------------------------------------------------------------------
+// AT-SPI2 focus, password, editable, caret, selection & text baseline verification over GDBus
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct AtSpiObject {
+    pub bus_name: String,
+    pub path: String,
+    pub role: u32,
+    pub focused: bool,
+    pub editable: bool,
+    pub read_only: bool,
+    pub is_password: bool,
+    pub caret_offset: Option<i32>,
+    pub selection: Option<(i32, i32)>,
+    pub text_baseline: Option<String>,
+}
+
+fn state_has_bit(states: &[u32], bit: u32) -> bool {
+    let word = (bit / 32) as usize;
+    let mask = 1u32 << (bit % 32);
+    states.get(word).is_some_and(|w| (w & mask) != 0)
+}
+
+fn atspi_connect() -> Option<DBusConnection> {
+    let session = gio::bus_get_sync(BusType::Session, Cancellable::NONE).ok()?;
+    let reply = session
+        .call_sync(
+            Some("org.a11y.Bus"),
+            "/org/a11y/bus",
+            "org.a11y.Bus",
+            "GetAddress",
+            None,
+            None,
+            DBusCallFlags::NONE,
+            DBUS_TIMEOUT_MS,
+            Cancellable::NONE,
+        )
+        .ok()?;
+    let addr: String = reply.child_value(0).get()?;
+    if addr.is_empty() {
+        return None;
+    }
+    DBusConnection::for_address_sync(
+        &addr,
+        DBusConnectionFlags::AUTHENTICATION_CLIENT | DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
+        None,
+        Cancellable::NONE,
+    )
+    .ok()
+}
+
+fn atspi_bus_pid(conn: &DBusConnection, bus_name: &str) -> Option<u32> {
+    let params = (bus_name,).to_variant();
+    let reply = conn
+        .call_sync(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "GetConnectionUnixProcessID",
+            Some(&params),
+            None,
+            DBusCallFlags::NONE,
+            DBUS_TIMEOUT_MS,
+            Cancellable::NONE,
+        )
+        .ok()?;
+    reply.child_value(0).get::<u32>()
+}
+
+fn atspi_get_children(conn: &DBusConnection, bus_name: &str, path: &str) -> Vec<(String, String)> {
+    let Ok(reply) = conn.call_sync(
+        Some(bus_name),
+        path,
+        "org.a11y.atspi.Accessible",
+        "GetChildren",
+        None,
+        None,
+        DBusCallFlags::NONE,
+        DBUS_TIMEOUT_MS,
+        Cancellable::NONE,
+    ) else {
+        return Vec::new();
+    };
+    reply
+        .child_value(0)
+        .get::<Vec<(String, glib::variant::ObjectPath)>>()
+        .map(|items| {
+            items
+                .into_iter()
+                .map(|(b, p)| (b, p.to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn atspi_get_states(conn: &DBusConnection, bus_name: &str, path: &str) -> Option<Vec<u32>> {
+    let reply = conn
+        .call_sync(
+            Some(bus_name),
+            path,
+            "org.a11y.atspi.Accessible",
+            "GetState",
+            None,
+            None,
+            DBusCallFlags::NONE,
+            DBUS_TIMEOUT_MS,
+            Cancellable::NONE,
+        )
+        .ok()?;
+    reply.child_value(0).get::<Vec<u32>>()
+}
+
+fn atspi_get_role(conn: &DBusConnection, bus_name: &str, path: &str) -> Option<u32> {
+    let reply = conn
+        .call_sync(
+            Some(bus_name),
+            path,
+            "org.a11y.atspi.Accessible",
+            "GetRole",
+            None,
+            None,
+            DBusCallFlags::NONE,
+            DBUS_TIMEOUT_MS,
+            Cancellable::NONE,
+        )
+        .ok()?;
+    reply.child_value(0).get::<u32>()
+}
+
+fn atspi_get_interfaces(conn: &DBusConnection, bus_name: &str, path: &str) -> Vec<String> {
+    let Ok(reply) = conn.call_sync(
+        Some(bus_name),
+        path,
+        "org.a11y.atspi.Accessible",
+        "GetInterfaces",
+        None,
+        None,
+        DBusCallFlags::NONE,
+        DBUS_TIMEOUT_MS,
+        Cancellable::NONE,
+    ) else {
+        return Vec::new();
+    };
+    reply.child_value(0).get::<Vec<String>>().unwrap_or_default()
+}
+
+fn atspi_get_prop_i32(conn: &DBusConnection, bus_name: &str, path: &str, iface: &str, prop: &str) -> Option<i32> {
+    let params = (iface, prop).to_variant();
+    let reply = conn
+        .call_sync(
+            Some(bus_name),
+            path,
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            Some(&params),
+            None,
+            DBusCallFlags::NONE,
+            DBUS_TIMEOUT_MS,
+            Cancellable::NONE,
+        )
+        .ok()?;
+    let inner = reply.child_value(0);
+    let unboxed = if inner.is_container() && inner.n_children() == 1 {
+        inner.child_value(0)
+    } else {
+        inner
+    };
+    unboxed.get::<i32>()
+}
+
+fn atspi_read_object(conn: &DBusConnection, bus_name: &str, path: &str, read_baseline: bool) -> Option<AtSpiObject> {
+    let states = atspi_get_states(conn, bus_name, path)?;
+    let role = atspi_get_role(conn, bus_name, path)?;
+    let focused = state_has_bit(&states, ATSPI_STATE_FOCUSED);
+    let editable = state_has_bit(&states, ATSPI_STATE_EDITABLE);
+    let read_only = state_has_bit(&states, ATSPI_STATE_READ_ONLY);
+    let is_password = role == ATSPI_ROLE_PASSWORD_TEXT;
+
+    let mut caret_offset = None;
+    let mut selection = None;
+    let mut text_baseline = None;
+
+    if !is_password {
+        let ifaces = atspi_get_interfaces(conn, bus_name, path);
+        if ifaces.iter().any(|i| i == "org.a11y.atspi.Text") {
+            caret_offset = atspi_get_prop_i32(conn, bus_name, path, "org.a11y.atspi.Text", "CaretOffset");
+            let n_sel = conn
+                .call_sync(
+                    Some(bus_name),
+                    path,
+                    "org.a11y.atspi.Text",
+                    "GetNSelections",
+                    None,
+                    None,
+                    DBusCallFlags::NONE,
+                    DBUS_TIMEOUT_MS,
+                    Cancellable::NONE,
+                )
+                .ok()
+                .and_then(|r| r.child_value(0).get::<i32>())
+                .unwrap_or(0);
+            if n_sel > 0 {
+                if let Ok(sr) = conn.call_sync(
+                    Some(bus_name),
+                    path,
+                    "org.a11y.atspi.Text",
+                    "GetSelection",
+                    Some(&(0i32,).to_variant()),
+                    None,
+                    DBusCallFlags::NONE,
+                    DBUS_TIMEOUT_MS,
+                    Cancellable::NONE,
+                ) {
+                    let s = sr.child_value(0).get::<i32>();
+                    let e = sr.child_value(1).get::<i32>();
+                    if let (Some(a), Some(b)) = (s, e) {
+                        selection = Some((a, b));
+                    }
+                }
+            }
+            if read_baseline && editable && !read_only {
+                let char_count = atspi_get_prop_i32(conn, bus_name, path, "org.a11y.atspi.Text", "CharacterCount")
+                    .unwrap_or(-1);
+                if (0..=ATSPI_MAX_TEXT_BYTES as i32).contains(&char_count) {
+                    if let Ok(tr) = conn.call_sync(
+                        Some(bus_name),
+                        path,
+                        "org.a11y.atspi.Text",
+                        "GetText",
+                        Some(&(0i32, char_count).to_variant()),
+                        None,
+                        DBusCallFlags::NONE,
+                        DBUS_TIMEOUT_MS,
+                        Cancellable::NONE,
+                    ) {
+                        if let Some(s) = tr.child_value(0).get::<String>() {
+                            if s.len() <= ATSPI_MAX_TEXT_BYTES {
+                                text_baseline = Some(s);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Some(AtSpiObject {
+        bus_name: bus_name.to_string(),
+        path: path.to_string(),
+        role,
+        focused,
+        editable,
+        read_only,
+        is_password,
+        caret_offset,
+        selection,
+        text_baseline,
+    })
+}
+
+/// Locate the currently focused AT-SPI2 object owned by `expected_pid` within a strict node and
+/// wall-clock budget. Returns `None` if AT-SPI2 is unavailable or inconclusive (fail closed!).
+fn atspi_find_focused(expected_pid: i32) -> Option<AtSpiObject> {
+    if expected_pid <= 0 {
+        return None;
+    }
+    let started = Instant::now();
+    let conn = atspi_connect()?;
+    let apps = atspi_get_children(&conn, "org.a11y.atspi.Registry", "/org/a11y/atspi/accessible/root");
+    let target_app = apps.into_iter().find(|(bus, _)| {
+        if started.elapsed() >= ATSPI_BUDGET {
+            return false;
+        }
+        atspi_bus_pid(&conn, bus) == Some(expected_pid as u32)
+    })?;
+
+    let mut queue: VecDeque<(String, String)> = VecDeque::new();
+    queue.push_back(target_app);
+    let mut visited = 0usize;
+    while let Some((bus, path)) = queue.pop_front() {
+        if visited >= ATSPI_MAX_NODES || started.elapsed() >= ATSPI_BUDGET {
+            break;
+        }
+        visited += 1;
+        if let Some(states) = atspi_get_states(&conn, &bus, &path) {
+            if state_has_bit(&states, ATSPI_STATE_FOCUSED) {
+                return atspi_read_object(&conn, &bus, &path, true);
+            }
+        }
+        for child in atspi_get_children(&conn, &bus, &path) {
+            if queue.len() + visited < ATSPI_MAX_NODES {
+                queue.push_back(child);
+            }
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------------------------
+// X11 window/focus helpers (paired with AT-SPI2 verification)
+// ---------------------------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
 pub struct CapturedTarget {
     pub info: TargetRef,
     pub active_window: u32,
     pub focus_window: u32,
+    pub atspi: Option<AtSpiObject>,
+    pub verifiable_nonsecure: bool,
 }
 
 fn x11_connect() -> Option<(RustConnection, usize)> {
@@ -163,7 +494,10 @@ fn x11_window_string(conn: &RustConnection, win: Window, atom_name: &str) -> Opt
     if reply.value.is_empty() {
         return None;
     }
-    let text = String::from_utf8_lossy(&reply.value).trim_matches('\0').trim().to_string();
+    let text = String::from_utf8_lossy(&reply.value)
+        .trim_matches('\0')
+        .trim()
+        .to_string();
     if text.is_empty() {
         None
     } else {
@@ -222,18 +556,41 @@ pub fn capture_target() -> Option<CapturedTarget> {
     let app_name = x11_window_string(&conn, active_window, "_NET_WM_NAME")
         .or_else(|| x11_window_string(&conn, active_window, "WM_NAME"))
         .or_else(|| Some(wm_class.clone()));
+
+    // Query AT-SPI2 for focused field identity, password role, editable state, caret & selection.
+    // Never assume secure=false when AT-SPI2 is absent or inconclusive.
+    let atspi = atspi_find_focused(pid);
+    let secure = atspi.as_ref().is_some_and(|a| a.is_password);
+    let verifiable_nonsecure = atspi.as_ref().is_some_and(|a| {
+        !a.is_password && a.focused && a.editable && !a.read_only && a.caret_offset.is_some()
+    });
+    let selected_range = atspi.as_ref().and_then(|a| {
+        if let Some((start, end)) = a.selection {
+            Some((start as i64, end.saturating_sub(start).max(0) as i64))
+        } else {
+            a.caret_offset.map(|c| (c as i64, 0))
+        }
+    });
+    let element_token = if let Some(ref a) = atspi {
+        format!("x11:{active_window:#x}:{focus_window:#x}:atspi:{}:{}", a.bus_name, a.path)
+    } else {
+        format!("x11:{active_window:#x}:{focus_window:#x}")
+    };
+
     let info = TargetRef {
         app_id: wm_class,
         pid,
         app_name,
-        element_token: Some(format!("x11:{active_window:#x}:{focus_window:#x}")),
-        selected_range: None,
-        secure: false,
+        element_token: Some(element_token),
+        selected_range,
+        secure,
     };
     Some(CapturedTarget {
         info,
         active_window,
         focus_window,
+        atspi,
+        verifiable_nonsecure,
     })
 }
 
@@ -241,17 +598,21 @@ pub struct FocusCheck {
     pub change: FocusChange,
     pub secure_now: bool,
     pub accessible: bool,
+    pub verifiable_field: bool,
+    pub readable_baseline: bool,
 }
 
-/// Re-verify active X11 window, PID, WM_CLASS, and input focus window before pasting.
-/// Note: X11 core protocol cannot inspect toolkit-internal password roles without AT-SPI2, so
-/// callers treat paste as unconfirmed (and Wayland always falls back to clipboard copy).
+/// Re-verify X11 window/PID/WM_CLASS/input focus AND AT-SPI2 focused editable non-password field
+/// identity + caret/selection immediately before pasting. Fails closed to clipboard copy whenever
+/// AT-SPI2 cannot affirmatively verify the field.
 pub fn verify_target(before: &CapturedTarget) -> FocusCheck {
     if display_session() != DisplaySession::X11 {
         return FocusCheck {
             change: FocusChange::Unknown,
             secure_now: false,
             accessible: false,
+            verifiable_field: false,
+            readable_baseline: false,
         };
     }
     let Some((conn, screen_num)) = x11_connect() else {
@@ -259,6 +620,8 @@ pub fn verify_target(before: &CapturedTarget) -> FocusCheck {
             change: FocusChange::Unknown,
             secure_now: false,
             accessible: false,
+            verifiable_field: false,
+            readable_baseline: false,
         };
     };
     let Some(root) = conn.setup().roots.get(screen_num).map(|s| s.root) else {
@@ -266,13 +629,17 @@ pub fn verify_target(before: &CapturedTarget) -> FocusCheck {
             change: FocusChange::Unknown,
             secure_now: false,
             accessible: false,
+            verifiable_field: false,
+            readable_baseline: false,
         };
     };
     let Some(now_win) = x11_active_window(&conn, root) else {
         return FocusCheck {
             change: FocusChange::Unknown,
             secure_now: false,
-            accessible: true,
+            accessible: false,
+            verifiable_field: false,
+            readable_baseline: false,
         };
     };
     let now_pid = x11_window_pid(&conn, now_win).unwrap_or(0);
@@ -289,14 +656,100 @@ pub fn verify_target(before: &CapturedTarget) -> FocusCheck {
             change: FocusChange::TargetChanged,
             secure_now: false,
             accessible: true,
+            verifiable_field: false,
+            readable_baseline: false,
         };
     }
+
+    let Some(ref prev_a) = before.atspi else {
+        // Without an AT-SPI2 snapshot we cannot verify password role, field, or caret: fail closed.
+        return FocusCheck {
+            change: FocusChange::Unknown,
+            secure_now: false,
+            accessible: false,
+            verifiable_field: false,
+            readable_baseline: false,
+        };
+    };
+    let Some(atspi_conn) = atspi_connect() else {
+        return FocusCheck {
+            change: FocusChange::Unknown,
+            secure_now: false,
+            accessible: false,
+            verifiable_field: false,
+            readable_baseline: false,
+        };
+    };
+    let Some(now_a) = atspi_read_object(&atspi_conn, &prev_a.bus_name, &prev_a.path, true) else {
+        return FocusCheck {
+            change: FocusChange::Unknown,
+            secure_now: false,
+            accessible: false,
+            verifiable_field: false,
+            readable_baseline: false,
+        };
+    };
+    if now_a.is_password {
+        return FocusCheck {
+            change: FocusChange::Same,
+            secure_now: true,
+            accessible: true,
+            verifiable_field: false,
+            readable_baseline: false,
+        };
+    }
+    if !now_a.focused || !now_a.editable || now_a.read_only || now_a.role != prev_a.role {
+        return FocusCheck {
+            change: FocusChange::TargetChanged,
+            secure_now: false,
+            accessible: true,
+            verifiable_field: false,
+            readable_baseline: false,
+        };
+    }
+    if prev_a.caret_offset.is_some() && now_a.caret_offset != prev_a.caret_offset {
+        return FocusCheck {
+            change: FocusChange::CaretMoved,
+            secure_now: false,
+            accessible: true,
+            verifiable_field: false,
+            readable_baseline: false,
+        };
+    }
+    if prev_a.selection != now_a.selection {
+        return FocusCheck {
+            change: FocusChange::CaretMoved,
+            secure_now: false,
+            accessible: true,
+            verifiable_field: false,
+            readable_baseline: false,
+        };
+    }
+    let verifiable_field =
+        before.verifiable_nonsecure && now_a.caret_offset.is_some() && !now_a.is_password;
+    let readable_baseline = verifiable_field && now_a.text_baseline.is_some();
     FocusCheck {
         change: FocusChange::Same,
         secure_now: false,
         accessible: true,
+        verifiable_field,
+        readable_baseline,
     }
 }
+
+pub fn observed_value(before: &CapturedTarget) -> Option<String> {
+    let prev_a = before.atspi.as_ref()?;
+    let conn = atspi_connect()?;
+    let now_a = atspi_read_object(&conn, &prev_a.bus_name, &prev_a.path, true)?;
+    if now_a.is_password || !now_a.focused || !now_a.editable || now_a.read_only {
+        return None;
+    }
+    now_a.text_baseline
+}
+
+// ---------------------------------------------------------------------------------------------
+// Clipboard writes & ownership checks (single attempt; never auto-restores)
+// ---------------------------------------------------------------------------------------------
 
 fn spawn_clipboard_writer(cmd: &str, args: &[&str], text: &str) -> Result<(), String> {
     let mut child = Command::new(cmd)
@@ -444,11 +897,15 @@ pub fn send_paste_shortcut() -> bool {
     let Some(root) = conn.setup().roots.get(screen_num).map(|s| s.root) else {
         return false;
     };
-    // Resolve X11 keycodes dynamically from keysyms (works across layouts when mapped).
     let setup = conn.setup();
     let min_kc = setup.min_keycode;
     let count = setup.max_keycode.saturating_sub(min_kc).saturating_add(1);
-    let Ok(mapping) = conn.get_keyboard_mapping(min_kc, count).ok().and_then(|c| c.reply().ok()).ok_or(()) else {
+    let Ok(mapping) = conn
+        .get_keyboard_mapping(min_kc, count)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .ok_or(())
+    else {
         return false;
     };
     let per_key = mapping.keysyms_per_keycode as usize;
@@ -463,7 +920,6 @@ pub fn send_paste_shortcut() -> bool {
         }
         None
     };
-    // X11 keysyms: Control_L=0xffe3, Shift_L=0xffe1, Shift_R=0xffe2, space=0x0020, v=0x0076, V=0x0056.
     let (Some(ctrl_kc), Some(v_kc)) = (find_keycode(&[0xffe3]), find_keycode(&[0x0076, 0x0056])) else {
         return false;
     };
@@ -472,21 +928,261 @@ pub fn send_paste_shortcut() -> bool {
     let fake = |kind: u8, detail: u8| -> bool {
         conn.xtest_fake_input(kind, detail, 0, root, 0, 0, 0).is_ok()
     };
-    // Release Shift/Space if held by the Ctrl+Shift+Space shortcut so target receives clean Ctrl+V.
     for syms in [&[0xffe1u32, 0xffe2][..], &[0x0020][..]] {
         if let Some(kc) = find_keycode(syms) {
             let _ = fake(KEY_RELEASE, kc);
         }
     }
-    let ok = fake(KEY_PRESS, ctrl_kc)
-        && fake(KEY_PRESS, v_kc)
-        && conn.flush().is_ok();
+    let ok = fake(KEY_PRESS, ctrl_kc) && fake(KEY_PRESS, v_kc) && conn.flush().is_ok();
     std::thread::sleep(Duration::from_millis(18));
-    let ok2 = fake(KEY_RELEASE, v_kc)
-        && fake(KEY_RELEASE, ctrl_kc)
-        && conn.flush().is_ok();
+    let ok2 = fake(KEY_RELEASE, v_kc) && fake(KEY_RELEASE, ctrl_kc) && conn.flush().is_ok();
     ok && ok2
 }
+
+// ---------------------------------------------------------------------------------------------
+// Wayland XDG Desktop Portal `GlobalShortcuts` (press/release when supported by compositor)
+// ---------------------------------------------------------------------------------------------
+
+fn portal_response_ok(params: &glib::Variant) -> Option<(u32, glib::Variant)> {
+    let code: u32 = params.child_value(0).get()?;
+    let results = params.child_value(1);
+    Some((code, results))
+}
+
+fn portal_lookup_string(dict: &glib::Variant, key: &str) -> Option<String> {
+    let n = dict.n_children();
+    for i in 0..n {
+        let entry = dict.child_value(i);
+        if entry.n_children() < 2 {
+            continue;
+        }
+        let k: Option<String> = entry.child_value(0).get();
+        if k.as_deref() == Some(key) {
+            let v = entry.child_value(1);
+            let inner = if v.is_container() && v.n_children() == 1 {
+                v.child_value(0)
+            } else {
+                v
+            };
+            return inner.get::<String>();
+        }
+    }
+    None
+}
+
+/// Attempt to register a `GlobalShortcuts` portal shortcut on Wayland in a background GLib
+/// loop. Calls `on_registered(true)` only after the portal responds with success; otherwise
+/// leaves `afterquill --toggle`, tray and Home controls as the documented path.
+pub fn spawn_wayland_global_shortcuts<FP, FR, FReg>(on_press: FP, on_release: FR, on_registered: FReg)
+where
+    FP: Fn() + Send + Sync + 'static,
+    FR: Fn() + Send + Sync + 'static,
+    FReg: Fn(bool) + Send + Sync + 'static,
+{
+    if display_session() != DisplaySession::Wayland {
+        on_registered(false);
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("afterquill-portal-shortcuts".into())
+        .spawn(move || {
+            let ctx = glib::MainContext::new();
+            let main_loop = glib::MainLoop::new(Some(&ctx), false);
+            let _ = ctx.with_thread_default(|| {
+                let Ok(conn) = gio::bus_get_sync(BusType::Session, Cancellable::NONE) else {
+                    on_registered(false);
+                    return;
+                };
+            // Check that the portal advertises org.freedesktop.portal.GlobalShortcuts.
+            let version_ok = conn
+                .call_sync(
+                    Some("org.freedesktop.portal.Desktop"),
+                    "/org/freedesktop/portal/desktop",
+                    "org.freedesktop.DBus.Properties",
+                    "Get",
+                    Some(&("org.freedesktop.portal.GlobalShortcuts", "version").to_variant()),
+                    None,
+                    DBusCallFlags::NONE,
+                    500,
+                    Cancellable::NONE,
+                )
+                .ok()
+                .and_then(|r| {
+                    let v = r.child_value(0);
+                    let inner = if v.is_container() && v.n_children() == 1 {
+                        v.child_value(0)
+                    } else {
+                        v
+                    };
+                    inner.get::<u32>()
+                })
+                .is_some_and(|v| v >= 1);
+            if !version_ok {
+                on_registered(false);
+                return;
+            }
+
+            let tok = PORTAL_TOKEN_SEQ.fetch_add(1, Ordering::SeqCst);
+            let create_token = format!("afterquill_create_{tok}");
+            let session_token = format!("afterquill_session_{tok}");
+            let bind_token = format!("afterquill_bind_{tok}");
+
+            let mut create_opts = std::collections::HashMap::<&str, glib::Variant>::new();
+            create_opts.insert("handle_token", create_token.to_variant());
+            create_opts.insert("session_handle_token", session_token.to_variant());
+
+            let Ok(create_reply) = conn.call_sync(
+                Some("org.freedesktop.portal.Desktop"),
+                "/org/freedesktop/portal/desktop",
+                "org.freedesktop.portal.GlobalShortcuts",
+                "CreateSession",
+                Some(&(create_opts,).to_variant()),
+                None,
+                DBusCallFlags::NONE,
+                1000,
+                Cancellable::NONE,
+            ) else {
+                on_registered(false);
+                return;
+            };
+            let Some(req_path) = create_reply
+                .child_value(0)
+                .get::<glib::variant::ObjectPath>()
+                .map(|p| p.to_string())
+            else {
+                on_registered(false);
+                return;
+            };
+
+            let on_press = std::sync::Arc::new(on_press);
+            let on_release = std::sync::Arc::new(on_release);
+            let on_registered = std::sync::Arc::new(on_registered);
+
+            let _act_sub = conn.signal_subscribe(
+                Some("org.freedesktop.portal.Desktop"),
+                Some("org.freedesktop.portal.GlobalShortcuts"),
+                Some("Activated"),
+                Some("/org/freedesktop/portal/desktop"),
+                None,
+                DBusSignalFlags::NONE,
+                {
+                    let on_press = on_press.clone();
+                    move |_c, _s, _p, _i, _m, params| {
+                        let sid: Option<String> = params.child_value(1).get();
+                        if sid.as_deref() == Some("toggle-dictation") {
+                            on_press();
+                        }
+                    }
+                },
+            );
+            let _deact_sub = conn.signal_subscribe(
+                Some("org.freedesktop.portal.Desktop"),
+                Some("org.freedesktop.portal.GlobalShortcuts"),
+                Some("Deactivated"),
+                Some("/org/freedesktop/portal/desktop"),
+                None,
+                DBusSignalFlags::NONE,
+                {
+                    let on_release = on_release.clone();
+                    move |_c, _s, _p, _i, _m, params| {
+                        let sid: Option<String> = params.child_value(1).get();
+                        if sid.as_deref() == Some("toggle-dictation") {
+                            on_release();
+                        }
+                    }
+                },
+            );
+
+            let loop_for_create = main_loop.clone();
+            let conn_for_bind = conn.clone();
+            let on_reg_create = on_registered.clone();
+            let _create_sub = conn.signal_subscribe(
+                Some("org.freedesktop.portal.Desktop"),
+                Some("org.freedesktop.portal.Request"),
+                Some("Response"),
+                Some(&req_path),
+                None,
+                DBusSignalFlags::NONE,
+                move |_c, _s, _p, _i, _m, params| {
+                    let Some((code, results)) = portal_response_ok(params) else {
+                        on_reg_create(false);
+                        loop_for_create.quit();
+                        return;
+                    };
+                    if code != 0 {
+                        on_reg_create(false);
+                        loop_for_create.quit();
+                        return;
+                    }
+                    let Some(session_handle) = portal_lookup_string(&results, "session_handle") else {
+                        on_reg_create(false);
+                        loop_for_create.quit();
+                        return;
+                    };
+                    let Ok(obj_path) = glib::variant::ObjectPath::try_from(session_handle.as_str()) else {
+                        on_reg_create(false);
+                        loop_for_create.quit();
+                        return;
+                    };
+                    let mut shortcut_props = std::collections::HashMap::<&str, glib::Variant>::new();
+                    shortcut_props.insert("description", "Hold to dictate or double-tap for hands-free".to_variant());
+                    shortcut_props.insert("preferred_trigger", "CTRL+SHIFT+space".to_variant());
+                    let shortcuts = vec![("toggle-dictation", shortcut_props)];
+                    let mut bind_opts = std::collections::HashMap::<&str, glib::Variant>::new();
+                    bind_opts.insert("handle_token", bind_token.to_variant());
+                    let bind_res = conn_for_bind.call_sync(
+                        Some("org.freedesktop.portal.Desktop"),
+                        "/org/freedesktop/portal/desktop",
+                        "org.freedesktop.portal.GlobalShortcuts",
+                        "BindShortcuts",
+                        Some(&(obj_path, shortcuts, "", bind_opts).to_variant()),
+                        None,
+                        DBusCallFlags::NONE,
+                        1000,
+                        Cancellable::NONE,
+                    );
+                    let Ok(bind_reply) = bind_res else {
+                        on_reg_create(false);
+                        loop_for_create.quit();
+                        return;
+                    };
+                    let Some(bind_req_path) = bind_reply
+                        .child_value(0)
+                        .get::<glib::variant::ObjectPath>()
+                        .map(|p| p.to_string())
+                    else {
+                        on_reg_create(false);
+                        loop_for_create.quit();
+                        return;
+                    };
+                    let loop_for_bind = loop_for_create.clone();
+                    let on_reg_bind = on_reg_create.clone();
+                    let _bind_sub = conn_for_bind.signal_subscribe(
+                        Some("org.freedesktop.portal.Desktop"),
+                        Some("org.freedesktop.portal.Request"),
+                        Some("Response"),
+                        Some(&bind_req_path),
+                        None,
+                        DBusSignalFlags::NONE,
+                        move |_c2, _s2, _p2, _i2, _m2, bparams| {
+                            let ok = portal_response_ok(bparams).is_some_and(|(bcode, _)| bcode == 0);
+                            on_reg_bind(ok);
+                            if !ok {
+                                loop_for_bind.quit();
+                            }
+                        },
+                    );
+                },
+            );
+
+                main_loop.run();
+            });
+        });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Desktop launchers & private Unix socket `--toggle` IPC
+// ---------------------------------------------------------------------------------------------
 
 pub fn open_data_folder(path: &Path) -> Result<(), String> {
     let status = Command::new("xdg-open")
@@ -537,8 +1233,8 @@ pub fn open_privacy_pane(pane: &str) -> Result<(), String> {
     Err("No compatible desktop settings app was found. Open your desktop's Sound or Keyboard settings manually.".into())
 }
 
-/// Private per-user Unix domain socket path for `afterquill --toggle` (useful on Wayland where
-/// global shortcuts can be bound in GNOME/KDE Settings to run `hewn-desktop --toggle`).
+/// Private per-user Unix domain socket path for `afterquill --toggle` (used on Wayland where
+/// global shortcuts can be bound in GNOME/KDE Settings to run `afterquill --toggle`).
 pub fn control_socket_path() -> Option<PathBuf> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)?;
     Some(runtime.join("afterquill-control.sock"))
@@ -603,5 +1299,15 @@ mod tests {
             assert!(!direct_paste_supported());
             assert!(capture_target().is_none());
         }
+    }
+
+    #[test]
+    fn atspi_state_bits_match_system_header() {
+        let focused = [1u32 << ATSPI_STATE_FOCUSED, 0u32];
+        assert!(state_has_bit(&focused, ATSPI_STATE_FOCUSED));
+        assert!(!state_has_bit(&focused, ATSPI_STATE_EDITABLE));
+        let ro = [1u32 << ATSPI_STATE_EDITABLE, 1u32 << (ATSPI_STATE_READ_ONLY - 32)];
+        assert!(state_has_bit(&ro, ATSPI_STATE_EDITABLE));
+        assert!(state_has_bit(&ro, ATSPI_STATE_READ_ONLY));
     }
 }

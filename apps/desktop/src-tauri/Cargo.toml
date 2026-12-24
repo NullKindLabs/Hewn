@@ -11,7 +11,7 @@ name = "hewn_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]
-name = "hewn-desktop"
+name = "afterquill"
 path = "src/main.rs"
 
 [build-dependencies]
@@ -40,6 +40,13 @@ gtk = "0.19"
 gdk = "0.19"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_System_Com",
+  "Win32_System_Ole",
+  "Win32_System_Variant",
+  "Win32_UI_Accessibility",
+] }
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
   "Win32_System_DataExchange",

@@ -97,17 +97,27 @@ jobs:
         working-directory: apps/desktop
         run: npx tauri build --config src-tauri/tauri.linux.conf.json --bundles appimage,deb
 
-      - name: Verify bundled workers inside .deb
+      - name: Verify bundled workers, binary name, and bubblewrap dependency inside .deb
         run: |
           set -euo pipefail
           deb="$(ls apps/desktop/src-tauri/target/release/bundle/deb/*.deb | head -n 1)"
           contents="$(dpkg-deb -c "$deb")"
+          echo "$contents" | grep -q "usr/bin/afterquill" || {
+            echo "error: $deb is missing usr/bin/afterquill" >&2
+            exit 1
+          }
           for item in whisper-cli hewn-whisper-helper llama-completion LICENSES.txt; do
             echo "$contents" | grep -q "resources/worker/$item" || {
               echo "error: $deb is missing resources/worker/$item" >&2
               exit 1
             }
           done
+          depends="$(dpkg-deb -f "$deb" Depends)"
+          echo "Depends: $depends"
+          echo "$depends" | grep -q "bubblewrap" || {
+            echo "error: $deb must require bubblewrap in Depends" >&2
+            exit 1
+          }
           ls -lh apps/desktop/src-tauri/target/release/bundle/deb/*.deb \
                  apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage
 

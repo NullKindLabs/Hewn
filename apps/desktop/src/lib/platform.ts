@@ -51,7 +51,7 @@ export function sandboxDescription(perms: PermissionStatus): string {
     case "appcontainer":
       return "Windows zero-capability AppContainer + Job Object (network denied)";
     default:
-      return "OS network isolation unavailable (workers fail closed and will not start)";
+      return "OS network isolation unavailable (workers fail closed). On Linux AppImage/source builds, install bubblewrap (e.g. sudo apt install bubblewrap, sudo dnf install bubblewrap, or sudo pacman -S bubblewrap).";
   }
 }
 
