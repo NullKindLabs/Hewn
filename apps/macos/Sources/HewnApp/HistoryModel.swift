@@ -7,6 +7,22 @@ struct HistoryDayGroup: Equatable, Identifiable {
     var id: Date { day }
 }
 
+/// Accepts revisioned history snapshots in order. A slower background append snapshot that
+/// arrives after a newer clear/delete/retention snapshot is ignored rather than reviving old UI.
+struct HistoryRevisionGate: Equatable, Sendable {
+    private(set) var lastApplied: UInt64 = 0
+
+    mutating func accept(revision: UInt64) -> Bool {
+        guard revision >= lastApplied else { return false }
+        lastApplied = revision
+        return true
+    }
+
+    mutating func reset() {
+        lastApplied = 0
+    }
+}
+
 /// Pure search and date-grouping helpers for the dedicated History destination.
 enum HistoryQuery {
     static func filter(_ entries: [HistoryEntry], search: String) -> [HistoryEntry] {

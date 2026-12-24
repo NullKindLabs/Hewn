@@ -247,6 +247,12 @@ struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
     var text: String
 }
 
+struct HistoryStateResponse: Codable, Equatable, Sendable {
+    var revision: UInt64
+    var epoch: UInt64
+    var entries: [HistoryEntry]
+}
+
 struct WorkerStatus: Codable, Equatable, Sendable {
     var whisperCliPath: String?
     var llamaCliPath: String?

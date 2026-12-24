@@ -22,8 +22,7 @@ final class HotkeyMonitor: @unchecked Sendable {
     private var thread: Thread?
     private var runLoop: CFRunLoop?
     private let stateLock = NSLock()
-    private var optionHeld = false
-    private var optionCancelledByCombo = false
+    private var keyState = HotkeyModifierState()
     private var isRunning = false
 
     func start() -> Bool {
@@ -103,8 +102,7 @@ final class HotkeyMonitor: @unchecked Sendable {
         runLoopSource = nil
         runLoop = nil
         isRunning = false
-        optionHeld = false
-        optionCancelledByCombo = false
+        keyState.reset()
         stateLock.unlock()
 
         if let tap {
@@ -121,13 +119,23 @@ final class HotkeyMonitor: @unchecked Sendable {
         stop()
     }
 
+    private func dispatchTransition(_ transition: HotkeyTransition) {
+        switch transition {
+        case .optionDown: onOptionDown?()
+        case .optionUp: onOptionUp?()
+        case .optionComboCancel: onOptionComboCancel?()
+        case .otherInput: onOtherInput?()
+        case .none: break
+        }
+    }
+
     private func handle(type: CGEventType, event: CGEvent) {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             stateLock.lock()
             let tap = eventTap
-            // Reset held state so a missed release cannot leave a stale latch armed.
-            optionHeld = false
-            optionCancelledByCombo = false
+            // Reset physical Option tracking so a missed release cannot synthesize a clean
+            // press or leave a stale latch armed.
+            keyState.reset()
             stateLock.unlock()
             if let tap {
                 CGEvent.tapEnable(tap: tap, enable: true)
@@ -137,7 +145,10 @@ final class HotkeyMonitor: @unchecked Sendable {
         }
 
         if type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown {
-            onOtherInput?()
+            stateLock.lock()
+            let transition = keyState.handleOtherInput()
+            stateLock.unlock()
+            dispatchTransition(transition)
             return
         }
 
@@ -150,34 +161,13 @@ final class HotkeyMonitor: @unchecked Sendable {
                 flags.contains(.maskCommand) ||
                 flags.contains(.maskControl) ||
                 flags.contains(.maskShift)
-
-            var action: (() -> Void)?
             stateLock.lock()
-            if isOption && !hasOtherMods && !optionHeld {
-                optionHeld = true
-                optionCancelledByCombo = false
-                let cb = onOptionDown
-                action = { cb?() }
-            } else if isOption && hasOtherMods && optionHeld && !optionCancelledByCombo {
-                optionCancelledByCombo = true
-                let cb = onOptionComboCancel
-                action = { cb?() }
-            } else if !isOption && optionHeld {
-                let wasCancelled = optionCancelledByCombo
-                optionHeld = false
-                optionCancelledByCombo = false
-                if !wasCancelled {
-                    let cb = onOptionUp
-                    action = { cb?() }
-                }
-            } else if !isOption && !optionHeld {
-                // A non-Option modifier or FlagsChanged while no Option press is active is
-                // "other input" for clearing a pending first tap; idle taps ignore it.
-                let cb = onOtherInput
-                action = { cb?() }
-            }
+            let transition = keyState.handleFlagsChanged(
+                isOption: isOption,
+                hasOtherMods: hasOtherMods
+            )
             stateLock.unlock()
-            action?()
+            dispatchTransition(transition)
             return
         }
 
@@ -185,6 +175,9 @@ final class HotkeyMonitor: @unchecked Sendable {
             // Escape always reaches AppState so it can cancel capture, stop hands-free, clear a
             // pending first tap and cancel active transcription without being swallowed.
             if keyCode == 53 {
+                stateLock.lock()
+                keyState.invalidatePressForEscape()
+                stateLock.unlock()
                 onEscapeCancel?()
                 return
             }
@@ -193,20 +186,10 @@ final class HotkeyMonitor: @unchecked Sendable {
             if modifierOnly.contains(keyCode) {
                 return
             }
-            var action: (() -> Void)?
             stateLock.lock()
-            if optionHeld {
-                if !optionCancelledByCombo {
-                    optionCancelledByCombo = true
-                    let cb = onOptionComboCancel
-                    action = { cb?() }
-                }
-            } else {
-                let cb = onOtherInput
-                action = { cb?() }
-            }
+            let transition = keyState.handleKeyDown()
             stateLock.unlock()
-            action?()
+            dispatchTransition(transition)
         }
     }
 }

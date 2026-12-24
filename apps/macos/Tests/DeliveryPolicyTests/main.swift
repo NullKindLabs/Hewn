@@ -617,6 +617,22 @@ let olderTitle = HistoryQuery.dayTitle(
 )
 expect(olderTitle != "Today" && olderTitle != "Yesterday" && !olderTitle.isEmpty, "older history day title uses a date label")
 
+// Revision gate: stale background append snapshots must not overwrite newer clear/delete UI.
+var historyGate = HistoryRevisionGate()
+expect(historyGate.accept(revision: 1), "history gate accepts initial revision")
+expect(!historyGate.accept(revision: 0), "history gate rejects older revision after append")
+expect(historyGate.accept(revision: 1), "history gate accepts equal revision snapshots")
+expect(historyGate.accept(revision: 5), "history gate accepts newer revision")
+expect(!historyGate.accept(revision: 4), "history gate rejects stale queued snapshot after clear")
+historyGate.reset()
+expect(historyGate.accept(revision: 0), "history gate resets for a new store session")
+let decodedHistoryState = try decoder.decode(
+    HistoryStateResponse.self,
+    from: Data(#"{"revision":7,"epoch":2,"entries":[{"id":"e1","createdAtUnix":1766566800,"appName":"Notes","text":"Saved once"}]}"#.utf8)
+)
+expect(decodedHistoryState.revision == 7 && decodedHistoryState.epoch == 2, "history state decodes revision and epoch")
+expect(decodedHistoryState.entries.count == 1 && decodedHistoryState.entries[0].text == "Saved once", "history state decodes entries")
+
 // MARK: - Latency diagnostics (pure local numeric records)
 
 var latencyTrace = LatencyTrace(trigger: "hands-free", releaseAt: 10.0)
@@ -922,6 +938,80 @@ expect(dictationIndicatorVisible(activeCapture: true, gesture: indicatorGesture)
 _ = indicatorGesture.handle(.optionDown(atMs: 500))
 expect(dictationIndicatorVisible(activeCapture: true, gesture: indicatorGesture), "indicator visible while stop tap pressed")
 expect(!dictationIndicatorVisible(activeCapture: true, gesture: DictationGesture()), "click/idle gesture never shows indicator even while recording")
+
+// MARK: - Global Option hotkey modifier tracker and interaction boundaries
+
+var cleanHotkey = HotkeyModifierState()
+expect(cleanHotkey.handleFlagsChanged(isOption: true, hasOtherMods: false) == .optionDown, "clean Option down emits optionDown")
+expect(cleanHotkey.optionPhysicalDown, "physical Option down tracked")
+expect(cleanHotkey.handleFlagsChanged(isOption: true, hasOtherMods: true) == .optionComboCancel, "modifier added during Option press is a chord cancel")
+expect(cleanHotkey.handleFlagsChanged(isOption: true, hasOtherMods: false) == .none, "releasing chord modifier while Option still down emits nothing")
+expect(cleanHotkey.handleFlagsChanged(isOption: false, hasOtherMods: false) == .none, "dirty Option release emits no optionUp")
+expect(!cleanHotkey.optionPhysicalDown, "dirty release clears physical Option state")
+expect(cleanHotkey.handleFlagsChanged(isOption: true, hasOtherMods: false) == .optionDown, "next clean press after chord works")
+expect(cleanHotkey.handleFlagsChanged(isOption: false, hasOtherMods: false) == .optionUp, "clean release emits optionUp")
+
+// Cmd held -> Option down -> Cmd released while Option still down must never synthesize Option down.
+var chordFirstHotkey = HotkeyModifierState()
+expect(chordFirstHotkey.handleFlagsChanged(isOption: false, hasOtherMods: true) == .otherInput, "Cmd alone is other input")
+expect(chordFirstHotkey.handleFlagsChanged(isOption: true, hasOtherMods: true) == .none, "Option pressed with Cmd held never starts dictation")
+expect(chordFirstHotkey.handleFlagsChanged(isOption: true, hasOtherMods: false) == .none, "Cmd release while Option still down must not synthesize optionDown")
+expect(chordFirstHotkey.handleFlagsChanged(isOption: false, hasOtherMods: false) == .none, "dirty Option release after chord-first press emits nothing")
+expect(chordFirstHotkey.handleFlagsChanged(isOption: true, hasOtherMods: false) == .optionDown, "fresh clean Option press works after chord-first release")
+expect(chordFirstHotkey.handleFlagsChanged(isOption: false, hasOtherMods: false) == .optionUp, "fresh clean release emits optionUp")
+
+var chordKeyHotkey = HotkeyModifierState()
+expect(chordKeyHotkey.handleFlagsChanged(isOption: true, hasOtherMods: false) == .optionDown, "clean Option down before key chord")
+expect(chordKeyHotkey.handleKeyDown() == .optionComboCancel, "non-modifier key while Option down cancels once")
+expect(chordKeyHotkey.handleKeyDown() == .none, "further keys during dirty Option press emit nothing")
+expect(chordKeyHotkey.handleFlagsChanged(isOption: false, hasOtherMods: false) == .none, "release after key chord suppressed")
+expect(chordKeyHotkey.handleKeyDown() == .otherInput, "keydown without Option is other input for pending-tap clearing")
+
+var otherInputHotkey = HotkeyModifierState()
+expect(otherInputHotkey.handleKeyDown() == .otherInput, "key outside Option is other input")
+expect(otherInputHotkey.handleOtherInput() == .otherInput, "mouse outside Option is other input")
+expect(otherInputHotkey.handleFlagsChanged(isOption: true, hasOtherMods: false) == .optionDown, "Option down after other input still starts cleanly")
+expect(otherInputHotkey.handleOtherInput() == .optionComboCancel, "mouse while Option held cancels clean press")
+expect(otherInputHotkey.handleFlagsChanged(isOption: false, hasOtherMods: false) == .none, "release after mouse chord suppressed")
+
+var escapeHotkey = HotkeyModifierState()
+expect(escapeHotkey.handleFlagsChanged(isOption: true, hasOtherMods: false) == .optionDown, "Option down before Escape")
+escapeHotkey.invalidatePressForEscape()
+expect(escapeHotkey.handleFlagsChanged(isOption: false, hasOtherMods: false) == .none, "Option release after Escape emits nothing")
+expect(escapeHotkey.handleFlagsChanged(isOption: true, hasOtherMods: false) == .optionDown, "new press after Escape still works")
+
+var interruptedHotkey = HotkeyModifierState()
+expect(interruptedHotkey.handleFlagsChanged(isOption: true, hasOtherMods: false) == .optionDown, "Option down before monitor interruption")
+interruptedHotkey.reset()
+expect(interruptedHotkey.handleFlagsChanged(isOption: false, hasOtherMods: false) == .otherInput, "reset clears physical Option tracking")
+expect(interruptedHotkey.handleFlagsChanged(isOption: true, hasOtherMods: false) == .optionDown, "clean press works after monitor interruption")
+
+// AppState interaction boundaries: click/toggle captures and busy pipelines own the session.
+let idleGesture = DictationGesture()
+expect(!shortcutGestureEventsAllowed(gesture: idleGesture, recorderRecording: true, pipelineBusy: false), "Option events ignored while click/toggle recording active")
+expect(!shortcutGestureEventsAllowed(gesture: idleGesture, recorderRecording: false, pipelineBusy: true), "Option events ignored while pipeline or worker unwind busy")
+expect(!shortcutGestureEventsAllowed(gesture: idleGesture, recorderRecording: true, pipelineBusy: true), "Option events ignored while both click capture and pipeline busy")
+expect(shortcutGestureEventsAllowed(gesture: idleGesture, recorderRecording: false, pipelineBusy: false), "Option events handled when idle")
+
+var shortcutGesture = makeGesture()
+_ = shortcutGesture.handle(.optionDown(atMs: 0))
+expect(shortcutGesture.isCapturing, "shortcut press active")
+expect(shortcutGestureEventsAllowed(gesture: shortcutGesture, recorderRecording: true, pipelineBusy: false), "active shortcut capture receives its own release/chord events despite recorder active")
+_ = shortcutGesture.handle(.optionUp(atMs: 100))
+expect(shortcutGesture.isPendingDoubleTap, "shortcut gesture pending first tap")
+expect(shortcutGestureEventsAllowed(gesture: shortcutGesture, recorderRecording: false, pipelineBusy: false), "pending shortcut tap may receive second tap")
+expect(!shortcutGestureEventsAllowed(gesture: shortcutGesture, recorderRecording: true, pipelineBusy: false), "pending shortcut tap blocked if unrelated recording becomes active")
+expect(!shortcutGestureEventsAllowed(gesture: shortcutGesture, recorderRecording: false, pipelineBusy: true), "pending shortcut tap blocked while pipeline busy")
+
+expect(canBeginCapture(recorderRecording: false, pipelineBusy: false), "capture may begin when idle")
+expect(!canBeginCapture(recorderRecording: true, pipelineBusy: false), "capture blocked while recorder already active")
+expect(!canBeginCapture(recorderRecording: false, pipelineBusy: true), "capture blocked while processing/inserting/unwinding")
+expect(!canBeginCapture(recorderRecording: true, pipelineBusy: true), "capture blocked when both busy")
+
+expect(escapeShouldCancelCapture(recorderRecording: true, pipelineBusy: false), "Escape cancels click/toggle recording")
+expect(escapeShouldCancelCapture(recorderRecording: false, pipelineBusy: true), "Escape cancels busy processing/inserting pipeline")
+expect(escapeShouldCancelCapture(recorderRecording: true, pipelineBusy: true), "Escape cancels when both")
+expect(!escapeShouldCancelCapture(recorderRecording: false, pipelineBusy: false), "Escape idle does nothing")
 
 // MARK: - Indicator envelope and delayed shoulder sampler
 

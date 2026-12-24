@@ -280,3 +280,30 @@ enum DictationClock {
 func dictationIndicatorVisible(activeCapture: Bool, gesture: DictationGesture) -> Bool {
     activeCapture && gesture.indicatorAllowed
 }
+
+/// Shortcut events may advance the gesture only when no unrelated click/toggle recording owns
+/// the microphone and no transcription/render/delivery pipeline (or its worker unwind) is active.
+/// A shortcut gesture already in progress (pressed or locked hands-free) always receives its own
+/// events so release/Escape/chords can finish or cancel it.
+func shortcutGestureEventsAllowed(
+    gesture: DictationGesture,
+    recorderRecording: Bool,
+    pipelineBusy: Bool
+) -> Bool {
+    if gesture.isCapturing { return true }
+    if pipelineBusy || recorderRecording { return false }
+    return true
+}
+
+/// Starting a capture requires the microphone to be free and no in-flight pipeline or worker
+/// unwind to protect. This prevents Option chords or click actions from replacing the session
+/// that owns an in-flight transcript.
+func canBeginCapture(recorderRecording: Bool, pipelineBusy: Bool) -> Bool {
+    !recorderRecording && !pipelineBusy
+}
+
+/// Escape must cancel click-started recordings and busy processing/delivery pipelines too, not
+/// just shortcut-held captures.
+func escapeShouldCancelCapture(recorderRecording: Bool, pipelineBusy: Bool) -> Bool {
+    recorderRecording || pipelineBusy
+}

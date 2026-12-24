@@ -123,9 +123,19 @@ final class HewnBridge: @unchecked Sendable {
         try invoke("list_history")
     }
 
-    func appendHistory(text: String, appName: String?) throws -> [HistoryEntry] {
-        struct Args: Encodable { let text: String; let appName: String? }
-        return try invoke("append_history", argsData: encodeJSON(Args(text: text, appName: appName)))
+    func historyEpoch() throws -> UInt64 {
+        struct Out: Decodable { let epoch: UInt64 }
+        let out: Out = try invoke("history_epoch")
+        return out.epoch
+    }
+
+    func historyState() throws -> HistoryStateResponse {
+        try invoke("history_state")
+    }
+
+    func appendHistory(text: String, appName: String?, epoch: UInt64? = nil) throws -> [HistoryEntry] {
+        struct Args: Encodable { let text: String; let appName: String?; let epoch: UInt64? }
+        return try invoke("append_history", argsData: encodeJSON(Args(text: text, appName: appName, epoch: epoch)))
     }
 
     func clearHistory() throws -> [HistoryEntry] {

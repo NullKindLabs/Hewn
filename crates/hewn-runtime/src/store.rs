@@ -295,8 +295,18 @@ pub fn load_history_with_settings(
     settings: &AppSettings,
     now: u64,
 ) -> Result<Vec<HistoryEntry>, StoreError> {
+    Ok(load_history_with_settings_report(paths, settings, now)?.0)
+}
+
+/// Same as `load_history_with_settings`, also reporting whether the on-disk file was rewritten
+/// (pruned or truncated). Used by the FFI to advance the ordered history revision.
+pub fn load_history_with_settings_report(
+    paths: &HewnPaths,
+    settings: &AppSettings,
+    now: u64,
+) -> Result<(Vec<HistoryEntry>, bool), StoreError> {
     if !settings.save_history {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     }
     let raw = read_history_entries(paths)?;
     let before = raw.len();
@@ -305,14 +315,15 @@ pub fn load_history_with_settings(
     if kept.len() > HISTORY_MAX_ENTRIES {
         kept.truncate(HISTORY_MAX_ENTRIES);
     }
-    if kept.len() != before {
+    let changed = kept.len() != before;
+    if changed {
         if kept.is_empty() {
             delete_history(paths)?;
         } else {
             save_history(paths, kept.clone())?;
         }
     }
-    Ok(kept)
+    Ok((kept, changed))
 }
 
 /// Persist history entries (max 200, newest first). No audio is ever stored here.
@@ -374,18 +385,27 @@ pub fn append_history_entry(
 
 /// Delete one entry explicitly. Removes the file when the last entry is deleted.
 pub fn delete_history_entry(paths: &HewnPaths, id: &str) -> Result<Vec<HistoryEntry>, StoreError> {
+    Ok(delete_history_entry_report(paths, id)?.0)
+}
+
+/// Same as `delete_history_entry`, also reporting whether the stored history changed.
+pub fn delete_history_entry_report(
+    paths: &HewnPaths,
+    id: &str,
+) -> Result<(Vec<HistoryEntry>, bool), StoreError> {
     let mut entries = read_history_entries(paths)?;
     let before = entries.len();
     entries.retain(|entry| entry.id != id);
     sort_history_newest_first(&mut entries);
-    if entries.len() != before {
+    let changed = entries.len() != before;
+    if changed {
         if entries.is_empty() {
             delete_history(paths)?;
         } else {
             save_history(paths, entries.clone())?;
         }
     }
-    Ok(entries)
+    Ok((entries, changed))
 }
 
 /// Prune history according to the persisted retention policy without touching KeepAll records.
