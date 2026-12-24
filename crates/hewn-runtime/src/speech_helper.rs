@@ -1,6 +1,6 @@
 //! Optional warm local speech helper prototype.
 //!
-//! Disabled by default through `AppSettings.warm_speech_helper`. The helper is a separate
+//! Enabled by default through `AppSettings.warm_speech_helper`. The helper is a separate
 //! child process launched through the same OS network-denial wrapper as `whisper-cli`, with
 //! cleared environment, private stdin/stdout pipes and no listening port. It loads the same
 //! pinned whisper.cpp model once and handles one active request at a time using fresh

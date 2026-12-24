@@ -34,7 +34,7 @@ Model packs and weights are **not** release assets and never go inside app insta
 5. Real microphone and TextEdit/Windows/Linux insertion checks including focus theft, secure fields, clipboard contention, delayed paste, cancellation during inference and memory exhaustion; hands-free double-tap boundaries/chords and History consent/retention/delete flows.
 6. Developer ID signing, hardened runtime, notarization, stable bundle id and permission persistence across upgrades (macOS); Authenticode and installer gates (Windows); X11/GNOME Wayland/KDE Wayland matrix (Linux).
 7. Speech-quality pilot gates for all five languages and both script switches; mixed-script modes stay experimental until they pass.
-8. Apple silicon latency benchmark evidence before enabling the warm helper by default: 30% lower warm median release-to-paste on 2–5 s speech with no p95 regression, output parity and passing resource/isolation/reliability checks. The helper and opt-in numeric diagnostics remain off by default until then.
+8. Apple silicon latency benchmark evidence for the default warm helper: 30% lower warm median release-to-paste on 2–5 s speech with no p95 regression, output parity and passing resource/isolation/reliability checks. The helper and opt-in numeric diagnostics remain off by default until then.
 
 ## Current artifact status
 

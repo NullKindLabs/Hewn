@@ -123,7 +123,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Warm speech helper (experimental)")
                             .font(.system(size: 13.5, weight: .semibold))
-                        Text("Keeps the local speech model loaded between dictations to reduce release-to-text time. Off by default pending benchmark validation; uses the same pinned whisper.cpp build and weights and falls back once to whisper-cli on failure.")
+                        Text("Keeps the local speech model loaded between dictations to reduce release-to-text time. On by default. It uses the same pinned whisper.cpp build and weights and falls back once to whisper-cli on failure.")
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)

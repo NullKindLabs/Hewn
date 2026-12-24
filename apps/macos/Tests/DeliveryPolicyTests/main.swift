@@ -723,14 +723,14 @@ do {
         AppSettings.self,
         from: Data(#"{"schemaVersion":1,"theme":"dark","onboardingComplete":true,"rewriteEnabled":false,"saveHistory":false,"shortcut":"Option"}"#.utf8)
     )
-    expect(!legacyLatency.warmSpeechHelper, "legacy settings keep warm speech helper off by default")
+    expect(legacyLatency.warmSpeechHelper, "legacy settings enable the warm speech helper by default")
     expect(!legacyLatency.latencyDiagnostics, "legacy settings keep latency diagnostics off by default")
     var enabledLatency = legacyLatency
-    enabledLatency.warmSpeechHelper = true
+    enabledLatency.warmSpeechHelper = false
     enabledLatency.latencyDiagnostics = true
     let roundtrip = try decoder.decode(AppSettings.self, from: try encoder.encode(enabledLatency))
-    expect(roundtrip.warmSpeechHelper && roundtrip.latencyDiagnostics, "diagnostics/helper settings roundtrip")
-    expect(!AppSettings.default.warmSpeechHelper && !AppSettings.default.latencyDiagnostics, "helpers and diagnostics default off")
+    expect(!roundtrip.warmSpeechHelper && roundtrip.latencyDiagnostics, "diagnostics/helper settings roundtrip")
+    expect(AppSettings.default.warmSpeechHelper && !AppSettings.default.latencyDiagnostics, "helper defaults on and diagnostics default off")
 } catch {
     expect(false, "latency settings decode tests did not throw", "\(error)")
 }

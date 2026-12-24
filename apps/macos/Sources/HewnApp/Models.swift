@@ -160,7 +160,7 @@ struct AppSettings: Codable, Equatable, Sendable {
     var shortcut: String
     var accent: AccentPreference = .graphite
     var historyRetention: HistoryRetention? = nil
-    var warmSpeechHelper: Bool = false
+    var warmSpeechHelper: Bool = true
     var latencyDiagnostics: Bool = false
 
     static let `default` = AppSettings(
@@ -172,7 +172,7 @@ struct AppSettings: Codable, Equatable, Sendable {
         shortcut: "Option",
         accent: .graphite,
         historyRetention: nil,
-        warmSpeechHelper: false,
+        warmSpeechHelper: true,
         latencyDiagnostics: false
     )
 
@@ -192,7 +192,7 @@ struct AppSettings: Codable, Equatable, Sendable {
         shortcut: String,
         accent: AccentPreference = .graphite,
         historyRetention: HistoryRetention? = nil,
-        warmSpeechHelper: Bool = false,
+        warmSpeechHelper: Bool = true,
         latencyDiagnostics: Bool = false
     ) {
         self.schemaVersion = schemaVersion
@@ -222,7 +222,7 @@ struct AppSettings: Codable, Equatable, Sendable {
         shortcut = try container.decodeIfPresent(String.self, forKey: .shortcut) ?? "Option"
         accent = try container.decodeIfPresent(AccentPreference.self, forKey: .accent) ?? .graphite
         historyRetention = try container.decodeIfPresent(HistoryRetention.self, forKey: .historyRetention)
-        warmSpeechHelper = try container.decodeIfPresent(Bool.self, forKey: .warmSpeechHelper) ?? false
+        warmSpeechHelper = try container.decodeIfPresent(Bool.self, forKey: .warmSpeechHelper) ?? true
         latencyDiagnostics = try container.decodeIfPresent(Bool.self, forKey: .latencyDiagnostics) ?? false
     }
 }
