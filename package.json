@@ -2,7 +2,7 @@
   "name": "hewn",
   "private": true,
   "version": "0.1.0",
-  "description": "Hewn — local-first offline dictation (NullKind Labs)",
+  "description": "Afterquill — local-first offline dictation (NullKind Labs)",
   "workspaces": [
     "apps/desktop"
   ],

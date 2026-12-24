@@ -803,6 +803,7 @@ pub fn transcribe_speech(
         Err(WorkerError::Cancelled) => Err(WorkerError::Cancelled),
         Err(error @ WorkerError::Isolation(_)) => Err(error),
         Err(WorkerError::NotAvailable(_)) => {
+            let _ = manager.release();
             if cancel.load(Ordering::SeqCst) {
                 return Err(WorkerError::Cancelled);
             }

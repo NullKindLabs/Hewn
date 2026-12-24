@@ -991,9 +991,14 @@ final class AppState: ObservableObject {
         bridge?.cancelWorker()
         audioLevel = 0
         indicatorSampler.reset()
-        if activeSession?.stage == .recording {
+        let hadRecordingSession = activeSession?.stage == .recording
+        if hadRecordingSession {
             activeSession = nil
             currentSessionId = nil
+        } else {
+            // Capture could not start (for example missing permission/model): do not leave a
+            // first-tap window armed that could latch a later tap with no active capture.
+            _ = gesture.handle(.reset)
         }
         processingActive.withLock { $0 = false }
         refreshIndicatorVisibility()
@@ -1058,6 +1063,7 @@ final class AppState: ObservableObject {
         processingActive.withLock { $0 = false }
         stopCaptureWatchdog()
         recorder.cancel()
+        bridge?.cancelWorker()
         audioLevel = 0
         indicatorSampler.reset()
         activeSession?.stage = .error

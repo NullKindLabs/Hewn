@@ -210,12 +210,12 @@ struct HistoryView: View {
                         }
                     }
                     .controlSize(.small)
-                    .accessibilityLabel(expanded ? "Collapse transcript" : "Read full transcript")
+                    .accessibilityLabel(Text(expanded ? "Collapse transcript" : "Read full transcript"))
                     Button("Copy") {
                         state.copyTextExplicit(entry.text)
                     }
                     .controlSize(.small)
-                    .accessibilityLabel("Copy transcript from \(appLabel)")
+                    .accessibilityLabel(Text("Copy transcript from \(appLabel)"))
                     Button(role: .destructive) {
                         expandedIds.remove(entry.id)
                         state.deleteHistoryEntry(entry.id)
@@ -224,7 +224,7 @@ struct HistoryView: View {
                     }
                     .controlSize(.small)
                     .help("Delete this saved transcript")
-                    .accessibilityLabel("Delete transcript from \(appLabel)")
+                    .accessibilityLabel(Text("Delete transcript from \(appLabel)"))
                 }
             }
         }

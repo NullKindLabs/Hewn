@@ -366,7 +366,7 @@ struct SettingsView: View {
 
                     HStack(spacing: 14) {
                         ForEach(AccentPreference.allCases) { accent in
-                            let palette = accent.palette(isDark: state.effectiveColorScheme == .dark)
+                            let palette = accent.palette(isDark: (state.effectiveColorScheme ?? .dark) == .dark)
                             HStack(spacing: 6) {
                                 Circle()
                                     .fill(palette.primaryFill)
