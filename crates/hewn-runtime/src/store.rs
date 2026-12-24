@@ -476,13 +476,40 @@ mod tests {
         let paths = temp_root("appsettings");
         let defaults = load_app_settings(&paths).unwrap();
         assert_eq!(defaults.theme, hewn_core::prefs::ThemePreference::Dark);
+        assert_eq!(defaults.accent, hewn_core::prefs::AccentPreference::Graphite);
         assert!(!defaults.onboarding_complete);
         assert!(!defaults.save_history);
         let mut s = defaults.clone();
         s.theme = hewn_core::prefs::ThemePreference::System;
+        s.accent = hewn_core::prefs::AccentPreference::Petrol;
         s.onboarding_complete = true;
         save_app_settings(&paths, &s).unwrap();
         assert_eq!(load_app_settings(&paths).unwrap(), s);
+        let raw = std::fs::read_to_string(paths.app_settings_file()).unwrap();
+        assert!(raw.contains("\"accent\": \"petrol\""), "{raw}");
+        let _ = std::fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn legacy_app_settings_without_accent_loads_graphite_without_rewriting() {
+        let paths = temp_root("legacy-accent");
+        paths.ensure().unwrap();
+        std::fs::write(
+            paths.app_settings_file(),
+            r#"{"schemaVersion":1,"theme":"light","onboardingComplete":true,"rewriteEnabled":true,"saveHistory":false,"shortcut":"Option"}"#,
+        )
+        .unwrap();
+        let loaded = load_app_settings(&paths).unwrap();
+        assert_eq!(loaded.accent, hewn_core::prefs::AccentPreference::Graphite);
+        assert!(loaded.onboarding_complete);
+        assert!(loaded.rewrite_enabled);
+        // Loading must not mutate the persisted file; the next explicit save adds the field.
+        let raw = std::fs::read_to_string(paths.app_settings_file()).unwrap();
+        assert!(!raw.contains("\"accent\""), "{raw}");
+        let mut next = loaded.clone();
+        next.accent = hewn_core::prefs::AccentPreference::Purple;
+        save_app_settings(&paths, &next).unwrap();
+        assert_eq!(load_app_settings(&paths).unwrap().accent, hewn_core::prefs::AccentPreference::Purple);
         let _ = std::fs::remove_dir_all(&paths.root);
     }
 }

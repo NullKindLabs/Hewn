@@ -1,6 +1,77 @@
 import AppKit
 import SwiftUI
 
+struct AccentPalette: Equatable, Sendable {
+    let primaryFill: Color
+    let primaryLabel: Color
+    let wave: Color
+}
+
+extension AccentPreference {
+    /// Prototype colors from the approved design. The recording indicator wave is the same in
+    /// Light and Dark; the primary button fill/label adapt to appearance.
+    func palette(isDark: Bool) -> AccentPalette {
+        switch self {
+        case .graphite:
+            let wave = Color(red: 0.945, green: 0.953, blue: 0.965) // #F1F3F6
+            if isDark {
+                return AccentPalette(
+                    primaryFill: wave,
+                    primaryLabel: Color(red: 0.067, green: 0.071, blue: 0.086), // #111216
+                    wave: wave
+                )
+            }
+            return AccentPalette(
+                primaryFill: Color(red: 0.098, green: 0.106, blue: 0.125), // #191B20
+                primaryLabel: .white,
+                wave: wave
+            )
+        case .petrol:
+            let wave = Color(red: 0.565, green: 0.863, blue: 0.851) // #90DCD9
+            if isDark {
+                return AccentPalette(
+                    primaryFill: wave,
+                    primaryLabel: Color(red: 0.035, green: 0.169, blue: 0.176), // #092B2D
+                    wave: wave
+                )
+            }
+            return AccentPalette(
+                primaryFill: Color(red: 0.031, green: 0.388, blue: 0.420), // #08636B
+                primaryLabel: .white,
+                wave: wave
+            )
+        case .purple:
+            let wave = Color(red: 0.725, green: 0.780, blue: 1.0) // #B9C7FF
+            if isDark {
+                return AccentPalette(
+                    primaryFill: wave,
+                    primaryLabel: Color(red: 0.090, green: 0.098, blue: 0.216), // #171937
+                    wave: wave
+                )
+            }
+            return AccentPalette(
+                primaryFill: Color(red: 0.227, green: 0.196, blue: 0.510), // #3A3282
+                primaryLabel: .white,
+                wave: wave
+            )
+        }
+    }
+
+    /// Indicator wave is independent of Light/Dark.
+    var indicatorWave: Color { palette(isDark: true).wave }
+}
+
+private struct HewnAccentKey: EnvironmentKey {
+    static let defaultValue: AccentPreference = .graphite
+}
+
+extension EnvironmentValues {
+    var hewnAccent: AccentPreference {
+        get { self[HewnAccentKey.self] }
+        set { self[HewnAccentKey.self] = newValue }
+    }
+}
+
 enum HewnPalette {
     /// Solid right-hand workspace background: deep black/charcoal in Dark, soft off-white in Light.
     static func contentBackground(isDark: Bool) -> Color {
@@ -149,6 +220,108 @@ struct KeyCap: View {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.20), lineWidth: 0.75)
             )
+    }
+}
+
+private struct HewnPrimaryMetrics {
+    let fontSize: CGFloat
+    let horizontalPadding: CGFloat
+    let verticalPadding: CGFloat
+}
+
+private struct HewnPrimaryButtonStyle: ButtonStyle {
+    let fill: Color
+    let label: Color
+    let metrics: HewnPrimaryMetrics
+    let isFocused: Bool
+    let isEnabled: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: metrics.fontSize, weight: .semibold))
+            .multilineTextAlignment(.center)
+            .foregroundStyle(label)
+            .padding(.horizontal, metrics.horizontalPadding)
+            .padding(.vertical, metrics.verticalPadding)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(fill)
+                    .brightness(configuration.isPressed ? -0.12 : 0)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.black.opacity(0.10), lineWidth: 0.75)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3)
+                    .padding(-4)
+                    .opacity(isFocused ? 1 : 0)
+                    .allowsHitTesting(false)
+            )
+            .opacity(isEnabled ? 1 : 0.45)
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+}
+
+/// Shared principal action button. Uses the persisted Graphite/Petrol/Purple accent
+/// independently of Light/Dark while keeping native Button keyboard activation, focus,
+/// disabled state and accessibility semantics. Secondary and destructive controls stay native.
+struct HewnPrimaryButton: View {
+    let title: String
+    let shortcut: KeyboardShortcut?
+    let action: () -> Void
+
+    @Environment(\.hewnAccent) private var accent
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.controlSize) private var controlSize
+    @Environment(\.controlActiveState) private var controlActiveState
+    @FocusState private var isFocused: Bool
+
+    init(_ title: String, shortcut: KeyboardShortcut? = nil, action: @escaping () -> Void) {
+        self.title = title
+        self.shortcut = shortcut
+        self.action = action
+    }
+
+    @ViewBuilder
+    var body: some View {
+        if let shortcut {
+            button.keyboardShortcut(shortcut)
+        } else {
+            button
+        }
+    }
+
+    private var button: some View {
+        let palette = accent.palette(isDark: colorScheme == .dark)
+        return Button(title, action: action)
+            .buttonStyle(
+                HewnPrimaryButtonStyle(
+                    fill: palette.primaryFill,
+                    label: palette.primaryLabel,
+                    metrics: metrics,
+                    isFocused: isFocused && controlActiveState == .key,
+                    isEnabled: isEnabled
+                )
+            )
+            .focused($isFocused)
+    }
+
+    private var metrics: HewnPrimaryMetrics {
+        switch controlSize {
+        case .mini:
+            return HewnPrimaryMetrics(fontSize: 11, horizontalPadding: 8, verticalPadding: 3.5)
+        case .small:
+            return HewnPrimaryMetrics(fontSize: 12, horizontalPadding: 10, verticalPadding: 4)
+        case .large:
+            return HewnPrimaryMetrics(fontSize: 14, horizontalPadding: 16, verticalPadding: 8)
+        case .regular:
+            return HewnPrimaryMetrics(fontSize: 13, horizontalPadding: 13, verticalPadding: 6)
+        @unknown default:
+            return HewnPrimaryMetrics(fontSize: 13, horizontalPadding: 13, verticalPadding: 6)
+        }
     }
 }
 

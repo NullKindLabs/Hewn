@@ -312,6 +312,33 @@ do {
     expect(false, "model JSON decode tests did not throw", "\(error)")
 }
 
+// MARK: - Accent preference decode/compat
+
+do {
+    let legacy = try decoder.decode(
+        AppSettings.self,
+        from: Data(#"{"schemaVersion":1,"theme":"light","onboardingComplete":true,"rewriteEnabled":false,"saveHistory":false,"shortcut":"Option"}"#.utf8)
+    )
+    expect(legacy.accent == .graphite, "legacy AppSettings without accent defaults to Graphite")
+    expect(legacy.theme == .light && legacy.onboardingComplete, "legacy AppSettings keeps existing fields")
+
+    for accent in AccentPreference.allCases {
+        var settings = AppSettings.default
+        settings.accent = accent
+        let encoded = try encoder.encode(settings)
+        let decoded = try decoder.decode(AppSettings.self, from: encoded)
+        expect(decoded.accent == accent, "AppSettings roundtrips accent \(accent.rawValue)")
+    }
+    let explicit = try decoder.decode(
+        AppSettings.self,
+        from: Data(#"{"schemaVersion":1,"theme":"dark","onboardingComplete":false,"rewriteEnabled":false,"saveHistory":false,"shortcut":"Option","accent":"petrol"}"#.utf8)
+    )
+    expect(explicit.accent == .petrol, "AppSettings decodes explicit petrol accent")
+    expect(AccentPreference.allCases == [.graphite, .petrol, .purple], "accent picker exposes exactly Graphite, Petrol, Purple")
+} catch {
+    expect(false, "AppSettings accent decode tests did not throw", "\(error)")
+}
+
 // MARK: - Languages redesign: mutual-exclusion transitions
 
 var basePrefs = GlobalPreferences.default

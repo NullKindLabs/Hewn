@@ -234,12 +234,24 @@ pub enum ThemePreference {
     Dark,
 }
 
+/// Primary button and recording-indicator accent. Independent of Light/Dark appearance;
+/// standard system controls keep the user's macOS accent until Hewn replaces them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AccentPreference {
+    #[default]
+    Graphite,
+    Petrol,
+    Purple,
+}
+
 /// Local app state that is not part of the dictation preference record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
     pub schema_version: u32,
     pub theme: ThemePreference,
+    pub accent: AccentPreference,
     pub onboarding_complete: bool,
     /// Optional local rewrite before insertion. Off until a rewrite model is installed and chosen.
     pub rewrite_enabled: bool,
@@ -255,6 +267,7 @@ impl Default for AppSettings {
         Self {
             schema_version: CURRENT_APP_SETTINGS_SCHEMA,
             theme: ThemePreference::Dark,
+            accent: AccentPreference::Graphite,
             onboarding_complete: false,
             rewrite_enabled: false,
             save_history: false,
@@ -309,6 +322,36 @@ mod tests {
         // Global itself is never mutated by resolution.
         assert_eq!(global.spoken_language, SpokenLanguage::Hi);
         assert_eq!(global.kn_script, ScriptPreference::Native);
+    }
+
+    #[test]
+    fn app_settings_defaults_to_graphite_accent_and_old_json_still_decodes() {
+        let defaults = AppSettings::default();
+        assert_eq!(defaults.accent, AccentPreference::Graphite);
+        let legacy: AppSettings = serde_json::from_str(
+            r#"{"schemaVersion":1,"theme":"light","onboardingComplete":true,"rewriteEnabled":false,"saveHistory":false,"shortcut":"Option"}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.accent, AccentPreference::Graphite);
+        assert_eq!(legacy.theme, ThemePreference::Light);
+        assert!(legacy.onboarding_complete);
+    }
+
+    #[test]
+    fn accent_serializes_lowercase_and_roundtrips_all_three_values() {
+        for (accent, wire) in [
+            (AccentPreference::Graphite, "graphite"),
+            (AccentPreference::Petrol, "petrol"),
+            (AccentPreference::Purple, "purple"),
+        ] {
+            let mut settings = AppSettings::default();
+            settings.accent = accent;
+            let json = serde_json::to_string(&settings).unwrap();
+            assert!(json.contains(&format!("\"accent\":\"{wire}\"")), "{json}");
+            let decoded: AppSettings = serde_json::from_str(&json).unwrap();
+            assert_eq!(decoded.accent, accent);
+            assert_eq!(decoded, settings);
+        }
     }
 
     #[test]

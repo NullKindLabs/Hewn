@@ -75,10 +75,9 @@ struct DictationView: View {
                     .buttonStyle(.borderedProminent)
                     .tint(.red)
                 } else {
-                    Button("Start dictation") {
+                    HewnPrimaryButton("Start dictation") {
                         state.startDictation(triggerMode: "toggle")
                     }
-                    .buttonStyle(.borderedProminent)
                 }
             }
         }

@@ -79,16 +79,14 @@ struct SetupView: View {
                 }
                 Spacer()
                 if step < steps.count - 1 {
-                    Button(step == 0 ? "Set up Hewn" : "Continue") {
+                    HewnPrimaryButton(step == 0 ? "Set up Hewn" : "Continue") {
                         step += 1
                     }
-                    .buttonStyle(.borderedProminent)
                     .controlSize(.large)
                 } else {
-                    Button("Open Hewn") {
+                    HewnPrimaryButton("Open Hewn") {
                         state.completeOnboarding()
                     }
-                    .buttonStyle(.borderedProminent)
                     .controlSize(.large)
                 }
             }
@@ -115,8 +113,7 @@ struct SetupView: View {
                     .fixedSize(horizontal: false, vertical: true)
 
                 HStack(spacing: 12) {
-                    Button("Set up Hewn") { step = 1 }
-                        .buttonStyle(.borderedProminent)
+                    HewnPrimaryButton("Set up Hewn") { step = 1 }
                         .controlSize(.large)
                     Button("I'll set it up later") { state.completeOnboarding() }
                         .buttonStyle(.plain)
@@ -232,8 +229,7 @@ struct SetupView: View {
 
                     HStack(spacing: 10) {
                         if let primaryTitle {
-                            Button(primaryTitle, action: primaryAction)
-                                .buttonStyle(.borderedProminent)
+                            HewnPrimaryButton(primaryTitle, action: primaryAction)
                                 .controlSize(.small)
                         }
                         Button("Open System Settings", action: settingsAction)

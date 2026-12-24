@@ -70,10 +70,9 @@ struct SettingsView: View {
                     if state.hotkeyActive {
                         StatusBadge(text: "Active", tone: .ok)
                     } else {
-                        Button("Enable Option shortcut") {
+                        HewnPrimaryButton("Enable Option shortcut") {
                             state.enableOptionShortcut()
                         }
-                        .buttonStyle(.borderedProminent)
                         .controlSize(.small)
                     }
                 }
@@ -321,6 +320,47 @@ struct SettingsView: View {
 
             GlassCard {
                 VStack(alignment: .leading, spacing: 12) {
+                    Text("Primary accent")
+                        .font(.system(size: 14, weight: .semibold))
+                    Text("Colors primary action buttons and the recording indicator. Independent of Light and Dark; standard controls keep your macOS accent.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Picker("Primary accent", selection: Binding(
+                        get: { state.appSettings.accent },
+                        set: { state.setAccent($0) }
+                    )) {
+                        ForEach(AccentPreference.allCases) { accent in
+                            Text(accent.displayName).tag(accent)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(maxWidth: 360)
+
+                    HStack(spacing: 14) {
+                        ForEach(AccentPreference.allCases) { accent in
+                            let palette = accent.palette(isDark: state.effectiveColorScheme == .dark)
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(palette.primaryFill)
+                                    .frame(width: 12, height: 12)
+                                Circle()
+                                    .fill(accent.indicatorWave)
+                                    .frame(width: 12, height: 12)
+                                Text(accent.displayName)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(state.appSettings.accent == accent ? .primary : .secondary)
+                            }
+                        }
+                    }
+                    .accessibilityHidden(true)
+                }
+            }
+
+            GlassCard {
+                VStack(alignment: .leading, spacing: 12) {
                     Text("Window glass theme")
                         .font(.system(size: 14, weight: .semibold))
 
@@ -509,8 +549,7 @@ struct ModelCardView: View {
                 } else {
                     HStack(spacing: 8) {
                         if installed == nil {
-                            Button("Download", action: onDownload)
-                                .buttonStyle(.borderedProminent)
+                            HewnPrimaryButton("Download", action: onDownload)
                                 .controlSize(.small)
                                 .disabled(busy)
                             Button("Import local file…", action: onImport)

@@ -187,6 +187,7 @@ struct RootView: View {
         }
         .background(Color.clear)
         .ignoresSafeArea(.container, edges: .top)
+        .environment(\.hewnAccent, state.appSettings.accent)
         .preferredColorScheme(state.effectiveColorScheme)
         .animation(state.effectiveReduceMotion ? nil : .easeOut(duration: 0.18), value: state.toast)
     }

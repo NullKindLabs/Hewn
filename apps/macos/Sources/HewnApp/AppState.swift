@@ -346,6 +346,22 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Applies immediately across primary buttons and the held indicator; persists locally.
+    func setAccent(_ accent: AccentPreference) {
+        guard appSettings.accent != accent else { return }
+        let previous = appSettings
+        var next = appSettings
+        next.accent = accent
+        appSettings = next
+        guard let bridge else { return }
+        do {
+            appSettings = try bridge.saveAppSettings(next)
+        } catch {
+            appSettings = previous
+            showToast("Could not save accent", detail: error.localizedDescription, tone: .error)
+        }
+    }
+
     func setAppOverride(_ ov: AppOverride) {
         guard let bridge else { return }
         do {

@@ -82,6 +82,22 @@ enum ThemePreference: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+enum AccentPreference: String, Codable, CaseIterable, Identifiable, Sendable {
+    case graphite
+    case petrol
+    case purple
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .graphite: return "Graphite"
+        case .petrol: return "Petrol"
+        case .purple: return "Purple"
+        }
+    }
+}
+
 struct GlobalPreferences: Codable, Equatable, Sendable {
     var schemaVersion: Int
     var spokenLanguage: SpokenLanguage
@@ -128,6 +144,7 @@ struct AppSettings: Codable, Equatable, Sendable {
     var rewriteEnabled: Bool
     var saveHistory: Bool
     var shortcut: String
+    var accent: AccentPreference = .graphite
 
     static let `default` = AppSettings(
         schemaVersion: 1,
@@ -135,8 +152,42 @@ struct AppSettings: Codable, Equatable, Sendable {
         onboardingComplete: false,
         rewriteEnabled: false,
         saveHistory: false,
-        shortcut: "Option"
+        shortcut: "Option",
+        accent: .graphite
     )
+
+    init(
+        schemaVersion: Int,
+        theme: ThemePreference,
+        onboardingComplete: Bool,
+        rewriteEnabled: Bool,
+        saveHistory: Bool,
+        shortcut: String,
+        accent: AccentPreference = .graphite
+    ) {
+        self.schemaVersion = schemaVersion
+        self.theme = theme
+        self.onboardingComplete = onboardingComplete
+        self.rewriteEnabled = rewriteEnabled
+        self.saveHistory = saveHistory
+        self.shortcut = shortcut
+        self.accent = accent
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion, theme, onboardingComplete, rewriteEnabled, saveHistory, shortcut, accent
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+        theme = try container.decodeIfPresent(ThemePreference.self, forKey: .theme) ?? .dark
+        onboardingComplete = try container.decodeIfPresent(Bool.self, forKey: .onboardingComplete) ?? false
+        rewriteEnabled = try container.decodeIfPresent(Bool.self, forKey: .rewriteEnabled) ?? false
+        saveHistory = try container.decodeIfPresent(Bool.self, forKey: .saveHistory) ?? false
+        shortcut = try container.decodeIfPresent(String.self, forKey: .shortcut) ?? "Option"
+        accent = try container.decodeIfPresent(AccentPreference.self, forKey: .accent) ?? .graphite
+    }
 }
 
 struct GlossaryEntry: Codable, Equatable, Identifiable, Sendable {

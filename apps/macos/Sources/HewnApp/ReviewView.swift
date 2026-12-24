@@ -147,11 +147,9 @@ struct ReviewView: View {
                         state.copyTextExplicit(activeText)
                     }
 
-                    Button("Insert") {
+                    HewnPrimaryButton("Insert", shortcut: KeyboardShortcut(.return, modifiers: .command)) {
                         state.commitReviewText(activeText, copyOnly: false)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.return, modifiers: .command)
                 }
                 .padding(.horizontal, 28)
                 .padding(.vertical, 14)
@@ -226,10 +224,9 @@ struct ReviewView: View {
                     Text("Generate an optional polished draft on this Mac. Rewrites always require explicit approval before insertion.")
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
-                    Button("Run local rewrite") {
+                    HewnPrimaryButton("Run local rewrite") {
                         state.requestRewriteForSession()
                     }
-                    .buttonStyle(.borderedProminent)
                 } else {
                     Text("Optional rewrite model not installed.")
                         .font(.system(size: 13, weight: .semibold))
