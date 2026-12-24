@@ -156,7 +156,7 @@ Keep protected release credentials out of pull-request jobs. Mount the actual DM
 
 ## Product name
 
-Use **Afterquill** with the approved quill-A mark in app copy, installer display names, icons and release notes. The repository URL (`NullKindLabs/Hewn`), bundle ID (`dev.nullkind.hewn`), local data paths and internal crate names remain unchanged for compatibility. Domain and trademark availability for Afterquill are unverified.
+Use **Afterquill** with the approved quill-A mark in app copy, installer display names, icons and release notes. The repository path is now `NullKindLabs/afterquill` (old `NullKindLabs/Hewn` links redirect); bundle ID (`dev.nullkind.hewn`), local data paths and internal crate names remain unchanged for compatibility. Domain and trademark availability for Afterquill are unverified.
 
 ## Independent review of the earlier draft
 

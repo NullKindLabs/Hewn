@@ -1,6 +1,6 @@
 # Afterquill verification record
 
-> **Product name:** the app is now **Afterquill** with the approved quill-A mark. Stable internal identifiers, crate names, bundle ID `dev.nullkind.hewn`, local data folder, stored preferences/history/models and repository URL (`NullKindLabs/Hewn`) are preserved. Older entries below are historical pre-Afterquill records from macOS runs and are clearly separated from the current Linux authoring-host verification; they do not validate the new features in this branch.
+> **Product name:** the app is now **Afterquill** with the approved quill-A mark. Stable internal identifiers, crate names, bundle ID `dev.nullkind.hewn`, local data folder, stored preferences/history/models are preserved; the repository path is now `NullKindLabs/afterquill` (old `NullKindLabs/Hewn` links redirect). Older entries below are historical pre-Afterquill records from macOS runs and are clearly separated from the current Linux authoring-host verification; they do not validate the new features in this branch.
 
 ## Current pass — Afterquill preview implementation (Linux authoring host)
 
