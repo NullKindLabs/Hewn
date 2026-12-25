@@ -14,13 +14,14 @@ enum DeliveryRoute: Equatable, Sendable {
 /// - Failed renders / render errors never yank the user into Afterquill; copy the transcript and
 ///   leave the overlay non-activating.
 /// - An explicit local rewrite opens Review only in Plain mode. Translate to English and
-///   Hinglish always deliver directly (no automatic Review hijacking).
+///   Hinglish default to direct delivery (no automatic Review hijacking).
 /// - Clean renders and warning-only `needsReview` renders deliver directly at the cursor.
 /// - Unknown statuses fall back to direct delivery with a warning hint.
 func decideDeliveryRoute(
     wantsRewrite: Bool,
     renderResult: RenderResult,
-    outputMode: OutputMode = .plain
+    outputMode: OutputMode = .plain,
+    reviewBeforeInsert: Bool = false
 ) -> DeliveryRoute {
     if renderResult.status == "failed" || !renderResult.errors.isEmpty {
         let reason = renderResult.errors.first?.message
@@ -30,6 +31,7 @@ func decideDeliveryRoute(
     if wantsRewrite && outputMode == .plain {
         return .openReview(runRewrite: true)
     }
+    if reviewBeforeInsert { return .openReview(runRewrite: false) }
     if renderResult.status == "rendered" {
         return .directDeliver(text: renderResult.renderedText, hasWarning: !renderResult.warnings.isEmpty)
     }

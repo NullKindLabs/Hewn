@@ -1,27 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke, isTauriRuntime, listen } from "../lib/bridge";
+import { languageLabel } from "../lib/format";
 import { applyTheme } from "../lib/theme";
 import type { Bootstrap, SessionView } from "../lib/types";
 import { PixelSwarm, usePrefersReducedMotion } from "./Artwork";
 import type { SwarmMode } from "./Artwork";
 
-function spokenLabel(code: string | undefined): string {
-  switch (code) {
-    case "auto":
-      return "Auto language";
-    case "en":
-      return "English";
-    case "es":
-      return "Spanish";
-    case "fr":
-      return "French";
-    case "hi":
-      return "Hindi";
-    case "kn":
-      return "Kannada";
-    default:
-      return "";
-  }
+function spokenLabel(code: string): string {
+  return code === "auto" ? "Auto language" : languageLabel(code);
 }
 
 function scriptHint(session: SessionView): string {

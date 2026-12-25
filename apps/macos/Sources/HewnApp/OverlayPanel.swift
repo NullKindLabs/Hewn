@@ -72,20 +72,24 @@ final class OverlayPanelController {
     }
 }
 
-/// 64 × 26 pt dark capsule around the approved 62 × 24 continuous two-stroke wave. The wave
-/// is voiced by the smoothed local RMS level: current sample drives the center, a ~75 ms
-/// delayed sample drives the shoulders. Reduce Motion draws the approved static shape.
+/// 64 × 26 pt ink-dark capsule holding the Afterquill signature: a resting quill whose nib lays
+/// down one tapered line of ink. Only the ink moves, voiced by the smoothed local RMS level: the
+/// current sample drives the center of the line, a ~75 ms delayed sample drives its shoulders.
+/// Quiet speech settles to a thin thread. Reduce Motion draws the approved static sample.
 struct RecordingIndicatorView: View {
     @ObservedObject var state: AppState
+
+    private static let ground = Color(red: 12.0 / 255.0, green: 13.0 / 255.0, blue: 16.0 / 255.0) // #0C0D10
 
     var body: some View {
         ZStack {
             Capsule(style: .continuous)
-                .fill(Color(red: 12.0 / 255.0, green: 13.0 / 255.0, blue: 16.0 / 255.0)) // #0C0D10
+                .fill(Self.ground)
             Capsule(style: .continuous)
                 .strokeBorder(Color.white.opacity(0.25), lineWidth: 1)
             if state.indicatorVisible {
                 let wave = state.appSettings.accent.indicatorWave
+                quillCanvas(ink: wave)
                 if state.effectiveReduceMotion {
                     waveCanvas(sample: .staticShape, wave: wave)
                 } else {
@@ -104,42 +108,133 @@ struct RecordingIndicatorView: View {
 
     private func waveCanvas(sample: IndicatorSample, wave: Color) -> some View {
         Canvas { context, size in
-            let path = IndicatorWaveShape.path(sample: sample, in: size)
+            context.fill(IndicatorWaveShape.path(sample: sample, in: size), with: .color(wave))
+        }
+        .frame(width: 62, height: 24)
+    }
+
+    /// Drawn outside the timeline so the quill stays still and is not redrawn per frame. It is
+    /// dimmer than the ink, so the voice remains the brightest thing in the capsule.
+    private func quillCanvas(ink: Color) -> some View {
+        Canvas { context, size in
+            let transform = IndicatorWaveShape.fitTransform(in: size)
+            context.fill(IndicatorQuillShape.feather.applying(transform), with: .color(ink.opacity(0.72)))
             context.stroke(
-                path,
-                with: .color(wave),
-                style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round)
+                IndicatorQuillShape.spine.applying(transform),
+                with: .color(Self.ground),
+                style: StrokeStyle(lineWidth: 0.7 * transform.a, lineCap: .round)
             )
         }
         .frame(width: 62, height: 24)
     }
 }
 
+/// Quill in the 62 × 24 indicator space. The nib rests exactly where the ink line ends, and the
+/// vane carries one notch, echoing the barb of the Afterquill mark.
+enum IndicatorQuillShape {
+    static let nib = CGPoint(x: 41.5, y: 17)
+
+    static let feather: Path = {
+        var path = Path()
+        path.move(to: nib)
+        path.addLine(to: CGPoint(x: 44.5, y: 12.7))
+        path.addCurve(
+            to: CGPoint(x: 54.6, y: 3.6),
+            control1: CGPoint(x: 44.6, y: 7.8),
+            control2: CGPoint(x: 48.4, y: 4.4)
+        )
+        path.addCurve(
+            to: CGPoint(x: 53.2, y: 8.7),
+            control1: CGPoint(x: 54.6, y: 5.6),
+            control2: CGPoint(x: 54.1, y: 7.3)
+        )
+        path.addLine(to: CGPoint(x: 50.9, y: 9.2))
+        path.addLine(to: CGPoint(x: 52.2, y: 10))
+        path.addCurve(
+            to: CGPoint(x: 45.3, y: 13.4),
+            control1: CGPoint(x: 50.4, y: 12),
+            control2: CGPoint(x: 48, y: 13.2)
+        )
+        path.closeSubpath()
+        return path
+    }()
+
+    static let spine: Path = {
+        var path = Path()
+        path.move(to: CGPoint(x: 44.9, y: 13.05))
+        path.addQuadCurve(to: CGPoint(x: 51.6, y: 6.3), control: CGPoint(x: 47.6, y: 9))
+        return path
+    }()
+}
+
 enum IndicatorWaveShape {
-    /// Continuous line with two rising strokes inspired by the folded-wave Afterquill mark. Path
-    /// coordinates follow the approved 62 × 24 prototype with a 2.2 pt round stroke.
-    static func path(sample: IndicatorSample, in size: CGSize) -> Path {
+    private static let start = CGPoint(x: 8.5, y: 12)
+    private static let segments = 72
+
+    /// Aspect-fit the 62 × 24 indicator space inside `size`.
+    static func fitTransform(in size: CGSize) -> CGAffineTransform {
         let scale = min(size.width / 62.0, size.height / 24.0)
-        let ox = (size.width - 62.0 * scale) / 2.0
-        let oy = (size.height - 24.0 * scale) / 2.0
-        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-            CGPoint(x: ox + x * scale, y: oy + y * scale)
+        return CGAffineTransform(
+            a: scale,
+            b: 0,
+            c: 0,
+            d: scale,
+            tx: (size.width - 62.0 * scale) / 2.0,
+            ty: (size.height - 24.0 * scale) / 2.0
+        )
+    }
+
+    /// Filled outline of one pen stroke running from a hairline entry to the quill's nib. Like a
+    /// cut nib, it is broader on downstrokes and finer on upstrokes. Fill with the nonzero rule.
+    static func path(sample: IndicatorSample, in size: CGSize) -> Path {
+        let line = centerline(sample: sample)
+        var upper: [CGPoint] = []
+        var lower: [CGPoint] = []
+        upper.reserveCapacity(line.count)
+        lower.reserveCapacity(line.count)
+
+        for i in line.indices {
+            let before = line[max(0, i - 1)]
+            let after = line[min(line.count - 1, i + 1)]
+            let dx = after.x - before.x
+            let dy = after.y - before.y
+            let length = max(0.001, (dx * dx + dy * dy).squareRoot())
+            let tx = dx / length
+            let ty = dy / length
+
+            let s = CGFloat(i) / CGFloat(segments)
+            let taper = smoothstep(s / 0.4) * smoothstep((1 - s) / 0.3)
+            let halfWidth = 0.2 + taper * (0.6 + 0.35 * ty)
+            let point = line[i]
+            upper.append(CGPoint(x: point.x + ty * halfWidth, y: point.y - tx * halfWidth))
+            lower.append(CGPoint(x: point.x - ty * halfWidth, y: point.y + tx * halfWidth))
         }
-        let a = CGFloat(1.0 + 6.0 * sample.delayed)
-        let b = CGFloat(1.0 + 7.0 * sample.current)
-        let top = 12.0 - a
-        let low = 12.0 + b
 
         var path = Path()
-        path.move(to: point(9, 12))
-        path.addLine(to: point(14, 12))
-        path.addCurve(to: point(24, top), control1: point(18, 12), control2: point(20, top))
-        path.addCurve(to: point(28, low), control1: point(27, top), control2: point(25, low))
-        // SVG smooth curve S36 (12-b) 39 (12-b): reflected first control from (25, low) about (28, low).
-        path.addCurve(to: point(39, 12 - b), control1: point(31, low), control2: point(36, 12 - b))
-        path.addCurve(to: point(43, 12 + a), control1: point(42, 12 - b), control2: point(40, 12 + a))
-        path.addCurve(to: point(51, 12), control1: point(46, 12 + a), control2: point(47, 12))
-        path.addLine(to: point(53, 12))
-        return path
+        path.addLines(upper + lower.reversed())
+        path.closeSubpath()
+        return path.applying(fitTransform(in: size))
+    }
+
+    /// Two and a half waves inside a sine envelope, easing down onto the nib.
+    private static func centerline(sample: IndicatorSample) -> [CGPoint] {
+        let current = CGFloat(sample.current)
+        let delayed = CGFloat(sample.delayed)
+        let end = IndicatorQuillShape.nib
+        return (0...segments).map { i in
+            let s = CGFloat(i) / CGFloat(segments)
+            let envelope = sin(CGFloat.pi * s)
+            let level = delayed + (current - delayed) * envelope
+            let amplitude = envelope * (0.7 + 6.6 * level)
+            let descent = (end.y - start.y) * smoothstep((s - 0.5) / 0.5)
+            let x = start.x + (end.x - start.x) * s
+            let y = start.y - amplitude * sin(5 * CGFloat.pi * s) + descent
+            return CGPoint(x: x, y: y)
+        }
+    }
+
+    private static func smoothstep(_ value: CGFloat) -> CGFloat {
+        let t = min(1, max(0, value))
+        return t * t * (3 - 2 * t)
     }
 }

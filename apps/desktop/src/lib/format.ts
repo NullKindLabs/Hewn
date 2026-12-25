@@ -1,4 +1,4 @@
-import type { ProtectedChange, ScriptViolation } from "./types";
+import type { ProtectedChange, ScriptViolation, SpokenLanguage } from "./types";
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
@@ -11,23 +11,43 @@ export function formatPercent(done: number, total: number): number {
   return Math.max(0, Math.min(100, Math.round((done / total) * 100)));
 }
 
+/** Every spoken language, in display order. The Record type makes a missing code a type error. */
+const SPOKEN_LANGUAGES: Record<SpokenLanguage, { label: string; native?: string }> = {
+  auto: { label: "Auto" },
+  en: { label: "English" },
+  es: { label: "Spanish", native: "Español" },
+  fr: { label: "French", native: "Français" },
+  hi: { label: "Hindi", native: "हिन्दी" },
+  kn: { label: "Kannada", native: "ಕನ್ನಡ" },
+  bn: { label: "Bengali", native: "বাংলা" },
+  ta: { label: "Tamil", native: "தமிழ்" },
+  te: { label: "Telugu", native: "తెలుగు" },
+  ml: { label: "Malayalam", native: "മലയാളം" },
+  mr: { label: "Marathi", native: "मराठी" },
+  gu: { label: "Gujarati", native: "ગુજરાતી" },
+  pa: { label: "Punjabi", native: "ਪੰਜਾਬੀ" },
+  ur: { label: "Urdu", native: "اردو" },
+  ne: { label: "Nepali", native: "नेपाली" },
+  de: { label: "German", native: "Deutsch" },
+  it: { label: "Italian", native: "Italiano" },
+  pt: { label: "Portuguese", native: "Português" },
+  ja: { label: "Japanese", native: "日本語" },
+  ko: { label: "Korean", native: "한국어" },
+  zh: { label: "Chinese", native: "中文" },
+  ar: { label: "Arabic", native: "العربية" },
+  ru: { label: "Russian", native: "Русский" },
+};
+
+export const SPOKEN_OPTIONS = (Object.keys(SPOKEN_LANGUAGES) as SpokenLanguage[]).map((value) => ({
+  value,
+  ...SPOKEN_LANGUAGES[value],
+}));
+
+/** Selectable languages, excluding Auto. */
+export const SPOKEN_LANGUAGE_COUNT = SPOKEN_OPTIONS.length - 1;
+
 export function languageLabel(code: string): string {
-  switch (code) {
-    case "auto":
-      return "Auto";
-    case "en":
-      return "English";
-    case "es":
-      return "Spanish";
-    case "fr":
-      return "French";
-    case "hi":
-      return "Hindi";
-    case "kn":
-      return "Kannada";
-    default:
-      return code;
-  }
+  return SPOKEN_OPTIONS.find((o) => o.value === code)?.label ?? code;
 }
 
 export function categoryLabel(category: string): string {

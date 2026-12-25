@@ -453,6 +453,16 @@ mod tests {
     }
 
     #[test]
+    fn every_language_persists_under_the_existing_schema() {
+        for language in SpokenLanguage::ALL {
+            let prefs = GlobalPreferences::new(language, ScriptPreference::Native, ScriptPreference::Native);
+            let json = prefs.to_json_string();
+            assert!(json.contains(&format!("\"spokenLanguage\": \"{}\"", language.code())), "{json}");
+            assert_eq!(GlobalPreferences::from_json_str(&json).unwrap(), prefs);
+        }
+    }
+
+    #[test]
     fn json_field_names_are_stable() {
         let json = GlobalPreferences::new(
             SpokenLanguage::Kn,

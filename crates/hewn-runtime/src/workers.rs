@@ -615,7 +615,7 @@ pub fn whisper_args(
 }
 
 /// Transcribe a 16 kHz mono 16-bit WAV file with whisper.cpp on CPU-only threads.
-/// Translation is never enabled; the language hint is one of Auto/en/es/fr/hi/kn.
+/// Translation is never enabled; the language hint is `auto` or a supported language code.
 pub fn transcribe_wav(
     whisper_cli: &Path,
     model_path: &Path,
@@ -825,6 +825,14 @@ mod tests {
         let auto_translated = whisper_args(model, wav, SpokenLanguage::Auto, SpeechTask::TranslateToEnglish, 4);
         assert_eq!(whisper_lang_for(&auto_translated), Some("auto"));
         assert_eq!(auto_translated.iter().filter(|a| a.as_str() == "-tr").count(), 1);
+
+        for language in SpokenLanguage::ALL {
+            for (task, tr) in [(SpeechTask::Transcribe, 0), (SpeechTask::TranslateToEnglish, 1)] {
+                let args = whisper_args(model, wav, language, task, 4);
+                assert_eq!(whisper_lang_for(&args), Some(language.code()));
+                assert_eq!(args.iter().filter(|a| a.as_str() == "-tr").count(), tr, "{args:?}");
+            }
+        }
     }
 
     #[test]

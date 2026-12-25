@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { errorMessage, invoke, isTauriRuntime } from "../lib/bridge";
-import { formatBytes, formatPercent, languageLabel } from "../lib/format";
+import { formatBytes, formatPercent, languageLabel, SPOKEN_LANGUAGE_COUNT, SPOKEN_OPTIONS } from "../lib/format";
 import type { Bootstrap, ModelKind } from "../lib/types";
 import type { ToastMessage } from "../App";
 import { BrandMark } from "./Artwork";
@@ -332,7 +332,7 @@ export default function Setup({ boot, onBootChange, onRefresh, onFinish, onHome,
           <p className="eyebrow">Step 3 · Local models</p>
           <h1 id="model-heading" className="step-heading">Speech and rewrites run on this device.</h1>
           <p className="lede narrow">
-            One shared speech model covers all five languages and both script switches. The rewrite model is optional and
+            One shared speech model covers all {SPOKEN_LANGUAGE_COUNT} languages and both script switches. The rewrite model is optional and
             off until you enable it. Afterquill downloads only the static files you explicitly request, from allowlisted hosts.
           </p>
 
@@ -341,7 +341,7 @@ export default function Setup({ boot, onBootChange, onRefresh, onFinish, onHome,
               <div className="model-choice-head">
                 <div>
                   <h2>{speechEntry?.displayName ?? "Whisper Small (multilingual, q5_1)"}</h2>
-                  <p className="model-sub">Required for dictation · English, Spanish, French, Hindi, Kannada</p>
+                  <p className="model-sub">Required for dictation · {SPOKEN_LANGUAGE_COUNT} spoken languages</p>
                 </div>
                 <span className={`status-tag ${speechInstalled && whisperReady ? "ok" : "needs"}`}>
                   {speechInstalled ? (whisperReady ? "Installed" : "Worker missing") : "Not installed"}
@@ -356,7 +356,7 @@ export default function Setup({ boot, onBootChange, onRefresh, onFinish, onHome,
                 <div><dt>Required storage</dt><dd>{formatBytes(speechEntry?.requiredStorageBytes ?? 260_000_000)}</dd></div>
                 <div><dt>License</dt><dd>{speechEntry?.license.name ?? "MIT"}</dd></div>
                 <div><dt>Source</dt><dd className="break">{speechEntry?.provenance.sourceUrl ?? "https://huggingface.co/ggerganov/whisper.cpp"}</dd></div>
-                <div><dt>Languages</dt><dd>English, Spanish, French, Hindi, Kannada</dd></div>
+                <div><dt>Languages</dt><dd>{SPOKEN_OPTIONS.filter((o) => o.value !== "auto").map((o) => o.label).join(", ")}</dd></div>
                 <div><dt>Mixed-script status</dt><dd>Hinglish and Kanglish labelled experimental until the speech pilot</dd></div>
               </dl>
               {speechInstalled ? (

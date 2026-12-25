@@ -4,8 +4,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::lang::{
-    contains_devanagari_letter, contains_kannada_letter, is_devanagari_run_char,
-    is_kannada_run_char, ScriptPreference, SpokenLanguage,
+    is_devanagari_run_char, is_joiner, is_kannada_run_char, non_latin_scripts, ScriptPreference,
+    SpokenLanguage, WritingScript,
 };
 use crate::prefs::ResolvedPreferences;
 use crate::protect::{find_protected_spans, identity_spans, ProtectedSpan};
@@ -247,156 +247,120 @@ fn push_region(
     emit_mapping(out, rendered, out_start, range, kind, slice, slice);
 }
 
+/// Non-empty language label reported by the recognizer.
+fn detected_label(input: &RenderInput) -> Option<&str> {
+    input
+        .metadata
+        .detected_language
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// The explicit spoken language, or for Auto the supported language the recognizer reported.
+fn effective_language(input: &RenderInput) -> Option<SpokenLanguage> {
+    match input.preferences.spoken_language {
+        SpokenLanguage::Auto => detected_label(input).and_then(SpokenLanguage::from_bcp47),
+        explicit => Some(explicit),
+    }
+}
+
 fn compute_warnings(input: &RenderInput) -> Vec<RenderWarning> {
     let mut warnings = Vec::new();
     let text = input.text.as_str();
     let prefs = &input.preferences;
 
     let has_latin = text.chars().any(|c| c.is_ascii_alphabetic());
-    let has_deva = contains_devanagari_letter(text);
-    let has_knda = contains_kannada_letter(text);
     let has_any_letter = text.chars().any(|c| c.is_alphabetic());
+    let scripts = non_latin_scripts(text);
 
-    let detected_label = input
-        .metadata
-        .detected_language
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let detected_label = detected_label(input);
     let auto = prefs.spoken_language == SpokenLanguage::Auto;
-    let auto_detected_language = if auto {
-        detected_label.and_then(SpokenLanguage::from_bcp47)
-    } else {
-        None
-    };
     // Script validation uses the effective spoken language: the explicit selection, or for Auto
     // a supported detector label propagated from the local recognizer. This prevents e.g. a
     // Kannada-labeled Auto result containing Devanagari from looking clean and auto-inserting.
-    let effective_language = match prefs.spoken_language {
-        SpokenLanguage::Auto => auto_detected_language,
-        explicit => Some(explicit),
-    };
+    let effective_language = effective_language(input);
 
-    if effective_language == Some(SpokenLanguage::Hi)
-        && prefs.hi_script == ScriptPreference::Native
-        && !has_deva
-        && has_any_letter
-    {
-        let seen = if has_knda && !has_latin {
-            "Kannada-script text"
-        } else {
-            "Latin-script text"
-        };
-        let lead = if auto {
-            "Automatic detection reported Hindi with native Devanagari selected, but the recognizer returned"
-        } else {
-            "Hindi is set to native Devanagari, but the recognizer returned"
-        };
-        warnings.push(RenderWarning {
-            code: RenderWarningCode::AmbiguousScriptMismatch,
-            message: format!(
-                "{lead} {seen}. It was left unchanged for review; Afterquill does not guess a Latin-to-Devanagari conversion."
-            ),
-            source_range: Some([0, text.len()]),
-        });
-    }
-    if effective_language == Some(SpokenLanguage::Kn)
-        && prefs.kn_script == ScriptPreference::Native
-        && !has_knda
-        && has_any_letter
-    {
-        let seen = if has_deva && !has_latin {
-            "Devanagari-script text"
-        } else {
-            "Latin-script text"
-        };
-        let lead = if auto {
-            "Automatic detection reported Kannada with native Kannada script selected, but the recognizer returned"
-        } else {
-            "Kannada is set to native Kannada script, but the recognizer returned"
-        };
-        warnings.push(RenderWarning {
-            code: RenderWarningCode::AmbiguousScriptMismatch,
-            message: format!(
-                "{lead} {seen}. It was left unchanged for review; Afterquill does not guess a Latin-to-Kannada conversion."
-            ),
-            source_range: Some([0, text.len()]),
-        });
-    }
+    if let Some(language) = effective_language {
+        let name = language.display_name();
+        let expected = language.native_scripts();
+        let unexpected: Vec<&str> = scripts
+            .iter()
+            .filter(|script| !expected.contains(script))
+            .map(|script| script.display_name())
+            .collect();
 
-    // An explicit language hint (or a supported Auto detector label) must not silently accept a
-    // different native script. This is the real-world Kannada failure mode where a small
-    // multilingual Whisper model answers in Devanagari: keep the text, but force review instead
-    // of auto-inserting or treating it as Kannada.
-    let from_auto = auto;
-    let lead_for = |language: &str| {
-        if from_auto {
-            format!("Automatic detection reported {language}, but the transcript contains")
-        } else {
-            format!("{language} is selected, but the transcript contains")
+        // Hindi and Kannada can be Romanized on purpose, so Latin text is only a mismatch when
+        // their native script is selected. Other non-Latin languages have no Romanized output.
+        let expects_native_script = match language {
+            SpokenLanguage::Hi => prefs.hi_script == ScriptPreference::Native,
+            SpokenLanguage::Kn => prefs.kn_script == ScriptPreference::Native,
+            _ => !expected.contains(&WritingScript::Latin),
+        };
+        let missing_native_script = expects_native_script
+            && has_any_letter
+            && !scripts.iter().any(|script| expected.contains(script));
+
+        if missing_native_script {
+            let seen = if unexpected.is_empty() || has_latin {
+                "Latin-script text".to_string()
+            } else {
+                format!("{}-script text", unexpected.join(" and "))
+            };
+            let setting = match language {
+                SpokenLanguage::Hi => Some(("native Devanagari", "Latin-to-Devanagari")),
+                SpokenLanguage::Kn => Some(("native Kannada script", "Latin-to-Kannada")),
+                _ => None,
+            };
+            let lead = match (setting, auto) {
+                (Some((script, _)), true) => format!(
+                    "Automatic detection reported {name} with {script} selected, but the recognizer returned"
+                ),
+                (Some((script, _)), false) => {
+                    format!("{name} is set to {script}, but the recognizer returned")
+                }
+                (None, true) => {
+                    format!("Automatic detection reported {name}, but the recognizer returned")
+                }
+                (None, false) => format!("{name} is selected, but the recognizer returned"),
+            };
+            let conversion = setting.map_or("script", |(_, conversion)| conversion);
+            warnings.push(RenderWarning {
+                code: RenderWarningCode::AmbiguousScriptMismatch,
+                message: format!(
+                    "{lead} {seen}. It was left unchanged for review; Afterquill does not guess a {conversion} conversion."
+                ),
+                source_range: Some([0, text.len()]),
+            });
+        } else if !unexpected.is_empty() {
+            // An explicit language hint (or a supported Auto detector label) must not silently
+            // accept a different native script. This is the real-world Kannada failure mode where
+            // a small multilingual Whisper model answers in Devanagari: keep the text, but force
+            // review instead of auto-inserting or treating it as Kannada.
+            let lead = if auto {
+                format!("Automatic detection reported {name}, but the transcript contains")
+            } else {
+                format!("{name} is selected, but the transcript contains")
+            };
+            warnings.push(RenderWarning {
+                code: RenderWarningCode::AmbiguousScriptMismatch,
+                message: format!(
+                    "{lead} {}-script text. Afterquill left it unchanged for review; check the spoken language or review the original transcript.",
+                    unexpected.join(" and ")
+                ),
+                source_range: Some([0, text.len()]),
+            });
         }
-    };
-    match effective_language {
-        Some(SpokenLanguage::En | SpokenLanguage::Es | SpokenLanguage::Fr) => {
-            let mut scripts = Vec::new();
-            if has_deva {
-                scripts.push("Devanagari");
-            }
-            if has_knda {
-                scripts.push("Kannada");
-            }
-            if !scripts.is_empty() {
-                let lang_name = effective_language
-                    .map(SpokenLanguage::display_name)
-                    .unwrap_or("the detected language");
-                warnings.push(RenderWarning {
-                    code: RenderWarningCode::AmbiguousScriptMismatch,
-                    message: format!(
-                        "{} {}-script text. Afterquill left it unchanged for review; check the spoken language or review the original transcript.",
-                        lead_for(lang_name),
-                        scripts.join(" and ")
-                    ),
-                    source_range: Some([0, text.len()]),
-                });
-            }
-        }
-        Some(SpokenLanguage::Hi) => {
-            let already_warned = prefs.hi_script == ScriptPreference::Native && !has_deva && has_any_letter;
-            if has_knda && !already_warned {
-                warnings.push(RenderWarning {
-                    code: RenderWarningCode::AmbiguousScriptMismatch,
-                    message: format!(
-                        "{} Kannada-script text. Afterquill left it unchanged for review; check the spoken language or review the original transcript.",
-                        lead_for("Hindi")
-                    ),
-                    source_range: Some([0, text.len()]),
-                });
-            }
-        }
-        Some(SpokenLanguage::Kn) => {
-            let already_warned = prefs.kn_script == ScriptPreference::Native && !has_knda && has_any_letter;
-            if has_deva && !already_warned {
-                warnings.push(RenderWarning {
-                    code: RenderWarningCode::AmbiguousScriptMismatch,
-                    message: format!(
-                        "{} Devanagari-script text. Afterquill left it unchanged for review instead of treating Devanagari as Kannada or guessing a conversion.",
-                        lead_for("Kannada")
-                    ),
-                    source_range: Some([0, text.len()]),
-                });
-            }
-        }
-        Some(SpokenLanguage::Auto) | None => {}
     }
 
     if auto {
         match detected_label {
             Some(detected) => {
-                if auto_detected_language.is_none() {
+                if effective_language.is_none() {
                     warnings.push(RenderWarning {
                         code: RenderWarningCode::UnsupportedLanguage,
                         message: format!(
-                            "The recognizer reported language \"{detected}\", which is outside Afterquill's five dictation languages. Review the text and choose a spoken language if needed."
+                            "The recognizer reported language \"{detected}\", which is outside Afterquill's supported dictation languages. Review the text and choose a spoken language if needed."
                         ),
                         source_range: Some([0, text.len()]),
                     });
@@ -424,7 +388,9 @@ pub fn render_transcript(input: &RenderInput) -> RenderResult {
     let spans: Vec<ProtectedSpan> =
         find_protected_spans(text, &input.known_names, &input.glossary_terms);
 
-    let need_hi = prefs.hi_script == ScriptPreference::Romanized;
+    // The Hindi renderer must never respell Marathi or Nepali, which share Devanagari.
+    let need_hi = prefs.hi_script == ScriptPreference::Romanized
+        && !effective_language(input).is_some_and(SpokenLanguage::is_non_hindi_devanagari);
     let need_kn = prefs.kn_script == ScriptPreference::Romanized;
     let hi_pack_ok = input.pack_versions.hi_ok();
     let kn_pack_ok = input.pack_versions.kn_ok();
@@ -464,7 +430,10 @@ pub fn render_transcript(input: &RenderInput) -> RenderResult {
         }
 
         let ch = text[idx..].chars().next().expect("char boundary");
-        let active: Option<IndicScript> = if need_hi && is_devanagari_run_char(ch) {
+        // A joiner continues a run but never starts one: Urdu, Malayalam and others use it too.
+        let active: Option<IndicScript> = if is_joiner(ch) {
+            None
+        } else if need_hi && is_devanagari_run_char(ch) {
             Some(IndicScript::Devanagari)
         } else if need_kn && is_kannada_run_char(ch) {
             Some(IndicScript::Kannada)
@@ -860,7 +829,9 @@ mod tests {
                 for kn_native in [true, false] {
                     let hi = if hi_native { ScriptPreference::Native } else { ScriptPreference::Romanized };
                     let kn = if kn_native { ScriptPreference::Native } else { ScriptPreference::Romanized };
-                    let expected_hi = if hi_native {
+                    // Hindi spelling rules never apply to Marathi or Nepali Devanagari.
+                    let hi_stays_native = hi_native || spoken.is_non_hindi_devanagari();
+                    let expected_hi = if hi_stays_native {
                         hinglish.to_string()
                     } else {
                         "bhai kal meeting hai, please join at 5 PM.".to_string()
@@ -868,11 +839,12 @@ mod tests {
                     let got = render(hinglish, spoken, hi, kn);
                     assert_eq!(got.rendered, expected_hi, "spoken={spoken:?} hi={hi:?} kn={kn:?}");
                     assert!(got.errors.is_empty());
-                    // Explicit En/Es/Fr with Devanagari text, or explicit Kannada with Devanagari
-                    // text, flags an unexpected-script review warning. Auto and explicit Hindi
-                    // (Devanagari is expected) stay clean when render validation passes.
-                    let hinglish_clean = matches!(spoken, SpokenLanguage::Auto | SpokenLanguage::Hi)
-                        && !(spoken == SpokenLanguage::Hi && hi == ScriptPreference::Native && false);
+                    // Devanagari is only clean under Auto and the languages written in it; any
+                    // other explicit language flags an unexpected-script review warning.
+                    let hinglish_clean = matches!(
+                        spoken,
+                        SpokenLanguage::Auto | SpokenLanguage::Hi | SpokenLanguage::Mr | SpokenLanguage::Ne
+                    );
                     assert_eq!(
                         got.status,
                         if hinglish_clean { RenderStatus::Rendered } else { RenderStatus::NeedsReview },
@@ -902,7 +874,7 @@ mod tests {
                     let got = render(both, spoken, hi, kn);
                     // Independent resolution within one utterance, even with one language label.
                     let rendered = got.rendered;
-                    if hi_native {
+                    if hi_stays_native {
                         assert!(rendered.contains("भाई कल meeting है"), "{rendered}");
                     } else {
                         assert!(rendered.contains("bhai kal meeting hai"), "{rendered}");
@@ -1132,7 +1104,7 @@ mod tests {
         assert!(result.warnings.iter().all(|w| w.code != RenderWarningCode::UnsupportedLanguage));
 
         // Auto with a supported detector label stays clean when the script matches the label
-        // (all five tags, incl. regional forms and native hi/kn defaults).
+        // (incl. regional forms and native hi/kn defaults).
         for (tag, text) in [
             ("en", "hello"),
             ("es-MX", "hola"),
@@ -1148,8 +1120,8 @@ mod tests {
         }
 
         // Auto with an unsupported detector label warns UnsupportedLanguage and needs review.
-        let mut unsupported = RenderInput::new("Guten Morgen", native());
-        unsupported.metadata.detected_language = Some("de-DE".into());
+        let mut unsupported = RenderInput::new("Goedemorgen", native());
+        unsupported.metadata.detected_language = Some("nl-NL".into());
         let bad = render_transcript(&unsupported);
         assert_eq!(bad.status, RenderStatus::NeedsReview);
         assert!(bad.warnings.iter().any(|w| w.code == RenderWarningCode::UnsupportedLanguage));
@@ -1167,13 +1139,13 @@ mod tests {
     #[test]
     fn auto_unsupported_detected_language_warns_and_never_substitutes_english() {
         let mut input = RenderInput::new(
-            "Guten Morgen",
+            "Goedemorgen",
             prefs(SpokenLanguage::Auto, ScriptPreference::Native, ScriptPreference::Native),
         );
-        input.metadata.detected_language = Some("de".into());
+        input.metadata.detected_language = Some("nl".into());
         let result = render_transcript(&input);
         assert_eq!(result.status, RenderStatus::NeedsReview);
-        assert_eq!(result.rendered, "Guten Morgen");
+        assert_eq!(result.rendered, "Goedemorgen");
         assert!(!result.automatic_insert_allowed);
         assert!(result.warnings.iter().any(|w| w.code == RenderWarningCode::UnsupportedLanguage));
 
@@ -1247,6 +1219,76 @@ mod tests {
             let clean = render_transcript(&ok);
             assert_eq!(clean.status, RenderStatus::Rendered, "label {label}: {:?}", clean.warnings);
             assert!(clean.warnings.is_empty(), "label {label}: {:?}", clean.warnings);
+        }
+    }
+
+    /// Native text for every language that only offers transcription in its own script.
+    const NATIVE_ONLY_SAMPLES: [(SpokenLanguage, &str); 17] = [
+        (SpokenLanguage::Bn, "আমি ভালো আছি।"),
+        (SpokenLanguage::Ta, "வணக்கம் நண்பா"),
+        (SpokenLanguage::Te, "నమస్కారం మిత్రమా"),
+        (SpokenLanguage::Ml, "നമസ്കാരം സുഹൃത്തേ"),
+        (SpokenLanguage::Mr, "मी उद्या येतो आहे"),
+        (SpokenLanguage::Gu, "કેમ છો મિત્ર"),
+        (SpokenLanguage::Pa, "ਸਤ ਸ੍ਰੀ ਅਕਾਲ"),
+        (SpokenLanguage::Ur, "آپ کیسے ہیں؟"),
+        (SpokenLanguage::Ne, "तपाईंलाई कस्तो छ"),
+        (SpokenLanguage::De, "Schöne Grüße aus München"),
+        (SpokenLanguage::It, "Perché no? È così"),
+        (SpokenLanguage::Pt, "Não, amanhã às 10"),
+        (SpokenLanguage::Ja, "明日は会議です。"),
+        (SpokenLanguage::Ko, "내일 회의가 있습니다"),
+        (SpokenLanguage::Zh, "明天有会议。"),
+        (SpokenLanguage::Ar, "مرحبا يا صديقي"),
+        (SpokenLanguage::Ru, "Завтра встреча"),
+    ];
+
+    #[test]
+    fn native_only_languages_render_unchanged_even_with_romanized_modes_on() {
+        for (language, text) in NATIVE_ONLY_SAMPLES {
+            for script in [ScriptPreference::Native, ScriptPreference::Romanized] {
+                let explicit = render(text, language, script, script);
+                let mut auto_input = RenderInput::new(text, prefs(SpokenLanguage::Auto, script, script));
+                auto_input.metadata.detected_language = Some(language.code().into());
+                for result in [explicit, render_transcript(&auto_input)] {
+                    assert_eq!(result.rendered, text, "{language:?} {script:?}");
+                    assert_eq!(result.status, RenderStatus::Rendered, "{language:?} {:?}", result.warnings);
+                    assert!(result.automatic_insert_allowed);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn native_only_languages_route_wrong_script_output_to_review() {
+        for (language, _) in NATIVE_ONLY_SAMPLES {
+            let latin_language = language.native_scripts().contains(&WritingScript::Latin);
+            let latin = render("hello there", language, ScriptPreference::Native, ScriptPreference::Native);
+            assert_eq!(latin.rendered, "hello there");
+            assert_eq!(latin.automatic_insert_allowed, latin_language, "{language:?}");
+
+            let kannada = render("ನಮಸ್ಕಾರ", language, ScriptPreference::Native, ScriptPreference::Native);
+            assert_eq!(kannada.rendered, "ನಮಸ್ಕಾರ");
+            assert_eq!(kannada.status, RenderStatus::NeedsReview, "{language:?}");
+            assert!(kannada
+                .warnings
+                .iter()
+                .any(|w| w.code == RenderWarningCode::AmbiguousScriptMismatch && w.message.contains("Kannada")));
+        }
+        // Punjabi answered in Devanagari or Arabic script must not auto-insert.
+        for text in ["सत श्री अकाल", "ست سری اکال"] {
+            let got = render(text, SpokenLanguage::Pa, ScriptPreference::Native, ScriptPreference::Native);
+            assert_eq!(got.status, RenderStatus::NeedsReview);
+            assert_eq!(got.rendered, text);
+        }
+    }
+
+    #[test]
+    fn joiners_in_other_scripts_do_not_trigger_romanized_rendering() {
+        for text in ["می\u{200C}خواہم", "അവന്\u{200D}"] {
+            let got = render(text, SpokenLanguage::Auto, ScriptPreference::Romanized, ScriptPreference::Romanized);
+            assert_eq!(got.status, RenderStatus::Rendered, "{:?}", got.errors);
+            assert_eq!(got.rendered, text);
         }
     }
 

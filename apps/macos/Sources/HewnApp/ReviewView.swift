@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ReviewView: View {
     @ObservedObject var state: AppState
+    @State private var translating = false
     @State private var selectedTab: Tab = .rendered
 
     enum Tab: String, CaseIterable, Identifiable {
@@ -143,6 +144,16 @@ struct ReviewView: View {
 
                     Spacer()
 
+                    if #available(macOS 26, *) {
+                        Button("Translate draft…") { translating = true }
+                            .disabled(activeText.isEmpty)
+                            .sheet(isPresented: $translating) {
+                                DraftTranslation(state: state, text: activeText,
+                                    hint: sessionIsEnglishTranslation(session) ? "en" :
+                                        (session.detectedLanguage ?? session.preferences.spokenLanguage.rawValue))
+                                    .id(session.id)
+                            }
+                    }
                     Button("Copy") {
                         state.copyReviewText(activeText)
                     }
@@ -154,6 +165,7 @@ struct ReviewView: View {
                 .padding(.horizontal, 28)
                 .padding(.vertical, 14)
             }
+            .onChange(of: session.id) { _ in translating = false }
         )
     }
 

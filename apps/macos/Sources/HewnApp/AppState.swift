@@ -388,6 +388,16 @@ final class AppState: ObservableObject {
 
     // MARK: - Persistence
 
+    func selectSpokenLanguage(_ language: SpokenLanguage) {
+        guard preferences.spokenLanguage != language else { return }
+        var next = preferences
+        next.spokenLanguage = language
+        if language == .en && effectiveOutputMode(for: next) == .translateToEnglish {
+            next = applyingOutputModeToggle(next, toggle: .translate, isOn: false)
+        }
+        savePreferences(next)
+    }
+
     func savePreferences(_ next: GlobalPreferences) {
         guard let bridge else { return }
         do {
@@ -820,6 +830,7 @@ final class AppState: ObservableObject {
         let sessionId = session.id
         let target = capturedTarget
         let tmpDirURL = URL(fileURLWithPath: tmpDir.isEmpty ? NSTemporaryDirectory() : tmpDir)
+        let reviewBeforeInsert = UserDefaults.standard.bool(forKey: "afterquill.reviewBeforeInsert")
         let language = session.preferences.spokenLanguage
         let prefs = session.preferences
         let task = session.task ?? speechTask(for: prefs)
@@ -919,7 +930,8 @@ final class AppState: ObservableObject {
                 let route = decideDeliveryRoute(
                     wantsRewrite: wantsRewrite,
                     renderResult: renderResult,
-                    outputMode: outputMode
+                    outputMode: outputMode,
+                    reviewBeforeInsert: reviewBeforeInsert
                 )
                 switch route {
                 case .openReview(let runRewrite):

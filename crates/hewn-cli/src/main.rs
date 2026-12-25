@@ -79,7 +79,7 @@ fn print_help() {
 Usage: hewn <command> [args] [--data-dir DIR] [--json]\n\n\
 Commands:\n\
   fixtures                         Run the canonical renderer acceptance fixtures\n\
-  render --text TEXT [--lang auto|en|es|fr|hi|kn] [--hi native|romanized] [--kn native|romanized] [--protect a,b]\n\
+  render --text TEXT [--lang auto|en|es|fr|hi|kn|bn|ta|te|ml|mr|gu|pa|ur|ne|de|it|pt|ja|ko|zh|ar|ru] [--hi native|romanized] [--kn native|romanized] [--protect a,b]\n\
   review --rendered TEXT --rewrite TEXT [--hi ...] [--kn ...] [--accept 0,1]\n\
   catalog keygen --key-id ID --out FILE   Generate an Ed25519 signing key (outside the app)\n\
   catalog sign --key FILE --catalog FILE  Sign catalog.json in place\n\

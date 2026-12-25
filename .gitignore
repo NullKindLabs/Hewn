@@ -5,6 +5,7 @@
 /apps/desktop/src-tauri/target
 /apps/desktop/src-tauri/gen
 /apps/desktop/src-tauri/resources/worker/whisper-cli
+/apps/desktop/src-tauri/resources/worker/hewn-whisper-helper
 /apps/desktop/src-tauri/resources/worker/llama-completion
 /apps/macos/.build
 /apps/macos/dist
