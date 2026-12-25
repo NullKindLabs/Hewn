@@ -42,6 +42,7 @@ import type {
   SpokenLanguage,
   ThemePreference,
 } from "../lib/types";
+import { Select } from "./Select";
 
 interface SettingsProps {
   boot: Bootstrap;
@@ -694,35 +695,35 @@ function LanguagesSection({
           </div>
           <div className="field">
             <label htmlFor="ov-spoken">Spoken language</label>
-            <select id="ov-spoken" className="select" value={ovSpoken} onChange={(e) => setOvSpoken(e.target.value)}>
+            <Select id="ov-spoken" value={ovSpoken} onChange={(e) => setOvSpoken(e.target.value)}>
               <option value="inherit">Inherit global</option>
               {SPOKEN_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-            </select>
+            </Select>
           </div>
           <div className="field">
             <label htmlFor="ov-mode">Output mode</label>
-            <select id="ov-mode" className="select" value={ovOutputMode} onChange={(e) => setOvOutputMode(e.target.value)}>
+            <Select id="ov-mode" value={ovOutputMode} onChange={(e) => setOvOutputMode(e.target.value)}>
               <option value="inherit">Inherit global</option>
               <option value="plain">Plain transcription</option>
               <option value="hinglish">Hinglish (Romanized)</option>
               <option value="translateToEnglish">Translate to English</option>
-            </select>
+            </Select>
           </div>
           <div className="field">
             <label htmlFor="ov-hi">Hindi output</label>
-            <select id="ov-hi" className="select" value={ovHi} onChange={(e) => setOvHi(e.target.value)}>
+            <Select id="ov-hi" value={ovHi} onChange={(e) => setOvHi(e.target.value)}>
               <option value="inherit">Inherit global</option>
               <option value="native">Devanagari (native)</option>
               <option value="romanized">Hinglish (Romanized)</option>
-            </select>
+            </Select>
           </div>
           <div className="field">
             <label htmlFor="ov-kn">Kannada output</label>
-            <select id="ov-kn" className="select" value={ovKn} onChange={(e) => setOvKn(e.target.value)}>
+            <Select id="ov-kn" value={ovKn} onChange={(e) => setOvKn(e.target.value)}>
               <option value="inherit">Inherit global</option>
               <option value="native">Kannada (native)</option>
               <option value="romanized">Kanglish (Romanized)</option>
-            </select>
+            </Select>
           </div>
           <div className="field field-action">
             <button className="button" onClick={() => void saveOverride()}>Save override</button>

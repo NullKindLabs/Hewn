@@ -132,11 +132,9 @@ struct DraftTranslation: View {
     }
 
     private func picker(_ label: String, selection: Binding<String?>) -> some View {
-        Picker(label, selection: selection) {
-            Text("Choose…").tag(String?.none)
-            ForEach(languages, id: \.self) { language in
-                Text(name(language)).tag(Optional(language))
-            }
+        LanguagePicker(label: label, selection: selection,
+                       choices: [nil] + languages.map(Optional.some)) { language in
+            language.map(name) ?? "Choose…"
         }.onChange(of: selection.wrappedValue) { _ in
             guard !languages.isEmpty else { return }
             result = ""

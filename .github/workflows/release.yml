@@ -330,13 +330,11 @@ jobs:
           Offline, local-first desktop dictation by NullKind Labs for macOS (Apple silicon), Windows (x64), and Linux (amd64).
 
           ### Highlights
-          - **Windows and Linux:** this is the first release with packages for both, next to the Mac app.
-          - **Long dictations keep their words.** Before, Hindi and other Indian languages could lose words after 10 to 20 seconds. Very fast speech without pauses can still lose a word.
-          - **Kannada now works** with the optional Whisper Large model (1.08 GB). It also makes Hindi much more accurate.
-          - **Kannada to English**, with the optional Gemma 4 model as well (2.84 GB, about 4.6 GB of memory while translating). It runs on your computer.
-          - **Translate draft** in Review can now use Gemma 4 to translate between any two of the 22 languages (Mac app only).
-          - **Fewer lost words.** If Whisper Large fails, the standard model tries again. If a translation fails or is cut off, Review shows what you said.
-          - Hindi to English now opens in Review, unless Whisper Large is installed. Beta languages and Gemma translations always open in Review.
+          - **Simpler Mac interface:** Dictation and Languages are less cluttered, with setup details and advanced settings tucked away until you need them.
+          - **Searchable, animated controls:** Language pickers, dropdowns, and buttons across macOS, Windows, and Linux now animate smoothly while respecting Reduce Motion.
+          - **Live floating quill and tape-recorder start sound:** The floating quill moves with your voice even when Afterquill is minimized, paired with a short mechanical cassette-recorder start cue (toggleable in Settings).
+          - **Fixed language switching:** Switching from Hindi → Hinglish → English now resets the output properly and repairs previously saved invalid combinations on launch.
+          - **Includes all alpha.7 capabilities:** Windows and Linux packages, long dictation accuracy improvements, Kannada dictation with Whisper Large (1.08 GB), and Kannada → English / draft translation with Gemma 4 (2.84 GB).
 
           ### Known limits
           - **Read every translation from Kannada.** 15 of 24 spoken test sentences kept their full meaning. Number words are the weakest point: "fifteen hundred" became 115.

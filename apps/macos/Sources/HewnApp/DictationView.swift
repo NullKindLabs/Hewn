@@ -1,40 +1,57 @@
 import SwiftUI
 
-/// Dictation home. One quill crosses the page: the headline sits above its shaft and the nib
-/// lands on the primary action. Everything below is plain type on the page, without cards.
+/// Dictation home. A compact quill crosses beneath the headline and primary action.
+/// Language stays directly at hand; healthy setup details and typed testing tuck quietly
+/// below, while problems, errors, receipts, and copy fallback stay in plain view.
 struct DictationView: View {
     @ObservedObject var state: AppState
 
     @Environment(\.hewnAccent) private var accent
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    @State private var showSetupDetails = false
+    @State private var showTypedTest = false
 
     var body: some View {
         GeometryReader { proxy in
             let layout = HomeLayout(paneWidth: proxy.size.width)
+            let readiness = readinessItems
+
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     navigation
                     hero(layout)
-                    actionRow
-                        .padding(.top, 14)
+                    actionRow(layout)
+                        .padding(.top, 10)
                     notice
-                    VStack(alignment: .leading, spacing: layout.isCompact ? 32 : 40) {
-                        languageSection(layout)
-                        readinessSection(layout)
-                        typedSection(layout)
+                    hairline
+                        .padding(.top, 24)
+                    languageRow(layout)
+                        .padding(.top, 20)
+                    if !showSetupDetails && !readiness.attention.isEmpty {
+                        attentionSection(readiness.attention)
+                            .padding(.top, 20)
                     }
-                    .padding(.top, 44)
+                    VStack(alignment: .leading, spacing: 0) {
+                        hairline
+                        setupDisclosure(readiness)
+                        hairline
+                        typedTestDisclosure
+                        hairline
+                    }
+                    .padding(.top, 20)
                 }
                 .frame(width: layout.contentWidth, alignment: .leading)
                 .padding(.horizontal, layout.margin)
-                .padding(.top, 24)
-                .padding(.bottom, 40)
+                .padding(.top, 18)
+                .padding(.bottom, 28)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
 
-    // MARK: - Hero
+    // MARK: - Top navigation
 
     private var navigation: some View {
         HStack(spacing: 18) {
@@ -47,6 +64,8 @@ struct DictationView: View {
         .buttonStyle(.borderless)
         .font(.system(size: 13))
     }
+
+    // MARK: - Hero
 
     private func hero(_ layout: HomeLayout) -> some View {
         ZStack(alignment: .topLeading) {
@@ -69,13 +88,13 @@ struct DictationView: View {
 
     private func headline(size: CGFloat) -> some View {
         let lines = headlineLines
-        return VStack(alignment: .leading, spacing: -size * 0.15) {
+        return VStack(alignment: .leading, spacing: -size * 0.14) {
             ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
                 Text(line)
                     .font(HewnTypography.display(size))
-                    .tracking(-0.8)
+                    .tracking(-0.7)
                     .lineLimit(1)
-                    .padding(.leading, CGFloat(index) * size * 1.05)
+                    .padding(.leading, CGFloat(index) * size * 0.95)
             }
         }
         .fixedSize()
@@ -84,8 +103,27 @@ struct DictationView: View {
         .accessibilityAddTraits(.isHeader)
     }
 
-    private var actionRow: some View {
-        HStack(alignment: .center, spacing: 18) {
+    // MARK: - Primary action & shortcut
+
+    @ViewBuilder
+    private func actionRow(_ layout: HomeLayout) -> some View {
+        if layout.isCompact {
+            VStack(alignment: .leading, spacing: 12) {
+                actionButtons
+                shortcutSummary
+            }
+        } else {
+            HStack(alignment: .center, spacing: 18) {
+                actionButtons
+                shortcutSummary
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var actionButtons: some View {
+        HStack(spacing: 10) {
             if isRecording {
                 Button("Stop & transcribe") {
                     state.stopAndProcessDictation()
@@ -109,12 +147,29 @@ struct DictationView: View {
                         .fixedSize()
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var shortcutSummary: some View {
+        if !isRecording && !isWriting && state.hotkeyActive {
+            HStack(spacing: 8) {
+                KeyCap(text: "Option")
+                Text("Hold to speak · Double-tap for hands-free")
+                    .font(.system(size: 13))
+                    .quietInk()
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Hold Option to speak, release to finish. Double-tap for hands-free. Escape cancels.")
+            .help("Release Option to finish. Press Escape to cancel.")
+        } else {
             Text(guidance)
                 .font(.system(size: 13))
                 .lineSpacing(2)
                 .quietInk()
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 430, alignment: .leading)
+                .frame(maxWidth: 420, alignment: .leading)
         }
     }
 
@@ -162,30 +217,38 @@ struct DictationView: View {
 
     private var guidance: String {
         if isRecording {
-            guard state.hotkeyActive else { return "Stop when you have finished speaking." }
+            guard state.hotkeyActive else { return "Click Stop when you finish speaking." }
             if state.isHandsFreeRecording {
-                return "Tap Option once to finish, or press Esc to cancel."
+                return "Tap Option once to finish · Esc cancels."
             }
             if state.activeSession?.triggerMode == "hold" {
-                return "Release Option to finish, or press Esc to cancel."
+                return "Release Option to finish · Esc cancels."
             }
-            return "Stop when you have finished speaking, or press Esc to cancel."
+            return "Click Stop when you finish speaking · Esc cancels."
         }
-        if isWriting { return "Your speech is being transcribed on this Mac." }
-        if state.hotkeyActive {
-            return "Release Option to paste at your cursor. Double-tap for hands-free, then tap once to finish. Esc cancels."
-        }
-        return "To dictate from any app, enable the Option shortcut below."
+        if isWriting { return "Working on this Mac." }
+        return "Turn on the Option shortcut below to dictate in any app."
     }
 
     // MARK: - Receipts and errors
 
     @ViewBuilder
     private var notice: some View {
+        let isDark = colorScheme == .dark
         if let receipt = state.activeSession?.receipt {
             // Keep a renderer warning visible after the paste instead of hiding it in Review.
             let warning = state.activeSession?.renderResult?.warnings.first?.message
-            noticeRow(title: receipt.headline, message: [receipt.detail, warning].compactMap { $0 }.joined(separator: " ")) {
+            let message = [receipt.detail, warning].compactMap { $0 }.joined(separator: " ")
+            let tone: Color = {
+                if warning != nil || receipt.outcome == .unconfirmed {
+                    return HewnPalette.cautionInk(isDark: isDark)
+                }
+                if receipt.pasted {
+                    return HewnPalette.positiveInk(isDark: isDark)
+                }
+                return Color.secondary
+            }()
+            noticeRow(title: receipt.headline, message: message, stripe: tone) {
                 if let text = state.activeSession?.renderResult?.renderedText, !text.isEmpty {
                     Button("Copy") { state.copyTextExplicit(text) }
                         .accessibilityLabel("Copy transcript")
@@ -195,9 +258,13 @@ struct DictationView: View {
                   session.stage == .error,
                   let message = session.errorMessage,
                   !message.isEmpty {
-            noticeRow(title: nil, message: message) { privacyButton }
+            noticeRow(title: nil, message: message, stripe: HewnPalette.errorInk(isDark: isDark)) {
+                privacyButton
+            }
         } else if state.activeSession?.stage == .cancelled {
-            noticeRow(title: nil, message: "Nothing was inserted or saved.") { privacyButton }
+            noticeRow(title: nil, message: "Nothing was inserted or saved.", stripe: Color.secondary) {
+                privacyButton
+            }
         }
     }
 
@@ -211,13 +278,14 @@ struct DictationView: View {
     private func noticeRow<Action: View>(
         title: String?,
         message: String,
+        stripe: Color,
         @ViewBuilder action: () -> Action
     ) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 18) {
+        HStack(alignment: .firstTextBaseline, spacing: 14) {
             VStack(alignment: .leading, spacing: 3) {
                 if let title {
                     Text(title)
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 13.5, weight: .semibold))
                 }
                 Text(message)
                     .font(.system(size: 13))
@@ -225,43 +293,67 @@ struct DictationView: View {
             }
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
-            .frame(maxWidth: 520, alignment: .leading)
+            .frame(maxWidth: 540, alignment: .leading)
+            Spacer(minLength: 10)
             action()
                 .controlSize(.small)
                 .fixedSize()
         }
-        .padding(.top, 24)
+        .padding(.leading, 12)
+        .overlay(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 1)
+                .fill(stripe)
+                .frame(width: 2.5)
+                .padding(.vertical, 2)
+                .accessibilityHidden(true)
+        }
+        .padding(.top, 18)
     }
 
     // MARK: - Language
 
-    private func languageSection(_ layout: HomeLayout) -> some View {
-        section("Language", layout: layout) {
-            HStack(alignment: .firstTextBaseline, spacing: 16) {
-                VStack(alignment: .leading, spacing: 7) {
-                    Picker("Spoken language", selection: spokenLanguage) {
-                        Text(SpokenLanguage.auto.displayName).tag(SpokenLanguage.auto)
-                        Divider()
-                        ForEach(SpokenLanguage.allCases.filter { $0 != .auto }) { language in
-                            Text(language.pickerLabel(withLargeModel: state.hasLargeSpeechModel)).tag(language)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .font(.system(size: 13))
-                    .frame(maxWidth: 290, alignment: .leading)
+    @ViewBuilder
+    private func languageRow(_ layout: HomeLayout) -> some View {
+        let mode = effectiveOutputMode(for: state.preferences)
+        let outputNote = Text(mode == .plain ? "Same language" : mode.displayName)
+            .font(.system(size: 12.5))
+            .quietInk()
+        let picker = LanguagePicker(
+            label: "Spoken language",
+            selection: spokenLanguage,
+            choices: SpokenLanguage.allCases
+        ) { language in
+            language.pickerLabel(withLargeModel: state.hasLargeSpeechModel)
+        }
+        .font(.system(size: 13))
+        .frame(maxWidth: 310, alignment: .leading)
 
-                    Text("Output: \(effectiveOutputMode(for: state.preferences).displayName)")
-                        .font(.system(size: 12.5))
-                        .quietInk()
+        let languagesButton = Button("Languages") {
+            state.settingsTab = .languages
+            state.destination = .settings
+        }
+        .buttonStyle(.borderless)
+        .font(.system(size: 12.5))
+        .fixedSize()
+        .accessibilityLabel("Open language settings")
+
+        if layout.isCompact {
+            VStack(alignment: .leading, spacing: 8) {
+                picker
+                HStack(spacing: 12) {
+                    outputNote
+                    Spacer(minLength: 0)
+                    languagesButton
                 }
-                Spacer(minLength: 0)
-                Button("Languages") {
-                    state.settingsTab = .languages
-                    state.destination = .settings
-                }
-                .controlSize(.small)
-                .fixedSize()
-                .accessibilityLabel("Open language settings")
+            }
+        } else {
+            HStack(alignment: .center, spacing: 16) {
+                picker
+                outputNote
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 8)
+                languagesButton
             }
         }
     }
@@ -275,67 +367,167 @@ struct DictationView: View {
         )
     }
 
-    // MARK: - Readiness
+    // MARK: - Setup readiness
 
-    private func readinessSection(_ layout: HomeLayout) -> some View {
+    private struct ReadinessItem: Identifiable {
+        let id: String
+        let title: String
+        let status: String
+        let level: ReadinessLevel
+        let detail: String
+        let actionTitle: String?
+        let actionLabel: String
+        let action: () -> Void
+    }
+
+    private struct ReadinessSummary {
+        let all: [ReadinessItem]
+        let attention: [ReadinessItem]
+        let copyOnly: Bool
+    }
+
+    private var readinessItems: ReadinessSummary {
         let speechModel = state.speechModelInstalled
         let rewriteEnabled = state.appSettings.rewriteEnabled
+        let rewriteMissing = rewriteEnabled && state.rewriteModelInstalled == nil
         let microphoneGranted = state.permissions.microphone == .granted
         let accessibilityGranted = state.permissions.accessibility
 
-        return section("On this Mac", layout: layout) {
-            VStack(alignment: .leading, spacing: 18) {
-                readinessRow(
-                    title: "Speech model",
-                    status: speechModel != nil ? "Offline ready" : "Required",
-                    level: speechModel != nil ? .ready : .attention,
-                    detail: speechModel?.displayName ?? "Install a model to start dictating.",
-                    actionTitle: "Local models",
-                    actionLabel: "Open local models for speech",
-                    action: { openModels() }
-                )
-                readinessRow(
-                    title: "Microphone",
-                    status: microphoneGranted ? "Granted" : "Needed",
-                    level: microphoneGranted ? .ready : .attention,
-                    detail: "Writes a temporary local WAV during transcription, then deletes it.",
-                    actionTitle: microphoneGranted ? nil : "Allow",
-                    actionLabel: "Allow microphone",
-                    action: { Task { await state.requestMicrophonePermission() } }
-                )
-                readinessRow(
-                    title: "Option shortcut",
-                    status: state.hotkeyActive ? "Active" : "Inactive",
-                    level: state.hotkeyActive ? .ready : .attention,
-                    detail: state.hotkeyActive
-                        ? "Hold or double-tap Option from any app."
-                        : "Allow Input Monitoring to detect Option in other apps.",
-                    actionTitle: state.hotkeyActive ? nil : "Enable",
-                    actionLabel: "Enable Option shortcut",
-                    action: { state.enableOptionShortcut() }
-                )
-                readinessRow(
-                    title: "Accessibility",
-                    status: accessibilityGranted ? "Granted" : "Copy only",
-                    level: accessibilityGranted ? .ready : .optional,
-                    detail: accessibilityGranted
-                        ? "Checks the cursor before pasting with ⌘V."
-                        : "Text is copied to the clipboard until you allow this.",
-                    actionTitle: accessibilityGranted ? nil : "Allow",
-                    actionLabel: "Allow Accessibility",
-                    action: { state.requestAccessibilityPermission() }
-                )
-                readinessRow(
-                    title: "Local rewrites",
-                    status: rewriteEnabled ? "Review required" : "Off",
-                    level: rewriteEnabled && state.rewriteModelInstalled != nil ? .ready : .optional,
-                    detail: rewriteEnabled
-                        ? (state.rewriteModelInstalled?.displayName ?? "Enabled, but no model is installed.")
-                        : "Optional. Suggests edits for you to review.",
-                    actionTitle: "Configure",
-                    actionLabel: "Configure local rewrites",
-                    action: { openModels() }
-                )
+        let all: [ReadinessItem] = [
+            ReadinessItem(
+                id: "speech",
+                title: "Speech model",
+                status: speechModel != nil ? "Ready offline" : "Missing",
+                level: speechModel != nil ? .ready : .attention,
+                detail: speechModel?.displayName ?? "Download a speech model to start dictating.",
+                actionTitle: "Models",
+                actionLabel: "Open local models for speech",
+                action: { openModels() }
+            ),
+            ReadinessItem(
+                id: "microphone",
+                title: "Microphone",
+                status: microphoneGranted ? "Allowed" : "Needed",
+                level: microphoneGranted ? .ready : .attention,
+                detail: "Afterquill deletes the temporary recording after transcription.",
+                actionTitle: microphoneGranted ? nil : "Allow",
+                actionLabel: "Allow microphone",
+                action: { Task { await state.requestMicrophonePermission() } }
+            ),
+            ReadinessItem(
+                id: "shortcut",
+                title: "Option shortcut",
+                status: state.hotkeyActive ? "On" : "Off",
+                level: state.hotkeyActive ? .ready : .attention,
+                detail: state.hotkeyActive
+                    ? "Hold or double-tap Option from any app."
+                    : "Turn on to dictate in any app (needs Input Monitoring).",
+                actionTitle: state.hotkeyActive ? nil : "Enable",
+                actionLabel: "Enable Option shortcut",
+                action: { state.enableOptionShortcut() }
+            ),
+            ReadinessItem(
+                id: "accessibility",
+                title: "Auto-paste",
+                status: accessibilityGranted ? "On" : "Copy only",
+                level: accessibilityGranted ? .ready : .optional,
+                detail: accessibilityGranted
+                    ? "Pastes directly where your cursor is."
+                    : "Text is copied for you to paste until you allow Accessibility.",
+                actionTitle: accessibilityGranted ? nil : "Allow",
+                actionLabel: "Allow Accessibility",
+                action: { state.requestAccessibilityPermission() }
+            ),
+            ReadinessItem(
+                id: "rewrites",
+                title: "Suggested edits",
+                status: rewriteMissing ? "Missing model" : (rewriteEnabled ? "Reviewed before paste" : "Off"),
+                level: rewriteMissing ? .attention : (rewriteEnabled ? .ready : .optional),
+                detail: rewriteEnabled
+                    ? (state.rewriteModelInstalled?.displayName ?? "Turned on, but no edit model is installed.")
+                    : "Optional. Suggests edits for you to review.",
+                actionTitle: rewriteMissing ? "Models" : "Settings",
+                actionLabel: "Configure suggested edits",
+                action: {
+                    if rewriteMissing { openModels() }
+                    else { state.settingsTab = .dictation; state.destination = .settings }
+                }
+            )
+        ]
+
+        let attention = all.filter { $0.level == .attention }
+        return ReadinessSummary(all: all, attention: attention, copyOnly: !accessibilityGranted)
+    }
+
+    private func attentionSection(_ items: [ReadinessItem]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(items) { item in
+                readinessRow(item, prominent: true)
+            }
+        }
+    }
+
+    private func setupDisclosure(_ readiness: ReadinessSummary) -> some View {
+        let isDark = colorScheme == .dark
+        let summary: String = {
+            if !readiness.attention.isEmpty {
+                let count = readiness.attention.count
+                return count == 1 ? "1 item needs attention" : "\(count) items need attention"
+            }
+            return readiness.copyOnly ? "Ready · Copy only" : "All ready"
+        }()
+
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Button {
+                    withAnimation(state.effectiveReduceMotion ? nil : .easeOut(duration: 0.16)) {
+                        showSetupDetails.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .rotationEffect(.degrees(showSetupDetails ? 90 : 0))
+                            .frame(width: 12)
+                            .quietInk()
+                            .accessibilityHidden(true)
+                        Text("Setup")
+                            .font(.system(size: 13, weight: .medium))
+                        Text(summary)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(
+                                readiness.attention.isEmpty
+                                    ? HewnPalette.secondaryInk(isDark: isDark, increasedContrast: contrast == .increased)
+                                    : HewnPalette.cautionInk(isDark: isDark)
+                            )
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Setup details, \(summary)")
+                .accessibilityValue(showSetupDetails ? "Expanded" : "Collapsed")
+
+                if readiness.copyOnly && !showSetupDetails {
+                    Button("Allow auto-paste") {
+                        state.requestAccessibilityPermission()
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
+                    .accessibilityLabel("Allow Accessibility for automatic pasting")
+                }
+            }
+
+            if showSetupDetails {
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(readiness.all) { item in
+                        readinessRow(item, prominent: false)
+                    }
+                }
+                .padding(.leading, 20)
+                .padding(.top, 2)
+                .padding(.bottom, 16)
             }
         }
     }
@@ -357,67 +549,93 @@ struct DictationView: View {
         }
     }
 
-    private func readinessRow(
-        title: String,
-        status: String,
-        level: ReadinessLevel,
-        detail: String,
-        actionTitle: String?,
-        actionLabel: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: level.symbol)
+    private func readinessRow(_ item: ReadinessItem, prominent: Bool) -> some View {
+        let isDark = colorScheme == .dark
+        return HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: item.level.symbol)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(
-                    level == .attention
-                        ? HewnPalette.cautionInk(isDark: colorScheme == .dark)
-                        : Color.secondary
+                    item.level == .attention
+                        ? HewnPalette.cautionInk(isDark: isDark)
+                        : (item.level == .ready ? HewnPalette.positiveInk(isDark: isDark) : Color.secondary)
                 )
-                .frame(width: 16)
+                .frame(width: 14)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(title)
+                    Text(item.title)
                         .font(.system(size: 13, weight: .semibold))
-                    Text(status)
-                        .font(.system(size: 12.5, weight: level == .attention ? .semibold : .regular))
-                        .quietInk(level != .attention)
+                    Text(item.status)
+                        .font(.system(size: 12.5, weight: prominent ? .semibold : .regular))
+                        .foregroundStyle(
+                            prominent
+                                ? HewnPalette.cautionInk(isDark: isDark)
+                                : HewnPalette.secondaryInk(isDark: isDark, increasedContrast: contrast == .increased)
+                        )
                 }
-                Text(detail)
+                Text(item.detail)
                     .font(.system(size: 12.5))
                     .quietInk()
                     .fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 12)
-            if let actionTitle {
-                Button(actionTitle, action: action)
+            if let actionTitle = item.actionTitle {
+                Button(actionTitle, action: item.action)
                     .controlSize(.small)
                     .fixedSize()
-                    .accessibilityLabel(actionLabel)
+                    .accessibilityLabel(item.actionLabel)
             }
         }
     }
 
-    // MARK: - Typed test
+    // MARK: - Typed test (progressive disclosure)
 
-    private func typedSection(_ layout: HomeLayout) -> some View {
-        section("Try it typed", layout: layout) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Type a sentence to see how Afterquill writes it, without the microphone.")
-                    .font(.system(size: 12.5))
-                    .quietInk()
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 10) {
-                    TextField("Type a sentence…", text: $state.typedInput)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { state.runTypedPreview() }
-                        .accessibilityLabel("Test sentence")
-                    Button("Render & Review") { state.runTypedPreview() }
-                        .fixedSize()
-                        .disabled(typedInputIsEmpty)
+    private var typedTestDisclosure: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(state.effectiveReduceMotion ? nil : .easeOut(duration: 0.16)) {
+                    showTypedTest.toggle()
                 }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .rotationEffect(.degrees(showTypedTest ? 90 : 0))
+                        .frame(width: 12)
+                        .quietInk()
+                        .accessibilityHidden(true)
+                    Text("Test with typed text")
+                        .font(.system(size: 13, weight: .medium))
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, 12)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Test with typed text")
+            .accessibilityValue(showTypedTest ? "Expanded" : "Collapsed")
+
+            if showTypedTest {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Type a sentence to see how Afterquill formats it, without the microphone.")
+                        .font(.system(size: 12.5))
+                        .quietInk()
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 10) {
+                        TextField("Type a sentence…", text: $state.typedInput)
+                            .textFieldStyle(.roundedBorder)
+                            .onSubmit { state.runTypedPreview() }
+                            .accessibilityLabel("Test sentence")
+                        Button("Preview") { state.runTypedPreview() }
+                            .fixedSize()
+                            .disabled(typedInputIsEmpty)
+                            .accessibilityLabel("Preview and review typed sentence")
+                    }
+                }
+                .padding(.leading, 20)
+                .padding(.top, 2)
+                .padding(.bottom, 16)
             }
         }
     }
@@ -426,30 +644,13 @@ struct DictationView: View {
         state.typedInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    // MARK: - Section layout
+    // MARK: - Helpers
 
-    /// Titles hang in a narrow left column, and move above their content in small windows.
-    @ViewBuilder
-    private func section<Content: View>(
-        _ title: String,
-        layout: HomeLayout,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        let heading = Text(title)
-            .font(HewnTypography.display(20))
-            .accessibilityAddTraits(.isHeader)
-        if layout.isCompact {
-            VStack(alignment: .leading, spacing: 12) {
-                heading
-                content()
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } else {
-            HStack(alignment: .firstTextBaseline, spacing: 28) {
-                heading.frame(width: 148, alignment: .leading)
-                content().frame(maxWidth: 620, alignment: .leading)
-            }
-        }
+    private var hairline: some View {
+        Rectangle()
+            .fill(HewnPalette.rule(isDark: colorScheme == .dark, increasedContrast: contrast == .increased))
+            .frame(height: contrast == .increased ? 1 : 0.5)
+            .accessibilityHidden(true)
     }
 }
 
@@ -461,11 +662,11 @@ private struct HomeLayout {
     let headlineSize: CGFloat
 
     init(paneWidth: CGFloat) {
-        isCompact = paneWidth < 720
-        margin = isCompact ? 30 : 44
-        contentWidth = min(1040, max(280, paneWidth - margin * 2))
-        heroHeight = min(400, max(250, contentWidth * 0.5))
-        headlineSize = min(60, max(36, contentWidth * 0.076))
+        isCompact = paneWidth < 680
+        margin = isCompact ? 26 : 44
+        contentWidth = min(880, max(280, paneWidth - margin * 2))
+        heroHeight = min(196, max(142, contentWidth * 0.225))
+        headlineSize = min(44, max(28, contentWidth * 0.05))
     }
 }
 
@@ -566,10 +767,10 @@ private struct FeatherGeometry {
         let w = size.width
         let h = size.height
         return (
-            CGPoint(x: 0.015 * w, y: 0.93 * h),
-            CGPoint(x: 0.30 * w, y: 0.80 * h),
-            CGPoint(x: 0.66 * w, y: 0.62 * h),
-            CGPoint(x: 0.985 * w, y: 0.07 * h)
+            CGPoint(x: 0.02 * w, y: 0.90 * h),
+            CGPoint(x: 0.30 * w, y: 0.82 * h),
+            CGPoint(x: 0.64 * w, y: 0.62 * h),
+            CGPoint(x: 0.98 * w, y: 0.08 * h)
         )
     }
 
@@ -609,9 +810,9 @@ private struct FeatherGeometry {
     func vane(_ side: Side) -> Path {
         let sign: CGFloat = side == .leading ? 1 : -1
         let phase: Double = side == .leading ? 0 : 1.7
-        let reach: Double = side == .leading ? 0.185 : 0.25
+        let reach: Double = side == .leading ? 0.21 : 0.26
         let count = Int(min(130, max(64, size.width / 6.2)))
-        let halfWidth: CGFloat = max(0.7, size.width / CGFloat(count) * 0.30)
+        let halfWidth: CGFloat = max(0.65, size.width / CGFloat(count) * 0.28)
 
         var path = Path()
         for index in 0..<count {

@@ -404,6 +404,11 @@ kbd {
 
 :root {
   --frame-gap: 16px;
+  --ease-hover: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-press: cubic-bezier(0.2, 0.9, 0.3, 1);
+  --dur-hover: 160ms;
+  --dur-press: 90ms;
+  --dur-release: 180ms;
 }
 
 .app-shell {
@@ -526,6 +531,17 @@ kbd {
   border-radius: 8px;
   color: var(--text);
   cursor: pointer;
+  transition: background-color var(--dur-hover) var(--ease-hover), transform var(--dur-release) var(--ease-hover);
+}
+
+.brand-button:hover:not(:disabled) {
+  background: var(--card);
+}
+
+.brand-button:active:not(:disabled) {
+  transform: scale(0.975);
+  transition-duration: var(--dur-press);
+  transition-timing-function: var(--ease-press);
 }
 
 .brand-mark {
@@ -605,12 +621,18 @@ kbd {
   text-align: left;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+  transition: background-color var(--dur-hover) var(--ease-hover), color var(--dur-hover) var(--ease-hover), border-color var(--dur-hover) var(--ease-hover), transform var(--dur-release) var(--ease-hover);
 }
 
-.side-item:hover {
+.side-item:hover:not(:disabled) {
   background: var(--card);
   color: var(--text);
+}
+
+.side-item:active:not(:disabled) {
+  transform: scale(0.98);
+  transition-duration: var(--dur-press);
+  transition-timing-function: var(--ease-press);
 }
 
 .side-item.is-active {
@@ -701,6 +723,17 @@ kbd {
   padding: 1px 4px;
   opacity: 0.72;
   border-radius: 4px;
+  transition: opacity var(--dur-hover) var(--ease-hover), transform var(--dur-release) var(--ease-hover);
+}
+
+.toast-close:hover:not(:disabled) {
+  opacity: 1;
+}
+
+.toast-close:active:not(:disabled) {
+  transform: scale(0.92);
+  transition-duration: var(--dur-press);
+  transition-timing-function: var(--ease-press);
 }
 
 /* Boot / loading / fatal */
@@ -766,12 +799,18 @@ kbd {
   line-height: 1.2;
   cursor: pointer;
   text-decoration: none;
-  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  transition: background-color var(--dur-hover) var(--ease-hover), border-color var(--dur-hover) var(--ease-hover), color var(--dur-hover) var(--ease-hover), box-shadow var(--dur-hover) var(--ease-hover), filter var(--dur-hover) var(--ease-hover), transform var(--dur-release) var(--ease-hover);
 }
 
 .button:hover:not(:disabled) {
   background: var(--card-hover);
   border-color: var(--line-strong);
+}
+
+.button:active:not(:disabled) {
+  transform: scale(0.975);
+  transition-duration: var(--dur-press);
+  transition-timing-function: var(--ease-press);
 }
 
 .button.primary {
@@ -786,6 +825,11 @@ kbd {
   background: var(--primary-hover);
   border-color: transparent;
   color: var(--on-primary);
+  box-shadow: inset 0 1px rgb(255 255 255 / 26%), 0 2px 8px rgb(4 5 12 / 18%);
+}
+
+.button.primary:active:not(:disabled) {
+  box-shadow: inset 0 1px rgb(255 255 255 / 12%);
 }
 
 .button.quiet {
@@ -823,6 +867,7 @@ kbd {
 .button:disabled {
   opacity: 0.46;
   cursor: not-allowed;
+  transform: none;
 }
 
 .text-button,
@@ -839,6 +884,7 @@ kbd {
   text-underline-offset: 3px;
   text-decoration-thickness: 1.25px;
   border-radius: 4px;
+  transition: color var(--dur-hover) var(--ease-hover), opacity var(--dur-hover) var(--ease-hover), transform var(--dur-release) var(--ease-hover);
 }
 
 .text-button:hover:not(:disabled),
@@ -846,9 +892,19 @@ kbd {
   color: var(--text);
 }
 
-.text-button:disabled {
+.text-button:active:not(:disabled),
+.link-button:active:not(:disabled) {
+  transform: scale(0.97);
+  opacity: 0.82;
+  transition-duration: var(--dur-press);
+  transition-timing-function: var(--ease-press);
+}
+
+.text-button:disabled,
+.link-button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+  transform: none;
 }
 
 .small-text {
@@ -1232,15 +1288,24 @@ kbd {
   text-underline-offset: 2px;
   text-align: right;
   border-radius: 3px;
+  transition: color var(--dur-hover) var(--ease-hover), opacity var(--dur-hover) var(--ease-hover), transform var(--dur-release) var(--ease-hover);
 }
 
 .row-action:hover:not(:disabled) {
   color: var(--text);
 }
 
+.row-action:active:not(:disabled) {
+  transform: scale(0.97);
+  opacity: 0.82;
+  transition-duration: var(--dur-press);
+  transition-timing-function: var(--ease-press);
+}
+
 .row-action:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+  transform: none;
 }
 
 .home-status-foot {
@@ -1469,13 +1534,25 @@ kbd {
   line-height: 1.45;
   color: var(--text-2);
   cursor: pointer;
-  transition: color 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
+  transition: color var(--dur-hover) var(--ease-hover), border-color var(--dur-hover) var(--ease-hover), background-color var(--dur-hover) var(--ease-hover), transform var(--dur-release) var(--ease-hover);
 }
 
-.chip-button:hover {
+.chip-button:hover:not(:disabled) {
   color: var(--text);
   border-color: var(--line-strong);
   background: var(--card-hover);
+}
+
+.chip-button:active:not(:disabled) {
+  transform: scale(0.965);
+  transition-duration: var(--dur-press);
+  transition-timing-function: var(--ease-press);
+}
+
+.chip-button:disabled {
+  opacity: 0.46;
+  cursor: not-allowed;
+  transform: none;
 }
 
 .typed-actions .button-row {
@@ -1579,12 +1656,18 @@ kbd {
   color: var(--text-2);
   font: inherit;
   cursor: pointer;
-  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+  transition: background-color var(--dur-hover) var(--ease-hover), color var(--dur-hover) var(--ease-hover), border-color var(--dur-hover) var(--ease-hover), transform var(--dur-release) var(--ease-hover);
 }
 
-.settings-nav-item:hover {
+.settings-nav-item:hover:not(:disabled) {
   background: var(--card);
   color: var(--text);
+}
+
+.settings-nav-item:active:not(:disabled) {
+  transform: scale(0.98);
+  transition-duration: var(--dur-press);
+  transition-timing-function: var(--ease-press);
 }
 
 .settings-nav-item.is-active {
@@ -1782,11 +1865,21 @@ kbd {
   text-align: left;
   color: var(--text);
   font: inherit;
-  transition: border-color 0.14s ease, background-color 0.14s ease;
+  transition: border-color var(--dur-hover) var(--ease-hover), background-color var(--dur-hover) var(--ease-hover), transform var(--dur-release) var(--ease-hover);
 }
 
 .option-radio:hover:not(:disabled) {
   border-color: var(--line-strong);
+}
+
+.option-radio:hover:not(:disabled):not(.is-active) {
+  background: var(--card-hover);
+}
+
+.option-radio:active:not(:disabled) {
+  transform: scale(0.988);
+  transition-duration: var(--dur-press);
+  transition-timing-function: var(--ease-press);
 }
 
 .option-radio.is-active {
@@ -1798,6 +1891,7 @@ kbd {
 .option-radio:disabled {
   cursor: wait;
   opacity: 0.75;
+  transform: none;
 }
 
 .radio-dot {
@@ -1909,7 +2003,7 @@ kbd {
   background: var(--input-bg);
   border: 1px solid var(--line-strong);
   position: relative;
-  transition: background-color 0.15s ease, border-color 0.15s ease;
+  transition: background-color var(--dur-hover) var(--ease-hover), border-color var(--dur-hover) var(--ease-hover);
   flex: none;
 }
 
@@ -1921,7 +2015,21 @@ kbd {
   height: 16px;
   border-radius: 50%;
   background: var(--text-2);
-  transition: transform 0.15s ease, background-color 0.15s ease;
+  transition: transform var(--dur-release) var(--ease-hover), background-color var(--dur-hover) var(--ease-hover);
+}
+
+.switch:hover:not(.is-disabled) .switch-track {
+  border-color: var(--text-2);
+}
+
+.switch:active:not(.is-disabled) input:not(:checked) + .switch-track .switch-thumb {
+  transform: scale(0.92);
+  transition-duration: var(--dur-press);
+}
+
+.switch:active:not(.is-disabled) input:checked + .switch-track .switch-thumb {
+  transform: translateX(18px) scale(0.92);
+  transition-duration: var(--dur-press);
 }
 
 .switch input:checked + .switch-track {
@@ -2095,6 +2203,84 @@ kbd {
   line-height: 1.35;
 }
 
+.select-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 30px;
+  cursor: pointer;
+  transition: background-color var(--dur-hover) var(--ease-hover), border-color var(--dur-hover) var(--ease-hover), color var(--dur-hover) var(--ease-hover), box-shadow var(--dur-hover) var(--ease-hover), transform var(--dur-release) var(--ease-hover);
+}
+
+.select-chevron {
+  position: absolute;
+  right: 9px;
+  top: 50%;
+  color: var(--muted);
+  pointer-events: none;
+  transform: translateY(-50%);
+  transition: color var(--dur-hover) var(--ease-hover), opacity var(--dur-hover) var(--ease-hover), transform var(--dur-release) var(--ease-hover);
+}
+
+.select-wrap:hover .select:not(:disabled) {
+  border-color: var(--line-strong);
+  background-color: var(--card-hover);
+}
+
+.select-wrap:hover .select:not(:disabled) + .select-chevron {
+  color: var(--text);
+  transform: translateY(calc(-50% + 1px));
+}
+
+.select-wrap .select:active:not(:disabled) {
+  transform: scale(0.99);
+  transition-duration: var(--dur-press);
+  transition-timing-function: var(--ease-press);
+}
+
+.select-wrap .select:active:not(:disabled) + .select-chevron {
+  color: var(--primary);
+  transform: translateY(calc(-50% + 1.5px));
+  transition-duration: var(--dur-press);
+  transition-timing-function: var(--ease-press);
+}
+
+.select-wrap .select:focus-visible + .select-chevron {
+  color: var(--primary);
+  transform: translateY(calc(-50% + 1px));
+}
+
+@supports selector(:open) {
+  .select-wrap:hover .select:not(:disabled):open + .select-chevron,
+  .select-wrap .select:not(:disabled):open + .select-chevron {
+    color: var(--primary);
+    transform: translateY(-50%) rotate(180deg);
+  }
+}
+
+.select:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.select-wrap .select:disabled + .select-chevron {
+  opacity: 0.42;
+}
+
+@media (forced-colors: active) {
+  .select-chevron {
+    color: ButtonText;
+  }
+}
+
 .input::placeholder {
   color: var(--muted);
 }
@@ -2161,11 +2347,21 @@ kbd {
   text-align: left;
   color: var(--text);
   font: inherit;
-  transition: border-color 0.14s ease, background-color 0.14s ease;
+  transition: border-color var(--dur-hover) var(--ease-hover), background-color var(--dur-hover) var(--ease-hover), transform var(--dur-release) var(--ease-hover);
 }
 
-.theme-option:hover {
+.theme-option:hover:not(:disabled) {
   border-color: var(--line-strong);
+}
+
+.theme-option:hover:not(:disabled):not(.is-active) {
+  background: var(--card-hover);
+}
+
+.theme-option:active:not(:disabled) {
+  transform: scale(0.988);
+  transition-duration: var(--dur-press);
+  transition-timing-function: var(--ease-press);
 }
 
 .theme-option.is-active {
@@ -2247,6 +2443,7 @@ kbd {
   min-height: 27px;
   padding: 3px 9px;
   font-size: 11px;
+  pointer-events: none;
 }
 
 .theme-preview .status-chip {
@@ -3154,12 +3351,18 @@ kbd {
   align-items: flex-start;
   gap: 0;
   text-align: left;
-  transition: background-color 0.14s ease, color 0.14s ease;
+  transition: background-color var(--dur-hover) var(--ease-hover), color var(--dur-hover) var(--ease-hover), transform var(--dur-release) var(--ease-hover);
 }
 
 .segmented button:hover:not(:disabled) {
   color: var(--text);
   background: var(--card);
+}
+
+.segmented button:active:not(:disabled) {
+  transform: scale(0.97);
+  transition-duration: var(--dur-press);
+  transition-timing-function: var(--ease-press);
 }
 
 .segmented button.is-active {
@@ -3170,6 +3373,7 @@ kbd {
 .segmented button:disabled {
   cursor: default;
   opacity: 0.72;
+  transform: none;
 }
 
 .segmented button.is-active:disabled {
@@ -3182,11 +3386,15 @@ kbd {
   opacity: 0.84;
 }
 
+.script-group-lang .select-wrap {
+  width: auto;
+}
+
 .script-group-lang .select {
   width: auto;
   min-width: 118px;
   min-height: 32px;
-  padding: 4px 8px;
+  padding: 4px 28px 4px 8px;
   font-size: 12px;
 }
 
@@ -3219,12 +3427,18 @@ kbd {
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
-  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+  transition: background-color var(--dur-hover) var(--ease-hover), color var(--dur-hover) var(--ease-hover), border-color var(--dur-hover) var(--ease-hover), transform var(--dur-release) var(--ease-hover);
 }
 
 .tab:hover:not(:disabled) {
   color: var(--text);
   background: var(--card);
+}
+
+.tab:active:not(:disabled) {
+  transform: scale(0.98);
+  transition-duration: var(--dur-press);
+  transition-timing-function: var(--ease-press);
 }
 
 .tab.is-active {
@@ -3235,6 +3449,7 @@ kbd {
 .tab:disabled {
   opacity: 0.42;
   cursor: default;
+  transform: none;
 }
 
 .tab-count {
@@ -4122,6 +4337,38 @@ kbd {
   .swarm-keys kbd {
     box-shadow: none;
   }
+
+  .button:active:not(:disabled),
+  .brand-button:active:not(:disabled),
+  .side-item:active:not(:disabled),
+  .settings-nav-item:active:not(:disabled),
+  .chip-button:active:not(:disabled),
+  .segmented button:active:not(:disabled),
+  .tab:active:not(:disabled),
+  .option-radio:active:not(:disabled),
+  .theme-option:active:not(:disabled),
+  .accent-option:active:not(:disabled),
+  .text-button:active:not(:disabled),
+  .link-button:active:not(:disabled),
+  .row-action:active:not(:disabled),
+  .toast-close:active:not(:disabled),
+  .select-wrap .select:active:not(:disabled) {
+    transform: none !important;
+  }
+
+  .select-wrap:hover .select:not(:disabled) + .select-chevron,
+  .select-wrap .select:active:not(:disabled) + .select-chevron,
+  .select-wrap .select:focus-visible + .select-chevron {
+    transform: translateY(-50%) !important;
+  }
+
+  .switch:active:not(.is-disabled) input:not(:checked) + .switch-track .switch-thumb {
+    transform: none !important;
+  }
+
+  .switch:active:not(.is-disabled) input:checked + .switch-track .switch-thumb {
+    transform: translateX(18px) !important;
+  }
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -4453,11 +4700,21 @@ body.is-overlay {
   font: inherit;
   cursor: pointer;
   text-align: left;
-  transition: border-color 0.14s ease, background-color 0.14s ease;
+  transition: border-color var(--dur-hover) var(--ease-hover), background-color var(--dur-hover) var(--ease-hover), transform var(--dur-release) var(--ease-hover);
 }
 
-.accent-option:hover {
+.accent-option:hover:not(:disabled) {
   border-color: var(--line-strong);
+}
+
+.accent-option:hover:not(:disabled):not(.is-active) {
+  background: var(--card-hover);
+}
+
+.accent-option:active:not(:disabled) {
+  transform: scale(0.988);
+  transition-duration: var(--dur-press);
+  transition-timing-function: var(--ease-press);
 }
 
 .accent-option.is-active {
@@ -4663,6 +4920,38 @@ body.is-overlay {
 
 [data-reduce-motion="true"] .swarm[data-mode="rows"] .particle:nth-child(4n) {
   animation: none !important;
+}
+
+[data-reduce-motion="true"] .button:active:not(:disabled),
+[data-reduce-motion="true"] .brand-button:active:not(:disabled),
+[data-reduce-motion="true"] .side-item:active:not(:disabled),
+[data-reduce-motion="true"] .settings-nav-item:active:not(:disabled),
+[data-reduce-motion="true"] .chip-button:active:not(:disabled),
+[data-reduce-motion="true"] .segmented button:active:not(:disabled),
+[data-reduce-motion="true"] .tab:active:not(:disabled),
+[data-reduce-motion="true"] .option-radio:active:not(:disabled),
+[data-reduce-motion="true"] .theme-option:active:not(:disabled),
+[data-reduce-motion="true"] .accent-option:active:not(:disabled),
+[data-reduce-motion="true"] .text-button:active:not(:disabled),
+[data-reduce-motion="true"] .link-button:active:not(:disabled),
+[data-reduce-motion="true"] .row-action:active:not(:disabled),
+[data-reduce-motion="true"] .toast-close:active:not(:disabled),
+[data-reduce-motion="true"] .select-wrap .select:active:not(:disabled) {
+  transform: none !important;
+}
+
+[data-reduce-motion="true"] .select-wrap:hover .select:not(:disabled) + .select-chevron,
+[data-reduce-motion="true"] .select-wrap .select:active:not(:disabled) + .select-chevron,
+[data-reduce-motion="true"] .select-wrap .select:focus-visible + .select-chevron {
+  transform: translateY(-50%) !important;
+}
+
+[data-reduce-motion="true"] .switch:active:not(.is-disabled) input:not(:checked) + .switch-track .switch-thumb {
+  transform: none !important;
+}
+
+[data-reduce-motion="true"] .switch:active:not(.is-disabled) input:checked + .switch-track .switch-thumb {
+  transform: translateX(18px) !important;
 }
 
 @media (max-width: 640px) {

@@ -527,6 +527,30 @@ expect(
     "spoken-only override inherits global output mode"
 )
 
+do {
+    let hindi = GlobalPreferences.default.selectingLanguage(.hi)
+    let hinglish = applyingOutputModeToggle(hindi, toggle: .hinglish, isOn: true)
+    let english = hinglish.selectingLanguage(.en)
+    expect(english.spokenLanguage == .en && english.outputMode == .plain && english.hiScript == .native,
+           "Hindi + Hinglish to English clears the mode and Romanized script")
+    expect(SpokenLanguage.en.availableOutputModes == [.plain], "English has no Hindi or translation segment")
+    expect(effectiveOutputMode(for: english.selectingLanguage(.hi)) == .plain,
+           "returning to Hindi does not revive a stale selection")
+    var stale = hinglish
+    stale.spokenLanguage = .en
+    expect(stale.selectingLanguage(.en) == english, "repair saved English + Hinglish on launch")
+    stale.outputMode = nil
+    expect(stale.selectingLanguage(.en) == english, "repair legacy Romanized Hindi with English")
+    let translation = applyingOutputModeToggle(hindi, toggle: .translate, isOn: true)
+    expect(translation.selectingLanguage(.en) == english, "English clears translation")
+    for language in SpokenLanguage.allCases {
+        let next = hinglish.selectingLanguage(language)
+        expect(language.availableOutputModes.contains(effectiveOutputMode(for: next))
+               && (next.outputMode == .hinglish) == (language == .hi || language == .auto),
+               "valid output after switching from Hinglish to \(language)")
+    }
+}
+
 // MARK: - Languages redesign: routing
 
 expect(
@@ -1037,7 +1061,35 @@ _ = indicatorGesture.handle(.optionUp(atMs: 360))
 expect(dictationIndicatorVisible(activeCapture: true, gesture: indicatorGesture), "indicator stays visible throughout hands-free")
 _ = indicatorGesture.handle(.optionDown(atMs: 500))
 expect(dictationIndicatorVisible(activeCapture: true, gesture: indicatorGesture), "indicator visible while stop tap pressed")
-expect(!dictationIndicatorVisible(activeCapture: true, gesture: DictationGesture()), "click/idle gesture never shows indicator even while recording")
+expect(dictationIndicatorVisible(activeCapture: true, gesture: DictationGesture(), clickStarted: true), "click recording shows the quill")
+expect(!dictationIndicatorVisible(activeCapture: false, gesture: DictationGesture(), clickStarted: true), "stopped click recording hides the quill")
+do {
+    var gate = RecordingCueGate()
+    var gesture = DictationGesture()
+    func cue(_ time: Double, click: Bool = false) -> Bool {
+        gate.consume(sampleTime: time, gesture: gesture, clickStarted: click)
+    }
+    gate.arm(at: 1)
+    expect(!cue(0.9, click: true), "stale audio cannot trigger a new cue")
+    expect(cue(1.01, click: true) && !cue(1.05, click: true), "click plays once on first buffer")
+    _ = gesture.handle(.optionDown(atMs: 2000))
+    gate.arm(at: 2)
+    expect(!cue(2.25), "tentative tap is silent")
+    expect(cue(2.26) && !cue(2.35), "confirmed hold plays once")
+    _ = gesture.handle(.optionUp(atMs: 2400))
+    _ = gesture.handle(.optionDown(atMs: 3000))
+    gate.arm(at: 3)
+    _ = gesture.handle(.optionUp(atMs: 3100))
+    expect(!cue(3.11), "discarded tap is silent")
+    _ = gesture.handle(.optionDown(atMs: 3200))
+    gate.arm(at: 3.2)
+    _ = gesture.handle(.optionUp(atMs: 3300))
+    expect(cue(3.31) && !cue(3.4), "hands-free latch plays once")
+    gate.arm(at: 4)
+    gate.cancel()
+    expect(!cue(4.1), "cancelled session cannot play")
+}
+expect(!dictationIndicatorVisible(activeCapture: true, gesture: DictationGesture()), "idle shortcut without a click does not show indicator")
 
 // MARK: - Global Option hotkey modifier tracker and interaction boundaries
 
@@ -1131,6 +1183,24 @@ var zeroEnvelope = VoiceLevelEnvelope()
 zeroEnvelope.ingest(0, deltaTime: 0.05)
 expect(zeroEnvelope.value == 0, "silence envelope is zero")
 
+do {
+    var levels = IndicatorSampler()
+    _ = levels.ingest(level: 0, at: 1)
+    let peak = levels.ingest(level: 1, at: 1.1)
+    expect(abs(levels.animationSample(at: 1.15).current - peak / 2) < 0.0001,
+           "quill interpolates between microphone buffers")
+    let wav = RecordingCueWave.makeData()
+    expect(wav.starts(with: "RIFF".utf8) && wav[8..<12].elementsEqual("WAVE".utf8), "ready cue is WAV")
+    expect(wav.count == 44 + 8640 * 2, "ready cue is 180 ms at 48 kHz mono")
+    let pcm = stride(from: 44, to: wav.count, by: 2).map { offset in
+        Int(Int16(bitPattern: UInt16(wav[offset]) | (UInt16(wav[offset + 1]) << 8)))
+    }
+    let impactPeak = { (range: Range<Int>) in pcm[range].map { abs($0) }.max() ?? 0 }
+    expect(impactPeak(0..<960) > 1500 && impactPeak(2256..<3360) > 3500 && impactPeak(1440..<2160) < 1000,
+           "cassette key and latch are distinct impacts")
+    expect(pcm.first == 0 && pcm.last == 0, "ready cue fades at both ends")
+    expect((1000...8000).contains(pcm.map { abs($0) }.max() ?? 0), "ready cue has signal and headroom")
+}
 var sampler = IndicatorSampler()
 expect(sampler.sample(at: 1.0) == .silence, "empty sampler is silent")
 for i in 0..<20 {

@@ -28,8 +28,9 @@ The app/DMG are ad-hoc signed (`-`) for alpha use and are not Developer ID notar
 ### Shortcut, hands-free and indicator
 
 - **Hold `⌥ Option`** alone in any app, speak, then release. Option combinations (like `⌥C`) and other input cancel a pending press and pass through untouched. **Esc** cancels recording, hands-free or active transcription.
-- **Double-tap `⌥ Option`** (two quick clean taps) toggles into **hands-free** recording. The first short tap is discarded without transcription or paste; the microphone is stopped during the gap; the second tap starts fresh capture and its release locks recording on. One more clean Option tap finishes and transcribes once; Esc cancels. Chords/other input do not accidentally latch or stop; monitor interruption, capture loss and the 120 s limit reset safely. Click-started sessions stay controllable from Home and the tray menu (recording dot and Stop item) and never show the shortcut indicator.
-- The large overlay HUD is replaced by a **64 × 26 pt** bottom-centered, click-through, non-activating dark capsule. It is visible only while a shortcut-held or hands-free capture is active and disappears synchronously on release, Escape, chord, capture loss, timeout or cancellation. A single soft-white continuous line with two rising strokes is drawn in SwiftUI Canvas from smoothed local RMS (fast attack, slower decay; current sample at the center, ~75 ms delayed sample at the shoulders). Quiet speech shrinks the stroke to a thin thread; Reduce Motion draws the approved static shape. Nothing is drawn or polled while hidden.
+- **Double-tap `⌥ Option`** (two quick clean taps) toggles into **hands-free** recording. The first short tap is discarded without transcription or paste; the microphone is stopped during the gap; the second tap starts fresh capture and its release locks recording on. One more clean Option tap finishes and transcribes once; Esc cancels. Chords/other input do not accidentally latch or stop; monitor interruption, capture loss and the 120 s limit reset safely. Click-started sessions stay controllable from Home and the tray menu (recording dot and Stop item).
+- A short sound signals that the microphone is receiving audio. Hold Option past the quick-tap interval to hear it. To silence it, turn off **Recording start sound** under **Settings › Dictation**.
+- A floating quill appears while you record, even when the app is minimized. Its movement responds to your voice. Reduce Motion keeps the indicator still. It ignores clicks and disappears when recording ends.
 - There is **no text, spinner, check, cross or result window**, and automatic dictation does not raise toasts. Delivery receipts, honest fallback instructions and errors stay accessible inside Afterquill (Dictation receipt/notice and Review). Explicit user actions (Copy, model operations, etc.) keep their toasts.
 - Home draws a voice-responsive quill while recording; the menu bar shows a red recording dot and changes the dictation item to stop while capture is active.
 
@@ -63,7 +64,7 @@ What happens when something goes wrong, or a dictation is long:
 - On a computer with less than 12 GB of memory, and always on Windows, Afterquill unloads the speech model before it translates. The next dictation then starts more slowly.
 - If you use your own imported speech model and no standard model, it stays in use when you add Whisper Large. Whisper Large then handles only the languages listed above.
 
-Enable **Review before inserting** to check every draft first. In the macOS app, choose **Translate draft** in Review to translate between any two of the 22 languages with Gemma. Without it, macOS 26 or later uses the Apple translation packs on your Mac.
+On Mac, enable **Always review before pasting** to check every draft first. In the macOS app, choose **Translate draft** in Review to translate between any two of the 22 languages with Gemma. Without it, macOS 26 or later uses the Apple translation packs on your Mac.
 
 ### Appearance
 

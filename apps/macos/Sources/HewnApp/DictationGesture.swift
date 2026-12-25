@@ -275,10 +275,28 @@ enum DictationClock {
     }
 }
 
-/// Indicator visibility rule: held-shortcut capture OR locked hands-free capture, and only
-/// while capture is actually active. Click-started sessions never show the overlay indicator.
-func dictationIndicatorVisible(activeCapture: Bool, gesture: DictationGesture) -> Bool {
-    activeCapture && gesture.indicatorAllowed
+/// Shortcut release hides the panel before the recorder finishes closing.
+func dictationIndicatorVisible(activeCapture: Bool, gesture: DictationGesture, clickStarted: Bool = false) -> Bool {
+    activeCapture && (clickStarted || gesture.indicatorAllowed)
+}
+
+/// Consume the cue once, on a real audio buffer. A tentative Option press
+/// may still be a discarded tap or the start of a keyboard shortcut.
+struct RecordingCueGate {
+    private var armedAt: TimeInterval?
+
+    mutating func arm(at time: TimeInterval) { armedAt = time }
+    mutating func cancel() { armedAt = nil }
+
+    mutating func consume(sampleTime: TimeInterval, gesture: DictationGesture, clickStarted: Bool) -> Bool {
+        guard let armedAt, sampleTime >= armedAt else { return false }
+        if !clickStarted && !gesture.isHandsFree {
+            guard case .pressing(let start, _) = gesture.phase,
+                  Int(sampleTime * 1000) - start > gesture.config.tapMaxHoldMs else { return false }
+        }
+        cancel()
+        return true
+    }
 }
 
 /// Shortcut events may advance the gesture only when no unrelated click/toggle recording owns
