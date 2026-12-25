@@ -1153,7 +1153,8 @@ mod tests {
         .unwrap_err();
         assert!(matches!(
             err,
-            WorkerError::NotAvailable(_) | WorkerError::Isolation(_) | WorkerError::InvalidOutput(_)
+            // On Linux /bin/true runs as whisper-cli and writes nothing.
+            WorkerError::NotAvailable(_) | WorkerError::Isolation(_) | WorkerError::NoSpeech
         ));
         manager.shutdown();
     }

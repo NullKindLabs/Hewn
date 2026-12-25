@@ -579,7 +579,7 @@ function LanguagesSection({
             <div className="writing-head">
               <div>
                 <h3>Translate to English <span className="status-chip experimental">Local</span></h3>
-                <p>Whisper translates your speech into plain English in one pass. For Kannada and the Beta languages, install Whisper Large and Gemma 4: Afterquill then writes your words down first and translates that text. English output skips the rewrite step and turns off the script switches.</p>
+                <p>Whisper translates your speech into plain English in one pass. For Kannada, install Whisper Large and Gemma 4: Afterquill then writes your words down first and translates that text. English output skips the rewrite step and turns off the script switches.</p>
               </div>
               <Toggle
                 id="toggle-translate"

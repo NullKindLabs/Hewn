@@ -1502,9 +1502,10 @@ esac
             assert_eq!(native["modelId"], LARGE_SPEECH_MODEL_ID);
             assert!(native.get("sourceText").is_none());
         }
-        // Languages Whisper translates well keep its direct English.
-        assert_eq!(dictate(&handle, "fr", "translateToEnglish")["text"], "Whisper English");
-        assert_eq!(dictate(&handle, "hi", "translateToEnglish")["text"], "Whisper English");
+        // The translation model does not improve Whisper's own English for these.
+        for language in ["fr", "hi", "ta", "te", "bn"] {
+            assert_eq!(dictate(&handle, language, "translateToEnglish")["text"], "Whisper English", "{language}");
+        }
         assert_eq!(dictate(&handle, "fr", "transcribe")["modelId"], "whisper-small-q5_1");
 
         let drafted = json!({"text": "ನಾಳೆ ಸಭೆ ಇದೆ", "source": "kn", "target": "en"});

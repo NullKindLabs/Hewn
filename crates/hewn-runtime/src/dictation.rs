@@ -106,7 +106,7 @@ pub fn transcribe_dictation(
     let task_for = |spoken: SpokenLanguage, model: &InstalledModel| {
         let translate_after = can_translate_text
             && is_large_speech_model(model)
-            && !spoken.large_translation_is_reliable();
+            && spoken.translates_better_from_text();
         if translate_after { SpeechTask::Transcribe } else { task }
     };
     let mut large_failed = false;

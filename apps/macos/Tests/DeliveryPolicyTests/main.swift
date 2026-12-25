@@ -1167,8 +1167,9 @@ for mode in [OutputMode.plain, .translateToEnglish] {
 }
 expect(guidance(.ta, .plain) == nil, "Tamil text needs no note")
 expect(guidance(.ta, .translateToEnglish, translator: true)?.needsModel == true, "Tamil to English asks for the large model")
-expect(guidance(.ta, .translateToEnglish, large: true)?.needsModel == true, "Tamil to English asks for the translator")
-expect(guidance(.ta, .translateToEnglish, large: true, translator: true)?.needsModel == false, "Tamil to English has both models")
+for spoken in [SpokenLanguage.ta, .te, .bn] {
+    expect(guidance(spoken, .translateToEnglish, large: true)?.needsModel == false, "\(spoken) to English does not ask for the translator")
+}
 expect(guidance(.kn, .translateToEnglish, large: true)?.needsModel == true, "Kannada to English asks for the translator")
 expect(guidance(.kn, .plain, large: true)?.needsModel == false, "Kannada text is ready with the large model")
 expect(SpokenLanguage.kn.pickerLabel(withLargeModel: false) == "Kannada (experimental)", "Kannada is experimental on the small model")

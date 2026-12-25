@@ -224,10 +224,17 @@ impl SpokenLanguage {
         self == SpokenLanguage::Kn || self.speech_is_reliable(false)
     }
 
-    /// Whether Whisper Large can write English directly from this language. If not, its transcript
-    /// goes through the local translation model instead.
+    /// Whether the English that Whisper Large writes directly from this language can be trusted.
     pub fn large_translation_is_reliable(self) -> bool {
         self == SpokenLanguage::Hi || self.speech_is_reliable(true)
+    }
+
+    /// Whether to translate the transcript with the local translation model, instead of letting
+    /// Whisper Large write English directly. This clearly helps Kannada. It did not help Telugu,
+    /// Tamil or Bengali in our checks. The other weak languages are untested.
+    pub fn translates_better_from_text(self) -> bool {
+        use SpokenLanguage::*;
+        !self.large_translation_is_reliable() && !matches!(self, Ta | Te | Bn)
     }
 
     /// Marathi and Nepali share Devanagari with Hindi, but the Romanized renderer only knows

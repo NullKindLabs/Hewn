@@ -67,16 +67,38 @@ An AI assistant (Claude) compared each result with the intended meaning. No nati
 - Number words are the clearest translation fault. "Fifteen hundred rupees" became 115 rupees, even from correct Kannada text.
 - The standard model turned a Hindi "fever" into "hungry". This is why Hindi to English now opens in Review unless Whisper Large is installed.
 - Gemma 4 E4B scored 18 of 24 for Kannada but needs about 7.8 GB of memory instead of 4.6 GB, and takes about twice as long.
-- **Gap:** Telugu and Tamil speech through Whisper Large and then Gemma 4 is not measured. The app uses this path when both models are installed. We only have the scores for English made directly by Whisper Large: 0.94 for Telugu and 0.81 for Tamil. So we do not know yet which path is better.
+- Gemma 4 did not help Telugu, Tamil or Bengali, so the app uses the direct English of Whisper Large for them. All three always open in Review.
 - Typed text translated between 19 language pairs was right for 17. One Malayalam result was a loop, which the app rejects, and one Kannada result contained a broken word.
+
+Full meaning kept, 10 spoken sentences for each language, judged in the same way:
+
+| Language | Whisper Large directly | Whisper Large, then Gemma 4 E2B |
+| --- | --- | --- |
+| Telugu | 8 | 6 |
+| Tamil | 5 | 5 |
+| Bengali | 3 | 1 |
 
 A short Kannada dictation takes about 2.5 seconds from recording to English on an M4 Pro, and 5 to 7 seconds when the models are not in memory yet.
 
 ## Long recordings
 
-Whisper writes at most about 220 tokens for each 30 seconds of audio and drops the rest without a warning. Indic scripts need many tokens for each word, so a dictation could lose words after 15 to 20 seconds. The published alpha.5 has this fault, for example in Hindi.
+Whisper writes at most about 220 tokens for each 30 seconds of audio and drops the rest without a warning. Indic scripts need many tokens for each word, so a fluent dictation could lose words after 10 to 20 seconds. The published alpha.5 has this fault, for example in Hindi.
 
-The app now cuts long recordings in Hindi, Kannada, Bengali, Tamil, Telugu, Malayalam, Marathi, Gujarati, Punjabi and Nepali at quiet points and joins the text. The length of the pieces is still being tuned. This applies when speech is written down, not when Whisper makes English directly.
+The app now cuts long recordings in Hindi, Kannada, Bengali, Tamil, Telugu, Malayalam, Marathi, Gujarati, Punjabi and Nepali at quiet points and joins the text. A piece is 3 to 9 seconds long. If one is still too full, the app tries shorter pieces. This applies when speech is written down, not when Whisper makes English directly.
+
+A sentence counts as complete when at most 20% of its letters are missing and at least 60% are right. It can still contain spelling mistakes. Synthetic voices, Whisper Large, M4 Pro:
+
+| Recording | Audio | Time | Complete sentences |
+| --- | --- | --- | --- |
+| Kannada | 72 s | 28 s | 24 of 24 |
+| Kannada, fast speech | 59 s | 35 s | 23 of 24 |
+| Telugu | 47 s | 17 s | 16 of 16 |
+| Tamil | 45 s | 13 s | 17 of 17 |
+| Bengali | 52 s | 23 s | 18 of 18 |
+| Hindi | 60 s | 17 s | 20 of 20 |
+| Hindi, standard model | 60 s | 5 s | 20 of 20 |
+
+Fast speech without pauses can still lose or change a word where two pieces meet, and the app cannot always notice it. If the app does notice missing words, the text opens in Review with a warning.
 
 ## Decoding
 
@@ -85,7 +107,7 @@ The warm speech helper used a faster greedy search than `whisper-cli`, so it was
 ## Still to do
 
 - Test with real speakers and a real microphone. No other language leaves Beta before that.
-- Measure Telugu and Tamil speech through Gemma 4.
+- Test Malayalam, Marathi, Gujarati, Punjabi, Urdu and Nepali, which need real recordings.
 - Test the optional models on Windows, on Linux and on a computer with 8 GB of memory.
 
 ### The exception: Kannada text

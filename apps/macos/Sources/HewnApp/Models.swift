@@ -118,6 +118,9 @@ func languageGuidance(
         let quality = spoken == .bn || spoken == .te ? "the standard speech model is often wrong" : "we have not tested it"
         return LanguageGuidance(note: "\(name) is experimental, and \(quality). The large speech model can do better. Results always open in Review and are never pasted for you.", needsModel: true)
     }
+    if toEnglish && [.ta, .te, .bn].contains(spoken) {
+        return LanguageGuidance(note: "English made from \(name) speech is often wrong, even with the large speech model. It always opens in Review, so read it before you use it.")
+    }
     if toEnglish && !hasTranslator {
         return LanguageGuidance(note: "English made directly from \(name) speech can be wrong. With the local translation model, Afterquill writes your \(name) down first and then translates it. Translations open in Review.", needsModel: true)
     }
