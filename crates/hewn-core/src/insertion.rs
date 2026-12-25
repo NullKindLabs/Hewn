@@ -309,6 +309,17 @@ pub enum DeliveryRoute {
     CopyOnlyNoFocusSteal { text: String, reason: String },
 }
 
+/// Warning codes that never allow an automatic paste (matches native macOS `DeliveryPolicy.swift`).
+pub fn warnings_require_review(warnings: &[crate::render::RenderWarning]) -> bool {
+    warnings.iter().any(|w| {
+        matches!(
+            w.code,
+            crate::render::RenderWarningCode::GarbledTranscript
+                | crate::render::RenderWarningCode::ExperimentalLanguage
+        )
+    })
+}
+
 pub fn decide_delivery_route(
     wants_rewrite: bool,
     status: crate::render::RenderStatus,
@@ -998,5 +1009,19 @@ mod tests {
         assert!(!windows_post_paste_identity_ok(true, true, true, false, Some(&[1, 2, 3]), Some(&pw_now)));
         let other_el = WindowsUiaGate { runtime_id: vec![9, 9], ..moved };
         assert!(!windows_post_paste_identity_ok(true, true, true, false, Some(&[1, 2, 3]), Some(&other_el)));
+    }
+
+    #[test]
+    fn garbled_and_experimental_language_warnings_always_require_review() {
+        use crate::render::{RenderWarning, RenderWarningCode};
+        let warn = |code| RenderWarning {
+            code,
+            message: "msg".into(),
+            source_range: None,
+        };
+        assert!(warnings_require_review(&[warn(RenderWarningCode::GarbledTranscript)]));
+        assert!(warnings_require_review(&[warn(RenderWarningCode::ExperimentalLanguage)]));
+        assert!(!warnings_require_review(&[warn(RenderWarningCode::AmbiguousScriptMismatch)]));
+        assert!(!warnings_require_review(&[]));
     }
 }

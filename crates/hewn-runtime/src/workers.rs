@@ -1600,9 +1600,38 @@ whisper_print_timings:       total time =    310.00 ms
             while !stop_server.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
-                        let mut buf = [0u8; 256];
-                        let _ = stream.read(&mut buf);
-                        let _ = std::io::Write::write_all(&mut stream, b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+                        // On Windows Winsock2, accepted sockets inherit the listener's nonblocking
+                        // mode. Switch back to blocking with bounded timeouts and drain the HTTP
+                        // request before replying + FIN shutdown so curl never sees a TCP RST (56).
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                        let mut req = Vec::with_capacity(512);
+                        let mut buf = [0u8; 512];
+                        while req.len() < 4096 {
+                            match stream.read(&mut buf) {
+                                Ok(0) => break,
+                                Ok(n) => {
+                                    req.extend_from_slice(&buf[..n]);
+                                    if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                                        break;
+                                    }
+                                }
+                                Err(e)
+                                    if e.kind() == std::io::ErrorKind::WouldBlock
+                                        || e.kind() == std::io::ErrorKind::TimedOut =>
+                                {
+                                    break;
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        let _ = std::io::Write::write_all(
+                            &mut stream,
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                        );
+                        let _ = std::io::Write::flush(&mut stream);
+                        let _ = stream.shutdown(std::net::Shutdown::Write);
                         served += 1;
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {

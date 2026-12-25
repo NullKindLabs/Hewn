@@ -187,7 +187,7 @@ export default function History({ boot, onBootChange, onOpenDictation, onOpenSet
                       return (
                         <li key={entry.id} className="history-entry-row">
                           <div className="history-entry-copy">
-                            <p className={`history-entry-text ${expanded ? "is-expanded" : ""}`}>{entry.text}</p>
+                            <p className={`history-entry-text ${expanded ? "is-expanded" : ""}`} dir="auto">{entry.text}</p>
                             <span className="history-meta">
                               {source} · {formatClock(entry.createdAtUnix)}
                             </span>
