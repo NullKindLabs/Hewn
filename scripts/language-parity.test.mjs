@@ -46,6 +46,19 @@ test("Swift and Rust agree on which languages must open in Review", () => {
   assert.deepEqual(swiftCodes, rustCodes);
 });
 
+test("Swift and Rust agree on the special models and what the large one fixes", () => {
+  const swift = read("apps/macos/Sources/HewnApp/Models.swift");
+  const rust = read("crates/hewn-runtime/src/models.rs");
+  assert.equal(extract(swift, /let largeSpeechModelId = "([^"]+)"/), extract(rust, /const LARGE_SPEECH_MODEL_ID: &str = "([^"]+)"/));
+  assert.equal(extract(swift, /let defaultSpeechModelId = "([^"]+)"/), extract(rust, /const ENGLISH_TRANSLATION_MODEL_ID: &str = "([^"]+)"/));
+  const catalog = JSON.parse(read("catalog/catalog.json")).payload.models.map((m) => m.id);
+  for (const name of ["LARGE_SPEECH_MODEL_ID", "TRANSLATION_MODEL_ID", "ENGLISH_TRANSLATION_MODEL_ID"]) {
+    assert.ok(catalog.includes(extract(rust, new RegExp(`const ${name}: &str = "([^"]+)"`))), name);
+  }
+  const fixedRust = extract(read("crates/hewn-core/src/lang.rs"), /fn large_speech_is_reliable[^{]+\{\s*self == SpokenLanguage::(\w+)/);
+  assert.equal(extract(swift, /func isExperimental\(withLargeModel[^{]+\{[^}]*self == \.(\w+)/), fixedRust.toLowerCase());
+});
+
 test("Rust SpokenLanguage, ALL, SUPPORTED and Whisper hints agree", () => {
   const rust = read("crates/hewn-core/src/lang.rs");
   const variants = extract(rust, /pub enum SpokenLanguage\s*\{([^}]+)\}/);

@@ -236,7 +236,7 @@ struct DictationView: View {
                         Text(SpokenLanguage.auto.displayName).tag(SpokenLanguage.auto)
                         Divider()
                         ForEach(SpokenLanguage.allCases.filter { $0 != .auto }) { language in
-                            Text(language.pickerLabel).tag(language)
+                            Text(language.pickerLabel(withLargeModel: state.hasLargeSpeechModel)).tag(language)
                         }
                     }
                     .pickerStyle(.menu)

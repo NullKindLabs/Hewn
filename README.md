@@ -42,13 +42,18 @@ The app/DMG are ad-hoc signed (`-`) for alpha use and are not Developer ID notar
 
 ### Dictation and translation
 
-In **Settings → Languages**, choose Auto or a spoken language. Choose **Same language** to transcribe, or **Translate to English** with the curated Whisper Small model. For English dictation, select English and Same language.
+In **Settings → Languages**, choose Auto or a spoken language. Choose **Same language** to transcribe, or **Translate to English**. For English dictation, select English and Same language.
 
-The language picker includes English, Spanish, French, Hindi, Kannada, Bengali, Tamil, Telugu, Malayalam, Marathi, Gujarati, Punjabi, Urdu, Nepali, German, Italian, Portuguese, Japanese, Korean, Chinese, Arabic and Russian. Accuracy varies. Kannada, Bengali, Telugu, Malayalam, Marathi, Gujarati, Punjabi, Urdu and Nepali are marked **Beta**: the shipped speech model fails on them or they are untested. Kannada does not produce usable text or English yet. See the [language benchmark](docs/verification/language-benchmark.md).
+The language picker includes English, Spanish, French, Hindi, Kannada, Bengali, Tamil, Telugu, Malayalam, Marathi, Gujarati, Punjabi, Urdu, Nepali, German, Italian, Portuguese, Japanese, Korean, Chinese, Arabic and Russian. Accuracy varies. Kannada, Bengali, Telugu, Malayalam, Marathi, Gujarati, Punjabi, Urdu and Nepali are marked **Beta**: the standard speech model fails on them or they are untested. See the [language benchmark](docs/verification/language-benchmark.md).
 
-Beta languages, Tamil to English, and any transcript that looks garbled always open in Review. Afterquill never pastes them automatically.
+Two optional models in **Local models** do better:
 
-Enable **Review before inserting** to check a draft first. On macOS 26 or later, choose **Translate draft** in Review and select a source and target supported by the installed Apple translation packs. If a pair is unavailable, try dictating into English first and translating that draft. Review the result before choosing Copy or Insert.
+- **Whisper Large v3** (1.08 GB) makes Kannada text usable and Hindi much more accurate. Afterquill uses it only for Kannada, Hindi, Tamil and the Beta languages. Every other language keeps the fast standard model.
+- **Gemma 4 E2B** (2.84 GB, about 4.6 GB of memory while it works) translates text on this Mac. With both models, Afterquill writes your Kannada down first and then translates it to English. In our test 15 of 24 spoken Kannada sentences kept their full meaning, so check the result: numbers and small words can be wrong.
+
+Review always opens first, and nothing is pasted for you, for Beta languages, text translated by Gemma, Tamil to English, Hindi to English without Whisper Large, and any transcript that looks garbled. Kannada leaves Beta when Whisper Large is installed. If a translation fails, Review shows what you said.
+
+Enable **Review before inserting** to check every draft first. Choose **Translate draft** in Review to translate between any two of the 22 languages with Gemma. Without it, macOS 26 or later uses the Apple translation packs on your Mac.
 
 ### Appearance
 
@@ -144,12 +149,14 @@ python3 scripts/benchmark-dictation-latency.py \
 
 Rebuild the self-contained workers with `brew install cmake` then `./scripts/bundle-workers.sh`. It downloads pinned whisper.cpp v1.9.6 and llama.cpp b12977 source tarballs (SHA-256 checked), builds both statically with `GGML_BACKEND_DL=OFF` and no OpenMP (whisper with embedded Metal; llama CPU-only), builds the optional `hewn-whisper-helper` from the same pinned whisper.cpp build, relocates only `/System` + `/usr/lib` dependencies, ad-hoc signs them, and writes them to `apps/desktop/src-tauri/resources/worker`.
 
-## Model catalog and development signing key
+## Model catalog and signing key
 
-- Catalog envelope: `catalog/catalog.json` (schema 1, sequence 1). Ed25519 signature over canonical compact JSON of the payload. Runtime embeds the payload bytes, the public key and key id in `crates/hewn-runtime/src/catalog.rs`.
-- The current key (`hewn-dev-2026`) is a **development key** stored at `catalog/keys/dev-signing-key.json` for reproducible prototype builds. It is not a production release key. Rotate it into protected CI secrets before any public release. See `catalog/README.md`.
+- Catalog envelope: `catalog/catalog.json` (schema 1, sequence 2). Ed25519 signature over canonical compact JSON of the payload. Runtime embeds the payload bytes, the public key and key id in `crates/hewn-runtime/src/catalog.rs`.
+- The key is `afterquill-2026`. The secret half is held by the maintainers and is never in the repository, in CI or in the app. See `catalog/README.md`.
 - Curated models:
-  - `whisper-small-q5_1` — `ggml-small-q5_1.bin`, 190,085,487 bytes, MIT, `ggerganov/whisper.cpp`, SHA-256 `ae85e4a9…0411bb`. One shared model serves all spoken languages and both script switches.
+  - `whisper-small-q5_1` — `ggml-small-q5_1.bin`, 190,085,487 bytes, MIT, `ggerganov/whisper.cpp`, SHA-256 `ae85e4a9…0411bb`. The required speech model.
+  - `whisper-large-v3-q5_0`: `ggml-large-v3-q5_0.bin`, 1,081,140,203 bytes, MIT, `ggerganov/whisper.cpp`, SHA-256 `d75795ec…d98ad1`. Optional, for languages the standard model struggles with.
+  - `gemma-4-e2b-it-q4_0`: `gemma-4-E2B-it-Q4_0.gguf`, 2,841,481,184 bytes, Apache-2.0, `ggml-org/gemma-4-E2B-it-GGUF`, SHA-256 `8e30dff3…7e6a52`. Optional translation model.
   - `smollm2-360m-instruct-q4km` — `SmolLM2-360M-Instruct-Q4_K_M.gguf`, 270,590,880 bytes, Apache-2.0, `bartowski/SmolLM2-360M-Instruct-GGUF`, SHA-256 `2fa3f013…bac9c2`. Optional rewrite model, labelled experimental.
 - Language packs in the catalog expose exactly the five rows (en, es, fr, hi, kn). Hindi and Kannada mixed-script modes are labelled **experimental** until speech-pilot gates pass; deterministic rendering tests alone do not promote them.
 
@@ -170,7 +177,7 @@ See [`docs/PRIVACY.md`](docs/PRIVACY.md). All inference and user data stay local
 crates/hewn-core/       pure offline core (renderer, lexicons, diff/rewrite validation, prefs, packs, glossary, insertion policy)
 crates/hewn-runtime/    settings/model store, download service, GGUF/whisper import checks, worker supervision, optional warm helper, timing
 crates/hewn-cli/        `hewn` spike/verification CLI, catalog signing tool, helper mode and paired benchmark
-catalog/                signed catalog + development signing key + provenance/license notes
+catalog/                signed catalog + provenance/license notes
 apps/desktop/           Tauri 2 + React shell (visible Afterquill branding), native macOS adapter, bundled worker resources + approved icon sources
 apps/macos/             Native SwiftUI + AppKit Afterquill app (source folder/module internal path `HewnApp` preserved)
 scripts/                worker bundling + optional helper source, preview fixtures, screenshots, contrast, brand assets, release contract, benchmark harness
@@ -180,7 +187,7 @@ docs/                   verification, privacy, release, design/history, screensh
 
 ## Contracts and limits
 
-- The signed model catalog still describes the original five language packs, so Local models says "five dictation languages". The new inputs use the shared multilingual model without installing separate packs.
+- The signed model catalog still lists the original five language packs. The other languages use the same multilingual models without separate packs.
 - Curated weights are not bundled in installers. The bundled workers are MIT-licensed whisper.cpp and llama.cpp built statically from pinned upstream commits (no Homebrew dylibs, no dynamic ggml backend lookup). The packaged desktop app resolves workers only inside its own `Contents/Resources` tree and ignores `HEWN_*` environment variables and `PATH`; the CLI retains dev-only override discovery for verification.
 - The warm helper is enabled by default. Native Apple silicon measurements of latency, transcript quality and resource use are pending.
 - Alpha releases are ad-hoc signed and not notarized. Windows/Linux packaging, installed-build gates, clean-machine checks, upgrade tests and speech-quality pilots remain unverified.

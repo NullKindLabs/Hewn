@@ -23,7 +23,7 @@ For version `<v>` (from tag `v<v>`, e.g. tag `v0.1.0-preview.1` → version `0.1
 - `publish`: only after `build-macos` succeeds; `permissions: contents: write` only; downloads artifacts, verifies `SHA256SUMS`, and creates/updates a prerelease GitHub Release using the verified files. No assets are replaced after a final publication (a new tag/version is required). No remote repository rename is performed by this workflow.
 - Windows/Linux packages are listed in the release contract for future milestones; their build jobs/packaging are not implemented in this macOS preview branch and the contract intentionally fails closed if expected assets are absent.
 
-Model packs and weights are **not** release assets and never go inside app installers. They are served from the signed catalog by the app's explicit download service. The catalog signing key (`catalog/keys/dev-signing-key.json`) is a development key and must be rotated into protected CI secrets before any public release; the public key constant in `crates/hewn-runtime/src/catalog.rs` must be updated in the same commit.
+Model packs and weights are **not** release assets and never go inside app installers. They are served from the signed catalog by the app's explicit download service. A maintainer signs the catalog with the `afterquill-2026` key, which stays outside the repository and CI. To rotate it, update the key id and public key in `crates/hewn-runtime/src/catalog.rs` in the same commit.
 
 ## Required pre-publish checks (from PLAN.md)
 

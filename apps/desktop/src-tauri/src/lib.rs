@@ -17,14 +17,14 @@ use hewn_core::insertion::{
     confirmed_paste_clipboard_flags, expected_text_after_paste, plan_insertion, try_claim_delivery,
     unconfirmed_paste_clipboard_flags, FallbackReason, FocusChange, InsertionContext, InsertionPlan,
 };
-use hewn_core::lang::{ScriptPreference, SpokenLanguage};
+use hewn_core::lang::{restore_telugu_script, ScriptPreference, SpokenLanguage};
 use hewn_core::packs::{ModelEntry, ModelKind, VerifiedCatalog};
 use hewn_core::prefs::{
     resolve_preferences, AppOverride, AppOverrideMap, AppSettings, GlobalPreferences,
     PreferenceOverride, ResolvedPreferences, ThemePreference,
 };
 use hewn_core::render::{
-    render_transcript, speech_quality_warnings, PackVersions, RecognitionMetadata, RenderInput, RenderResult, RenderStatus,
+    render_transcript, speech_quality_warnings, PackVersions, RecognitionMetadata, RenderInput, RenderResult, RenderStatus, SpeechPath,
 };
 use hewn_core::rewrite::{build_rewrite_prompt, REWRITE_DEADLINE_MS};
 use hewn_runtime::catalog::embedded_catalog;
@@ -32,8 +32,8 @@ use hewn_runtime::download::{
     fetch_catalog_model, DownloadProgress, DownloadService, DownloadState,
 };
 use hewn_runtime::models::{
-    active_model_for, check_entry_compatibility, import_model, list_installed, load_installed,
-    remove_model, rollback_model, verify_model, InstalledModel,
+    active_model_for, check_entry_compatibility, import_model, is_large_speech_model, list_installed,
+    load_installed, remove_model, rollback_model, speech_model_for, verify_model, InstalledModel,
 };
 use hewn_runtime::paths::HewnPaths;
 use hewn_runtime::store::{
@@ -535,8 +535,8 @@ fn rewrite_ready(state: &AppState) -> Option<InstalledModel> {
     active_model_for(&state.paths, ModelKind::Rewrite).filter(|m| model_files_ok(state, m))
 }
 
-fn speech_ready(state: &AppState) -> Option<InstalledModel> {
-    active_model_for(&state.paths, ModelKind::Speech).filter(|m| model_files_ok(state, m))
+fn speech_ready(state: &AppState, language: SpokenLanguage) -> Option<InstalledModel> {
+    speech_model_for(&state.paths, language).filter(|m| model_files_ok(state, m))
 }
 
 fn model_files_ok(state: &AppState, model: &InstalledModel) -> bool {
@@ -1566,7 +1566,6 @@ fn begin_dictation(app: &AppHandle, state: &Arc<AppState>, mode: TriggerMode) ->
     }
 
     let source = SessionSource::Microphone;
-    let speech = speech_ready(state);
     let whisper = discover_desktop_worker(WHISPER_BIN);
     let perms = permission_status();
 
@@ -1588,6 +1587,7 @@ fn begin_dictation(app: &AppHandle, state: &Arc<AppState>, mode: TriggerMode) ->
         let resolved = resolve_preferences(&inner.prefs, &inner.overrides, app_id.as_deref());
         (app_id, app_name, resolved)
     };
+    let speech = speech_ready(state, resolved.spoken_language);
 
     if speech.is_none() {
         let view = install_error_session(
@@ -1816,7 +1816,7 @@ fn stop_recording_and_transcribe(app: AppHandle, state: Arc<AppState>) {
     // Stage moved Recording -> Transcribing while Esc stays armed (derived from state).
     schedule_escape_reconcile(&app, &state);
 
-    let Some(model) = speech_ready(&state) else {
+    let Some(model) = speech_ready(&state, language) else {
         fail_active_session(&app, &state, &id, generation, "missingSpeechModel", "The speech model is no longer available. Open Local models to reinstall it; the audio was not sent anywhere.".into(), NextAction::OpenModels, true, Some(3200));
         return;
     };
@@ -1831,6 +1831,9 @@ fn stop_recording_and_transcribe(app: AppHandle, state: Arc<AppState>) {
             return;
         }
     };
+
+    let large_model = is_large_speech_model(&model);
+    let timeout = Duration::from_secs(if large_model { 120 } else { 60 });
 
     let app_task = app.clone();
     let state_task = state.clone();
@@ -1847,13 +1850,13 @@ fn stop_recording_and_transcribe(app: AppHandle, state: Arc<AppState>) {
                 return Err(WorkerError::InvalidOutput(e));
             }
             let _wav_guard = TempGuard::new(&wav_path);
-            let outcome = transcribe_wav(&whisper, &model_path, &wav_path, language, Duration::from_secs(60), &cancel);
+            let outcome = transcribe_wav(&whisper, &model_path, &wav_path, language, timeout, &cancel);
             let _ = s_inner;
             outcome
         })
         .await;
         match result {
-            Ok(Ok(output)) => handle_asr_success(app_task, state_task, id_task, generation, output),
+            Ok(Ok(output)) => handle_asr_success(app_task, state_task, id_task, generation, output, large_model),
             Ok(Err(err)) => {
                 let (code, msg) = match &err {
                     WorkerError::Cancelled => return,
@@ -1876,6 +1879,7 @@ fn handle_asr_success(
     id: String,
     generation: u64,
     output: hewn_runtime::workers::TranscriptionOutput,
+    large_model: bool,
 ) {
     let (prefs, render) = {
         let mut inner = state.lock();
@@ -1893,7 +1897,10 @@ fn handle_asr_success(
         let Some(prefs) = session.view.preferences.clone() else {
             return;
         };
-        let original = output.text.clone();
+        let original = match prefs.spoken_language {
+            SpokenLanguage::Te => restore_telugu_script(&output.text),
+            _ => output.text.clone(),
+        };
         let started = std::time::Instant::now();
         let auto = prefs.spoken_language == SpokenLanguage::Auto;
         let detected = output
@@ -1919,7 +1926,7 @@ fn handle_asr_success(
             &original,
             prefs.spoken_language,
             detected.as_deref(),
-            false,
+            SpeechPath::Transcribed { large_model },
         ));
         session.view.original_asr = Some(original);
         session.view.timings.asr_ms = Some(output.elapsed_ms);

@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "keyId": "hewn-dev-2026",
+  "keyId": "afterquill-2026",
   "payload": {
-    "issuedAt": "2026-12-23T00:00:00Z",
+    "issuedAt": "2026-12-25T00:00:00Z",
     "languagePacks": [
       {
         "asrModelIds": [
@@ -102,7 +102,7 @@
           "arm64",
           "x86_64"
         ],
-        "description": "One shared multilingual speech model for the five dictation languages. Runs locally with whisper-cli on this Mac; switching scripts never needs a second speech model. Speech quality gates (mixed-language script accuracy, WER) are pending, so Hinglish and Kanglish are experimental.",
+        "description": "The speech model for everyday dictation in 22 languages. Small and fast. It gets Kannada, Bengali and Telugu wrong and misspells Hindi; add Whisper Large for those.",
         "displayName": "Whisper Small (multilingual, q5_1)",
         "downloadSizeBytes": 190085487,
         "experimental": false,
@@ -123,7 +123,24 @@
           "es",
           "fr",
           "hi",
-          "kn"
+          "kn",
+          "bn",
+          "ta",
+          "te",
+          "ml",
+          "mr",
+          "gu",
+          "pa",
+          "ur",
+          "ne",
+          "de",
+          "it",
+          "pt",
+          "ja",
+          "ko",
+          "zh",
+          "ar",
+          "ru"
         ],
         "license": {
           "name": "MIT",
@@ -145,7 +162,152 @@
         "recommendedRamBytes": 1500000000,
         "requiredStorageBytes": 260000000,
         "runtime": "whisper-cli",
-        "statusNote": "Required for dictation. Mixed-language accuracy is not yet benchmarked; English is the first pilot candidate and Hindi/Kannada are experimental."
+        "statusNote": "Required for dictation. Checked with synthetic voices only, not with real speakers."
+      },
+      {
+        "allowedHosts": [
+          "huggingface.co",
+          "*.hf.co",
+          "*.huggingface.co"
+        ],
+        "architectures": [
+          "arm64",
+          "x86_64"
+        ],
+        "description": "Optional larger speech model. Afterquill uses it only for languages the standard model struggles with: Kannada, Hindi, Tamil and the other South Asian languages. It makes Kannada dictation usable. Each dictation takes a few seconds longer.",
+        "displayName": "Whisper Large v3 (multilingual, q5_0)",
+        "downloadSizeBytes": 1081140203,
+        "experimental": false,
+        "files": [
+          {
+            "installName": "ggml-large-v3-q5_0.bin",
+            "name": "ggml-large-v3-q5_0.bin",
+            "sha256": "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1",
+            "sizeBytes": 1081140203,
+            "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-q5_0.bin"
+          }
+        ],
+        "id": "whisper-large-v3-q5_0",
+        "isDefault": false,
+        "kind": "speech",
+        "languages": [
+          "en",
+          "es",
+          "fr",
+          "hi",
+          "kn",
+          "bn",
+          "ta",
+          "te",
+          "ml",
+          "mr",
+          "gu",
+          "pa",
+          "ur",
+          "ne",
+          "de",
+          "it",
+          "pt",
+          "ja",
+          "ko",
+          "zh",
+          "ar",
+          "ru"
+        ],
+        "license": {
+          "name": "MIT",
+          "notice": "Whisper model weights by OpenAI; ggml conversion and whisper.cpp runtime by ggml-org, MIT licensed.",
+          "url": "https://github.com/ggml-org/whisper.cpp/blob/master/LICENSE"
+        },
+        "minAppVersion": "0.1.0",
+        "modelVersion": "whisper-large-v3-q5_0",
+        "platforms": [
+          "macos",
+          "windows",
+          "linux"
+        ],
+        "provenance": {
+          "publisher": "ggerganov/whisper.cpp",
+          "sourceUrl": "https://huggingface.co/ggerganov/whisper.cpp",
+          "upstream": "OpenAI Whisper Large v3 converted to ggml by whisper.cpp"
+        },
+        "recommendedRamBytes": 3000000000,
+        "requiredStorageBytes": 1200000000,
+        "runtime": "whisper-cli",
+        "statusNote": "Optional. Best result for Kannada, Hindi and Tamil in synthetic-voice checks. Bengali and Telugu improve but stay experimental."
+      },
+      {
+        "allowedHosts": [
+          "huggingface.co",
+          "*.hf.co",
+          "*.huggingface.co"
+        ],
+        "architectures": [
+          "arm64",
+          "x86_64"
+        ],
+        "contextTokens": 4096,
+        "description": "Optional translation model. It translates Review drafts between any two languages, and turns Kannada and other hard languages into English after they are written down. Always read the result: it can get numbers and small words wrong. Uses about 4.6 GB of memory while it works.",
+        "displayName": "Gemma 4 E2B (translation, Q4_0)",
+        "downloadSizeBytes": 2841481184,
+        "experimental": true,
+        "files": [
+          {
+            "installName": "gemma-4-E2B-it-Q4_0.gguf",
+            "name": "gemma-4-E2B-it-Q4_0.gguf",
+            "sha256": "8e30dff3ac4c8434c49a7036fa15564bdbb6044e42bf04550bf1a096ad7e6a52",
+            "sizeBytes": 2841481184,
+            "url": "https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/2a8538c2e2d4687953a86c422c7c623cfd022880/gemma-4-E2B-it-Q4_0.gguf"
+          }
+        ],
+        "id": "gemma-4-e2b-it-q4_0",
+        "isDefault": false,
+        "kind": "translate",
+        "languages": [
+          "en",
+          "es",
+          "fr",
+          "hi",
+          "kn",
+          "bn",
+          "ta",
+          "te",
+          "ml",
+          "mr",
+          "gu",
+          "pa",
+          "ur",
+          "ne",
+          "de",
+          "it",
+          "pt",
+          "ja",
+          "ko",
+          "zh",
+          "ar",
+          "ru"
+        ],
+        "license": {
+          "name": "Apache-2.0",
+          "notice": "Gemma 4 E2B by Google DeepMind, Apache-2.0. GGUF conversion by ggml-org.",
+          "url": "https://ai.google.dev/gemma/docs/gemma_4_license"
+        },
+        "minAppVersion": "0.1.0",
+        "modelVersion": "gemma-4-E2B-it-Q4_0",
+        "platforms": [
+          "macos",
+          "windows",
+          "linux"
+        ],
+        "provenance": {
+          "publisher": "ggml-org/gemma-4-E2B-it-GGUF",
+          "sourceUrl": "https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF",
+          "upstream": "google/gemma-4-E2B-it"
+        },
+        "recommendedRamBytes": 5000000000,
+        "requiredStorageBytes": 3000000000,
+        "runtime": "llama-cli",
+        "statusNote": "Optional. Kept the full meaning of 15 of 24 spoken Kannada test sentences. Malayalam output sometimes fails."
       },
       {
         "allowedHosts": [
@@ -206,7 +368,7 @@
       }
     ],
     "schemaVersion": 1,
-    "sequence": 1
+    "sequence": 2
   },
-  "signature": "Cag4rNy2VTJesBBrdrKUXHBFqy/+fhTJlupmXD4uhhDeCGdFdB8jp3vai2vDiz43bSccMqCrlYKwDuuRYofRCg=="
+  "signature": "tD+PW8QZKEJmDki3rpRiPTFquc6twcjRWswYg0nH0z9G+n7DkChQwjxITvUs2nzX96RKXswEGLLGfcgo7FeDAA=="
 }

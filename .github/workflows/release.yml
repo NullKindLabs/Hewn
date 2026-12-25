@@ -147,12 +147,15 @@ jobs:
           - Hold **⌥ Option** to dictate and release to paste once, or double-tap Option for hands-free recording finished by one clean tap or Esc.
           - Optional local **History** with search, date grouping, copy/delete/clear and seven-day retention for new opt-ins (existing opted-in history is kept).
           - Choose from 22 spoken languages, write in the same language, or translate to English. Hindi can also be written as **Hinglish**.
-          - **Translate draft** in Review writes between languages with Apple's on-device language packs (macOS 26 or later).
-          - Results from **Beta** languages, and transcripts that look garbled, open in Review and are never pasted automatically.
+          - **Kannada now works** with the optional Whisper Large model (1.08 GB). It also makes Hindi much more accurate.
+          - **Kannada to English**, and **Translate draft** between any two of the 22 languages, with the optional Gemma 4 translation model (2.84 GB, about 4.6 GB of memory while it works). Works on every supported macOS version, fully offline.
+          - Speech is decoded more carefully in every language, for about 20 ms more per short dictation on an M4 Pro.
+          - Results from **Beta** languages, local translations and transcripts that look garbled open in Review and are never pasted automatically. Hindi to English now does too, unless Whisper Large is installed.
           - Zero telemetry and network-denied inference workers (macOS Seatbelt sandbox). Local latency diagnostics are off by default.
 
           ### Known limits
-          - **Kannada, Bengali and Telugu do not work reliably** with the current speech model. Malayalam, Marathi, Gujarati, Punjabi, Urdu and Nepali are untested. All nine are marked Beta. Tamil works better as Tamil text than as English.
+          - **Read every translation from Kannada.** 15 of 24 spoken test sentences kept their full meaning. Number words are the weakest point: "fifteen hundred" became 115.
+          - Kannada needs Whisper Large. The standard model still gets it wrong. Bengali and Telugu improve with Whisper Large but stay Beta. Malayalam, Marathi, Gujarati, Punjabi, Urdu and Nepali speech is untested.
           - Language quality was checked with synthetic voices only, not with real speakers.
 
           ### Install notes (unsigned preview)

@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use hewn_core::packs::{file_sha256_hex, ModelEntry, ModelFile, ModelKind};
 use hewn_core::rewrite::PromptTemplate;
+use hewn_core::SpokenLanguage;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -224,8 +225,33 @@ pub const ENGLISH_TRANSLATION_MODEL_ID: &str = "whisper-small-q5_1";
 
 pub fn supports_english_translation(model: &InstalledModel) -> bool {
     model.kind == ModelKind::Speech
-        && model.id == ENGLISH_TRANSLATION_MODEL_ID
+        && matches!(model.id.as_str(), ENGLISH_TRANSLATION_MODEL_ID | LARGE_SPEECH_MODEL_ID)
         && model.source == ModelSource::Curated
+}
+
+/// Optional curated model that translates text between the supported languages.
+pub const TRANSLATION_MODEL_ID: &str = "gemma-4-e2b-it-q4_0";
+
+/// Optional curated model for languages the default one mishears.
+pub const LARGE_SPEECH_MODEL_ID: &str = "whisper-large-v3-q5_0";
+
+pub fn is_large_speech_model(model: &InstalledModel) -> bool {
+    model.id == LARGE_SPEECH_MODEL_ID && model.source == ModelSource::Curated
+}
+
+/// Speech model for one dictation: the large one, when installed, for languages that need it;
+/// otherwise the normal active model.
+pub fn speech_model_for(paths: &HewnPaths, language: SpokenLanguage) -> Option<InstalledModel> {
+    select_speech_model(&list_installed(paths), language)
+}
+
+fn select_speech_model(models: &[InstalledModel], language: SpokenLanguage) -> Option<InstalledModel> {
+    if language.prefers_large_speech_model() {
+        if let Some(large) = models.iter().find(|m| is_large_speech_model(m)) {
+            return Some(large.clone());
+        }
+    }
+    select_active_model(models, ModelKind::Speech)
 }
 
 /// Select the active model for a kind without letting user imports silently replace the
@@ -240,6 +266,7 @@ pub fn select_active_model(models: &[InstalledModel], kind: ModelKind) -> Option
     let preferred_id = match kind {
         ModelKind::Speech => "whisper-small-q5_1",
         ModelKind::Rewrite => "smollm2-360m-instruct-q4km",
+        ModelKind::Translate => TRANSLATION_MODEL_ID,
     };
     curated.sort_by(|a, b| {
         let a_default = a.id == preferred_id;
@@ -611,6 +638,11 @@ fn import_model_locked(
     }
 
     let (prompt_template, runtime, version_label): (Option<String>, &str, String) = match kind {
+        ModelKind::Translate => {
+            return Err(ModelError::Incompatible(
+                "translation models cannot be imported; download the one in Local models".into(),
+            ));
+        }
         ModelKind::Speech => {
             validate_whisper_bin(source_path).map_err(ModelError::InvalidFile)?;
             (None, "whisper-cli", "user-import".to_string())
@@ -672,6 +704,7 @@ fn import_model_locked(
     let kind_tag = match kind {
         ModelKind::Speech => "speech",
         ModelKind::Rewrite => "rewrite",
+        ModelKind::Translate => "translate",
     };
     let id = format!("imported-{kind_tag}-{}", &sha[..12]);
     if let Ok(existing) = load_installed(paths, &id) {
@@ -929,6 +962,21 @@ mod tests {
             candidate("imported-speech-a", "Z older import", ModelSource::Imported, ModelKind::Speech, 10),
         ];
         assert_eq!(select_active_model(&imports_only, ModelKind::Speech).unwrap().id, "imported-speech-a");
+
+        // The optional large model never takes over, except for languages that need it.
+        models.push(candidate(LARGE_SPEECH_MODEL_ID, "Whisper Large", ModelSource::Curated, ModelKind::Speech, 40));
+        let speech = |models: &[InstalledModel], language| select_speech_model(models, language).unwrap().id;
+        for language in [SpokenLanguage::En, SpokenLanguage::Fr, SpokenLanguage::Ja, SpokenLanguage::Auto] {
+            assert_eq!(speech(&models, language), "whisper-small-q5_1", "{language:?}");
+        }
+        for language in [SpokenLanguage::Kn, SpokenLanguage::Hi, SpokenLanguage::Ta, SpokenLanguage::Ur] {
+            assert_eq!(speech(&models, language), LARGE_SPEECH_MODEL_ID, "{language:?}");
+        }
+        // Alone, it serves every language.
+        let large_only = [models.last().unwrap().clone()];
+        assert_eq!(speech(&large_only, SpokenLanguage::En), LARGE_SPEECH_MODEL_ID);
+        models.pop();
+        assert_eq!(speech(&models, SpokenLanguage::Kn), "whisper-small-q5_1");
 
         // Removing the curated model intentionally promotes an import instead of leaving none.
         models.retain(|m| m.id != "whisper-small-q5_1");

@@ -1,17 +1,20 @@
 import SwiftUI
 import Translation
 
-@available(macOS 26, *)
+/// Translates a Review draft between any two languages on this Mac: with Afterquill's translation
+/// model when it is installed, otherwise with Apple Translation on macOS 26 and later.
 struct DraftTranslation: View {
     let state: AppState
     /// Fixed when the sheet opens. A rewrite finishing behind the sheet must not change the draft
     /// next to a translation of the old one.
     @State private var text: String
     let hint: String
+    private let usesLocalModel: Bool
     @Environment(\.dismiss) private var dismiss
-    @State private var languages: [Locale.Language] = []
-    @State private var source: Locale.Language?
-    @State private var target: Locale.Language?
+    /// Language identifiers. Empty until loaded, or when neither engine is available.
+    @State private var languages: [String] = []
+    @State private var source: String?
+    @State private var target: String?
     @State private var result = ""
     @State private var message = "Checking languages…"
     @State private var busy = false
@@ -20,14 +23,20 @@ struct DraftTranslation: View {
         self.state = state
         _text = State(initialValue: text)
         self.hint = hint
+        usesLocalModel = state.hasTranslationModel
     }
 
-    nonisolated private static func supportedLanguages() async -> [Locale.Language] {
-        await LanguageAvailability().supportedLanguages
+    @available(macOS 26, *)
+    nonisolated private static func appleLanguages() async -> [String] {
+        await LanguageAvailability().supportedLanguages.map(\.minimalIdentifier)
     }
 
-    private func name(_ language: Locale.Language) -> String {
-        Locale.current.localizedString(forIdentifier: language.minimalIdentifier) ?? language.minimalIdentifier
+    private func name(_ id: String) -> String {
+        SpokenLanguage(rawValue: id)?.displayName ?? Locale.current.localizedString(forIdentifier: id) ?? id
+    }
+
+    private var ready: String {
+        usesLocalModel ? "Runs on this Mac with the local translation model." : "Choose two languages downloaded on this Mac."
     }
 
     var body: some View {
@@ -46,7 +55,7 @@ struct DraftTranslation: View {
                     }
                 }.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             }.frame(height: 190)
-            Text(message).font(.callout).quietInk()
+            Text(message).font(.callout).quietInk().fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
@@ -64,49 +73,74 @@ struct DraftTranslation: View {
             }
         }
         .padding(24).frame(width: 540)
-        .task {
-            languages = await Self.supportedLanguages().sorted { name($0) < name($1) }
-            source = languages.first { $0.languageCode?.identifier == hint }
-            if languages.isEmpty {
-                message = "No translation languages available on this Mac."
-            } else if source == nil, let spoken = SpokenLanguage(rawValue: hint), spoken != .auto {
-                message = "Apple Translation does not support \(spoken.displayName) on this Mac. To get English, dictate again with Translate to English."
-            } else {
-                message = "Choose two languages downloaded on this Mac."
-            }
-        }
+        .task { await loadLanguages() }
         .task(id: busy) {
             guard busy, let source, let target else { return }
             defer { busy = false }
-            let status = await LanguageAvailability().status(from: source, to: target)
-            guard !Task.isCancelled else { return }
-            guard status == .installed else {
-                message = status == .supported
-                    ? "Download both languages in System Settings → General → Language & Region → Translation Languages."
-                    : "This Mac cannot translate this pair. Try an English draft first."
-                return
-            }
-            do {
-                let session = TranslationSession(installedSource: source, target: target)
-                let response = try await session.translate(text)
-                guard !Task.isCancelled else { return }
-                result = response.targetText.trimmingCharacters(in: .whitespacesAndNewlines)
-                message = result.isEmpty ? "No translation returned. Try another pair." : "Check the translation before inserting."
-            } catch {
-                message = "Translation failed. Check the downloaded languages and try again."
-            }
+            await translate(from: source, to: target)
+        }
+        .onDisappear { if busy && usesLocalModel { state.cancelDraftTranslation() } }
+    }
+
+    private func loadLanguages() async {
+        if usesLocalModel {
+            languages = SpokenLanguage.allCases.filter { $0 != .auto }.map(\.rawValue)
+        } else if #available(macOS 26, *) {
+            languages = await Self.appleLanguages()
+        }
+        languages.sort { name($0) < name($1) }
+        source = languages.first { $0 == hint } ?? languages.first { $0.hasPrefix("\(hint)-") }
+        if source != nil && source != "en" { target = languages.first { $0 == "en" } }
+        if languages.isEmpty {
+            message = "To translate drafts, download the local translation model in Settings → Local models."
+        } else if !usesLocalModel, source == nil, let spoken = SpokenLanguage(rawValue: hint), spoken != .auto {
+            message = "Apple Translation does not support \(spoken.displayName). Download the local translation model in Settings → Local models to use it here."
+        } else {
+            message = ready
         }
     }
 
-    private func picker(_ label: String, selection: Binding<Locale.Language?>) -> some View {
+    private func translate(from source: String, to target: String) async {
+        do {
+            let translated: String
+            if usesLocalModel, let from = SpokenLanguage(rawValue: source), let to = SpokenLanguage(rawValue: target) {
+                message = "Translating on this Mac. A long draft can take a minute."
+                translated = try await state.translateDraft(text, source: from, target: to)
+            } else if #available(macOS 26, *) {
+                let from = Locale.Language(identifier: source), to = Locale.Language(identifier: target)
+                let status = await LanguageAvailability().status(from: from, to: to)
+                guard !Task.isCancelled else { return }
+                guard status == .installed else {
+                    message = status == .supported
+                        ? "Download both languages in System Settings → General → Language & Region → Translation Languages."
+                        : "This Mac cannot translate this pair. Try an English draft first."
+                    return
+                }
+                translated = try await TranslationSession(installedSource: from, target: to).translate(text).targetText
+            } else {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            result = translated.trimmingCharacters(in: .whitespacesAndNewlines)
+            message = result.isEmpty ? "No translation returned. Try another pair." : "Check the translation before inserting."
+        } catch {
+            guard !Task.isCancelled else { return }
+            message = usesLocalModel
+                ? "Translation failed: \(error.localizedDescription)."
+                : "Translation failed. Check the downloaded languages and try again."
+        }
+    }
+
+    private func picker(_ label: String, selection: Binding<String?>) -> some View {
         Picker(label, selection: selection) {
-            Text("Choose…").tag(Locale.Language?.none)
+            Text("Choose…").tag(String?.none)
             ForEach(languages, id: \.self) { language in
                 Text(name(language)).tag(Optional(language))
             }
-        }.onChange(of: selection.wrappedValue) { _, _ in
+        }.onChange(of: selection.wrappedValue) { _ in
+            guard !languages.isEmpty else { return }
             result = ""
-            message = "Choose two languages downloaded on this Mac."
+            message = ready
         }
     }
 }

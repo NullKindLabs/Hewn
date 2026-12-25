@@ -25,7 +25,9 @@ namespace {
 void quiet_log_callback(enum ggml_log_level /*level*/, const char * /*text*/, void * /*user_data*/) {}
 
 void respond(const json & value) {
-    std::cout << value.dump() << '\n' << std::flush;
+    // Whisper can stop in the middle of a character. By default dump() throws on that and would
+    // end the helper.
+    std::cout << value.dump(-1, ' ', false, json::error_handler_t::replace) << '\n' << std::flush;
 }
 
 json error_reply(uint64_t id, const char * code, const char * message) {
@@ -274,9 +276,10 @@ int main() {
                     continue;
                 }
 
+                // Same search as whisper-cli's default. Greedy decoding is faster, but turned
+                // "I did not sleep well" into its opposite in Kannada.
                 whisper_full_params wparams =
-                    whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
-                wparams.strategy = WHISPER_SAMPLING_GREEDY;
+                    whisper_full_default_params(WHISPER_SAMPLING_BEAM_SEARCH);
                 wparams.n_threads = threads;
                 wparams.translate = task == "translateToEnglish";
                 wparams.language = language.c_str();
@@ -297,8 +300,6 @@ int main() {
                 wparams.thold_pt = 0.01f;
                 wparams.max_len = 0;
                 wparams.audio_ctx = 0;
-                wparams.greedy.best_of = -1;
-                wparams.beam_search.beam_size = -1;
                 wparams.suppress_blank = true;
                 wparams.suppress_nst = false;
 

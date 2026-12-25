@@ -426,6 +426,29 @@ pub fn is_garbled_transcript(text: &str) -> bool {
     })
 }
 
+/// How a speech result was made. The same words deserve different trust from different models.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpeechPath {
+    Transcribed { large_model: bool },
+    /// Whisper wrote English directly from the audio.
+    WhisperTranslated { large_model: bool },
+    /// The transcript was translated afterwards by the local translation model. In our checks it
+    /// was fluent but lost numbers and small words, so a person always reads it first.
+    TextTranslated,
+}
+
+impl SpeechPath {
+    fn is_reliable_for(self, language: SpokenLanguage) -> bool {
+        match self {
+            SpeechPath::WhisperTranslated { large_model: true } => language.large_translation_is_reliable(),
+            SpeechPath::WhisperTranslated { large_model: false } => language.speech_is_reliable(true),
+            SpeechPath::TextTranslated => false,
+            SpeechPath::Transcribed { large_model: true } => language.large_speech_is_reliable(),
+            SpeechPath::Transcribed { large_model: false } => language.speech_is_reliable(false),
+        }
+    }
+}
+
 /// Reasons a person must read this speech result before it reaches another app. Script checks
 /// cannot catch these: a wrong translation is fluent English and looped Kannada is still Kannada.
 /// Only for recognized speech; typed text has no recognizer to doubt.
@@ -433,7 +456,7 @@ pub fn speech_quality_warnings(
     text: &str,
     spoken: SpokenLanguage,
     detected_language: Option<&str>,
-    translated: bool,
+    path: SpeechPath,
 ) -> Vec<RenderWarning> {
     let mut warnings = Vec::new();
     let range = Some([0, text.len()]);
@@ -448,9 +471,13 @@ pub fn speech_quality_warnings(
         SpokenLanguage::Auto => detected_language.and_then(SpokenLanguage::from_bcp47),
         explicit => Some(explicit),
     };
-    if let Some(language) = language.filter(|l| !l.speech_is_reliable(translated)) {
-        let name = language.display_name();
-        let message = if translated {
+    let unreliable = match language {
+        Some(language) => !path.is_reliable_for(language),
+        None => path == SpeechPath::TextTranslated,
+    };
+    if unreliable {
+        let name = language.map_or("speech", SpokenLanguage::display_name);
+        let message = if !matches!(path, SpeechPath::Transcribed { .. }) {
             format!("Translation from {name} is experimental and can change your meaning. Check the English before you insert it.")
         } else {
             format!("{name} dictation is experimental and often wrong with the current speech model. Check the text before you insert it.")
@@ -1362,7 +1389,7 @@ mod tests {
                 &got.original,
                 SpokenLanguage::Auto,
                 Some(label),
-                false,
+                SpeechPath::Transcribed { large_model: false },
             ));
             assert_eq!(got.status, RenderStatus::NeedsReview);
             assert!(!got.automatic_insert_allowed);
@@ -1411,22 +1438,43 @@ mod tests {
 
     #[test]
     fn unreliable_languages_need_review_and_tested_ones_do_not() {
-        let warned = |spoken, detected, translated| {
-            speech_quality_warnings("words", spoken, detected, translated)
+        use SpeechPath::*;
+        let warned = |spoken, detected, path| {
+            speech_quality_warnings("words", spoken, detected, path)
                 .iter()
                 .any(|w| w.code == RenderWarningCode::ExperimentalLanguage)
         };
-        assert!(warned(SpokenLanguage::Kn, None, false));
-        assert!(warned(SpokenLanguage::Kn, None, true));
-        assert!(warned(SpokenLanguage::Auto, Some("bn"), false));
-        // Tamil transcribes well, but its English translation invented meaning in testing.
-        assert!(!warned(SpokenLanguage::Ta, None, false));
-        assert!(warned(SpokenLanguage::Ta, None, true));
-        for language in [SpokenLanguage::En, SpokenLanguage::Hi, SpokenLanguage::Es, SpokenLanguage::Ja] {
-            assert!(!warned(language, None, false));
-            assert!(!warned(language, None, true));
+        let small = Transcribed { large_model: false };
+        let large = Transcribed { large_model: true };
+        let small_english = WhisperTranslated { large_model: false };
+        let large_english = WhisperTranslated { large_model: true };
+        assert!(warned(SpokenLanguage::Kn, None, small));
+        assert!(warned(SpokenLanguage::Kn, None, small_english));
+        assert!(warned(SpokenLanguage::Kn, None, large_english));
+        assert!(warned(SpokenLanguage::Auto, Some("bn"), small));
+        // The large model fixes Kannada text. Bengali and Telugu still slip with it.
+        assert!(!warned(SpokenLanguage::Kn, None, large));
+        assert!(!warned(SpokenLanguage::Auto, Some("kn"), large));
+        for language in [SpokenLanguage::Bn, SpokenLanguage::Te, SpokenLanguage::Ml] {
+            assert!(warned(language, None, large), "{language:?}");
         }
-        assert!(!warned(SpokenLanguage::Auto, None, false));
+        // Tamil transcribes well, but Whisper's English translation invented meaning in testing.
+        assert!(!warned(SpokenLanguage::Ta, None, small));
+        assert!(warned(SpokenLanguage::Ta, None, small_english));
+        // The small model turned a Hindi fever into hunger; the large one did not.
+        assert!(warned(SpokenLanguage::Hi, None, small_english));
+        assert!(!warned(SpokenLanguage::Hi, None, large_english));
+        assert!(!warned(SpokenLanguage::Hi, None, small));
+        // Text translated by the local model is always read first, even when Auto found nothing.
+        for language in [SpokenLanguage::Kn, SpokenLanguage::Ta, SpokenLanguage::Hi, SpokenLanguage::Auto] {
+            assert!(warned(language, None, TextTranslated), "{language:?}");
+        }
+        for language in [SpokenLanguage::En, SpokenLanguage::Es, SpokenLanguage::Ja] {
+            for path in [small, large, small_english, large_english] {
+                assert!(!warned(language, None, path));
+            }
+        }
+        assert!(!warned(SpokenLanguage::Auto, None, small));
     }
 
     #[test]

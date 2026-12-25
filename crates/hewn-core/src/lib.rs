@@ -13,6 +13,7 @@ pub mod prefs;
 pub mod protect;
 pub mod render;
 pub mod rewrite;
+pub mod translate;
 pub mod translit;
 
 pub const APP_NAME: &str = "Afterquill";

@@ -9,7 +9,15 @@ enum DeliveryRoute: Equatable, Sendable {
 }
 
 /// Renderer warning codes that never allow an automatic paste.
-let mustReviewWarningCodes: Set<String> = ["garbledTranscript", "experimentalLanguage"]
+let mustReviewWarningCodes: Set<String> = ["garbledTranscript", "experimentalLanguage", "translationFailed"]
+
+/// The user asked for English but got their own words back. They must see that before it is used.
+func translationFailedWarning(_ reason: String) -> RenderWarning {
+    RenderWarning(
+        code: "translationFailed",
+        message: "Afterquill could not translate this, so here is what you said. Use Translate draft to try again. (\(reason))"
+    )
+}
 
 /// Whether Review may insert or copy its text now.
 func reviewCommitAllowed(
@@ -82,8 +90,7 @@ func typedPreviewPlan(
     return (prefs, .transcribe)
 }
 
-/// A translated session returns one English stream from Whisper; there is no source transcript
-/// to re-render, so Review labels it as an English translation and hides script switching.
+/// A translated session shows one English stream. Any source transcript is only for reading, so Review labels it as an English translation and hides script switching.
 func sessionIsEnglishTranslation(_ session: ActiveSession) -> Bool {
     if let task = session.task { return task == .translateToEnglish }
     return effectiveOutputMode(for: session.preferences) == .translateToEnglish

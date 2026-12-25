@@ -130,7 +130,7 @@ codesign --force --sign - "$OUT/llama-completion" >/dev/null 2>&1
   echo "  https://github.com/ggml-org/llama.cpp"
   echo "- ggml built statically with GGML_BACKEND_DL=OFF, GGML_ACCELERATE=ON, GGML_OPENMP=OFF."
   echo "  whisper-cli: GGML_METAL=ON with embedded Metal library (warm runs ~0.6 s; first run compiles shaders once)."
-  echo "  hewn-whisper-helper: same static whisper/ggml build and decode settings; disabled by default."
+  echo "  hewn-whisper-helper: same static whisper/ggml build and decode settings; enabled by default."
   echo "  llama-completion: GGML_METAL=OFF CPU-only so the optional rewrite never pays cold shader compilation."
   echo
   echo "whisper.cpp and llama.cpp are MIT licensed. See upstream LICENSE files."
