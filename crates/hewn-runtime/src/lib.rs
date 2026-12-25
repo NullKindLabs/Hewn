@@ -13,4 +13,6 @@ pub mod store;
 pub mod temp;
 #[cfg(target_os = "windows")]
 pub mod windows_sandbox;
+#[cfg(all(not(target_os = "windows"), test))]
+mod windows_sandbox;
 pub mod workers;

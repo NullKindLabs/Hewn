@@ -8,70 +8,98 @@
 //!
 //! Fails closed with `WorkerError::Isolation` whenever AppContainer or Job Object setup fails.
 
-#![cfg(target_os = "windows")]
-
+use std::collections::BTreeMap;
+#[cfg(target_os = "windows")]
 use std::ffi::OsStr;
+#[cfg(target_os = "windows")]
 use std::io::Read;
+#[cfg(target_os = "windows")]
 use std::os::windows::ffi::OsStrExt;
+#[cfg(target_os = "windows")]
 use std::os::windows::io::FromRawHandle;
+#[cfg(target_os = "windows")]
 use std::path::Path;
+#[cfg(target_os = "windows")]
 use std::ptr;
+#[cfg(target_os = "windows")]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(target_os = "windows")]
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "windows")]
 use windows_sys::Win32::Foundation::{
-    CloseHandle, LocalFree, SetHandleInformation, ERROR_ALREADY_EXISTS, ERROR_SUCCESS,
-    GENERIC_EXECUTE, GENERIC_READ, HANDLE, HANDLE_FLAG_INHERIT, HLOCAL, INVALID_HANDLE_VALUE,
-    WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CloseHandle, GetLastError, LocalFree, SetHandleInformation, ERROR_ALREADY_EXISTS,
+    ERROR_SUCCESS, GENERIC_EXECUTE, GENERIC_READ, HANDLE, HANDLE_FLAG_INHERIT, HLOCAL,
+    INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
+#[cfg(target_os = "windows")]
 use windows_sys::Win32::Security::Authorization::{
-    GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW, EXPLICIT_ACCESS_W,
-    GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN,
-    TRUSTEE_W,
+    ConvertSidToStringSidW, GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW,
+    EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, SE_FILE_OBJECT, TRUSTEE_IS_SID,
+    TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
+#[cfg(target_os = "windows")]
 use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
+    GetAppContainerFolderPath,
 };
+#[cfg(target_os = "windows")]
 use windows_sys::Win32::Security::{
     FreeSid, ACL, DACL_SECURITY_INFORMATION, NO_INHERITANCE, PSECURITY_DESCRIPTOR, PSID,
     SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
 };
+#[cfg(target_os = "windows")]
 use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_EXECUTE, FILE_GENERIC_READ};
+#[cfg(target_os = "windows")]
+use windows_sys::Win32::System::Com::CoTaskMemFree;
+#[cfg(target_os = "windows")]
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
     SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
+#[cfg(target_os = "windows")]
 use windows_sys::Win32::System::Pipes::CreatePipe;
+#[cfg(target_os = "windows")]
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
-    InitializeProcThreadAttributeList, ResumeThread, UpdateProcThreadAttribute,
+    InitializeProcThreadAttributeList, ResumeThread, TerminateProcess, UpdateProcThreadAttribute,
     WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
     EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
     STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
+#[cfg(target_os = "windows")]
 use crate::workers::{ProcessOutput, WorkerError};
 
+#[cfg(target_os = "windows")]
 const APP_CONTAINER_NAME: &str = "NullKindLabs.Afterquill.Worker";
+#[cfg(target_os = "windows")]
 const APP_CONTAINER_DISPLAY: &str = "Afterquill Local Worker Sandbox";
+#[cfg(target_os = "windows")]
 const APP_CONTAINER_DESC: &str = "Zero-capability network-denied sandbox for local inference workers";
 
+#[cfg(target_os = "windows")]
 const HRESULT_ALREADY_EXISTS: i32 = (0x8007_0000u32 | ERROR_ALREADY_EXISTS) as i32;
 
+#[cfg(target_os = "windows")]
 fn wide_null(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(std::iter::once(0)).collect()
 }
 
+#[cfg(target_os = "windows")]
 fn wide_str(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+#[cfg(target_os = "windows")]
 struct OwnedHandle(HANDLE);
 
+#[cfg(target_os = "windows")]
 unsafe impl Send for OwnedHandle {}
 
+#[cfg(target_os = "windows")]
 impl OwnedHandle {
     fn is_valid(&self) -> bool {
         !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE
@@ -88,6 +116,7 @@ impl OwnedHandle {
     }
 }
 
+#[cfg(target_os = "windows")]
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
         if self.is_valid() {
@@ -96,8 +125,10 @@ impl Drop for OwnedHandle {
     }
 }
 
+#[cfg(target_os = "windows")]
 struct OwnedSid(PSID);
 
+#[cfg(target_os = "windows")]
 impl Drop for OwnedSid {
     fn drop(&mut self) {
         if !self.0.is_null() {
@@ -106,11 +137,46 @@ impl Drop for OwnedSid {
     }
 }
 
+#[cfg(target_os = "windows")]
+struct LocalMemGuard(HLOCAL);
+
+#[cfg(target_os = "windows")]
+impl Drop for LocalMemGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { LocalFree(self.0) };
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+struct CoTaskMemGuard(*const core::ffi::c_void);
+
+#[cfg(target_os = "windows")]
+impl Drop for CoTaskMemGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { CoTaskMemFree(self.0) };
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn read_wide_cstr(ptr: *const u16) -> String {
+    let mut len = 0usize;
+    while len < 32_768 && *ptr.add(len) != 0 {
+        len += 1;
+    }
+    String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
+}
+
+#[cfg(target_os = "windows")]
 struct AttrList {
     buf: Vec<u8>,
     initialized: bool,
 }
 
+#[cfg(target_os = "windows")]
 impl AttrList {
     fn new(count: u32) -> Result<Self, WorkerError> {
         let mut size: usize = 0;
@@ -147,6 +213,7 @@ impl AttrList {
     }
 }
 
+#[cfg(target_os = "windows")]
 impl Drop for AttrList {
     fn drop(&mut self) {
         if self.initialized {
@@ -155,6 +222,7 @@ impl Drop for AttrList {
     }
 }
 
+#[cfg(target_os = "windows")]
 fn ensure_app_container_sid() -> Result<OwnedSid, WorkerError> {
     let name = wide_str(APP_CONTAINER_NAME);
     let display = wide_str(APP_CONTAINER_DISPLAY);
@@ -187,6 +255,36 @@ fn ensure_app_container_sid() -> Result<OwnedSid, WorkerError> {
     )))
 }
 
+#[cfg(target_os = "windows")]
+fn app_container_folder_path(sid: PSID) -> Result<String, WorkerError> {
+    let mut sid_str_ptr: *mut u16 = ptr::null_mut();
+    let ok = unsafe { ConvertSidToStringSidW(sid, &mut sid_str_ptr) };
+    if ok == 0 || sid_str_ptr.is_null() {
+        let code = unsafe { GetLastError() };
+        return Err(WorkerError::Isolation(format!(
+            "ConvertSidToStringSidW failed (Win32 error {code})"
+        )));
+    }
+    let _sid_guard = LocalMemGuard(sid_str_ptr as HLOCAL);
+
+    let mut folder_ptr: *mut u16 = ptr::null_mut();
+    let hr = unsafe { GetAppContainerFolderPath(sid_str_ptr, &mut folder_ptr) };
+    if hr != 0 || folder_ptr.is_null() {
+        return Err(WorkerError::Isolation(format!(
+            "GetAppContainerFolderPath failed (HRESULT 0x{hr:08x})"
+        )));
+    }
+    let _folder_guard = CoTaskMemGuard(folder_ptr as *const core::ffi::c_void);
+    let path = unsafe { read_wide_cstr(folder_ptr) };
+    if path.trim().is_empty() {
+        return Err(WorkerError::Isolation(
+            "GetAppContainerFolderPath returned an empty path".into(),
+        ));
+    }
+    Ok(path)
+}
+
+#[cfg(target_os = "windows")]
 fn is_under_system_root(path: &Path) -> bool {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     let norm_root = root.trim_end_matches(['\\', '/']).to_ascii_lowercase();
@@ -196,6 +294,7 @@ fn is_under_system_root(path: &Path) -> bool {
         || norm_path.starts_with(&format!("{norm_root}/"))
 }
 
+#[cfg(target_os = "windows")]
 fn grant_sid_access(path: &Path, sid: PSID, execute: bool) -> Result<(), WorkerError> {
     if is_under_system_root(path) {
         // ALL APPLICATION PACKAGES already holds read/execute on %SystemRoot%.
@@ -281,6 +380,7 @@ fn grant_sid_access(path: &Path, sid: PSID, execute: bool) -> Result<(), WorkerE
     Ok(())
 }
 
+#[cfg(target_os = "windows")]
 fn create_kill_on_close_job() -> Result<OwnedHandle, WorkerError> {
     let job = OwnedHandle(unsafe { CreateJobObjectW(ptr::null(), ptr::null()) });
     if !job.is_valid() {
@@ -304,6 +404,15 @@ fn create_kill_on_close_job() -> Result<OwnedHandle, WorkerError> {
     Ok(job)
 }
 
+#[cfg(target_os = "windows")]
+fn terminate_process_and_wait(process: &OwnedHandle) {
+    unsafe {
+        TerminateProcess(process.raw(), 1);
+        WaitForSingleObject(process.raw(), 2000);
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn make_pipe(parent_writes: bool) -> Result<(OwnedHandle, OwnedHandle), WorkerError> {
     let sa = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -335,6 +444,7 @@ fn make_pipe(parent_writes: bool) -> Result<(OwnedHandle, OwnedHandle), WorkerEr
 }
 
 /// Windows CommandLineToArgvW-compatible argument quoting.
+#[cfg(target_os = "windows")]
 fn append_quoted_arg(cmd: &mut String, arg: &str) {
     if !arg.is_empty() && !arg.chars().any(|c| matches!(c, ' ' | '\t' | '\n' | '\x0b' | '"')) {
         cmd.push_str(arg);
@@ -365,26 +475,103 @@ fn append_quoted_arg(cmd: &mut String, arg: &str) {
     cmd.push('"');
 }
 
-fn minimal_env_block() -> Vec<u16> {
-    let mut entries: Vec<String> = vec!["LC_ALL=C".into()];
-    if let Ok(root) = std::env::var("SystemRoot") {
-        entries.push(format!("SystemRoot={root}"));
-        if let Some(drive) = root.get(0..2) {
-            entries.push(format!("SystemDrive={drive}"));
+fn trim_windows_trailing_seps(path: &str) -> &str {
+    path.trim().trim_end_matches(['\\', '/'])
+}
+
+fn join_windows_path(base: &str, leaf: &str) -> String {
+    let base = trim_windows_trailing_seps(base);
+    let leaf = leaf.trim_start_matches(['\\', '/']);
+    format!(r"{base}\{leaf}")
+}
+
+fn resolve_system_drive(system_root: &str, env_system_drive: Option<&str>) -> String {
+    let is_drive = |s: &str| {
+        let b = s.as_bytes();
+        b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+    };
+    if let Some(prefix) = system_root.get(0..2) {
+        if is_drive(prefix) {
+            return prefix.to_ascii_uppercase();
         }
-    } else {
-        entries.push("SystemRoot=C:\\Windows".into());
-        entries.push("SystemDrive=C:".into());
+    }
+    if let Some(d) = env_system_drive.map(str::trim) {
+        if is_drive(d) {
+            return d.to_ascii_uppercase();
+        }
+    }
+    "C:".into()
+}
+
+/// Builds the strict minimal allowlist of environment entries for sandboxed AppContainer workers.
+///
+/// Only OS system locations and the AppContainer's own isolated `AC` folder (from
+/// `GetAppContainerFolderPath`, never the host user's profile, roaming AppData, temp directory, or
+/// arbitrary parent environment variables) are included.
+fn minimal_sandbox_env_entries(
+    system_root: &str,
+    env_system_drive: Option<&str>,
+    app_container_dir: &str,
+) -> Vec<(String, String)> {
+    let root = trim_windows_trailing_seps(system_root);
+    let root = if root.is_empty() { r"C:\Windows" } else { root };
+    let drive = resolve_system_drive(root, env_system_drive);
+    let system32 = join_windows_path(root, "System32");
+    let comspec = join_windows_path(&system32, "cmd.exe");
+    let path = format!("{system32};{root}");
+    let ac_dir = trim_windows_trailing_seps(app_container_dir);
+
+    let mut entries = vec![
+        ("ComSpec".to_string(), comspec),
+        ("LC_ALL".to_string(), "C".to_string()),
+        ("PATH".to_string(), path),
+        ("SystemDrive".to_string(), drive),
+        ("SystemRoot".to_string(), root.to_string()),
+        ("windir".to_string(), root.to_string()),
+    ];
+    if !ac_dir.is_empty() {
+        let temp = join_windows_path(ac_dir, "Temp");
+        entries.push(("APPDATA".to_string(), ac_dir.to_string()));
+        entries.push(("LOCALAPPDATA".to_string(), ac_dir.to_string()));
+        entries.push(("TEMP".to_string(), temp.clone()));
+        entries.push(("TMP".to_string(), temp));
+        entries.push(("USERPROFILE".to_string(), ac_dir.to_string()));
+    }
+    entries
+}
+
+/// Serializes environment entries into a `CREATE_UNICODE_ENVIRONMENT` block sorted
+/// case-insensitively by variable name, deduplicated, and terminated with a double null (`\0\0`).
+fn build_env_block(entries: Vec<(String, String)>) -> Vec<u16> {
+    let mut map: BTreeMap<String, (String, String)> = BTreeMap::new();
+    for (key, value) in entries {
+        if key.is_empty() || key.contains('=') || key.contains('\0') || value.contains('\0') {
+            continue;
+        }
+        map.insert(key.to_uppercase(), (key, value));
     }
     let mut block: Vec<u16> = Vec::new();
-    for entry in entries {
-        block.extend(entry.encode_utf16());
+    for (_sort_key, (key, value)) in map {
+        block.extend(key.encode_utf16());
+        block.push(b'=' as u16);
+        block.extend(value.encode_utf16());
+        block.push(0);
+    }
+    if block.is_empty() {
         block.push(0);
     }
     block.push(0);
     block
 }
 
+#[cfg(target_os = "windows")]
+fn minimal_env_block(system_root: &str, app_container_dir: &str) -> Vec<u16> {
+    let env_drive = std::env::var("SystemDrive").ok();
+    let entries = minimal_sandbox_env_entries(system_root, env_drive.as_deref(), app_container_dir);
+    build_env_block(entries)
+}
+
+#[cfg(target_os = "windows")]
 pub struct SandboxedWindowsProcess {
     job: OwnedHandle,
     process: OwnedHandle,
@@ -393,6 +580,7 @@ pub struct SandboxedWindowsProcess {
     pub stderr: Option<std::fs::File>,
 }
 
+#[cfg(target_os = "windows")]
 impl SandboxedWindowsProcess {
     pub fn spawn(
         program: &Path,
@@ -401,6 +589,13 @@ impl SandboxedWindowsProcess {
         pipe_stdin: bool,
     ) -> Result<Self, WorkerError> {
         let sid = ensure_app_container_sid()?;
+        let ac_dir = app_container_folder_path(sid.0)?;
+        let temp_dir = join_windows_path(&ac_dir, "Temp");
+        if let Err(err) = std::fs::create_dir_all(&temp_dir) {
+            return Err(WorkerError::Isolation(format!(
+                "could not prepare AppContainer temp directory {temp_dir}: {err}"
+            )));
+        }
         let job = create_kill_on_close_job()?;
 
         // Grant zero-capability AppContainer SID read/execute on the worker binary and read on
@@ -436,9 +631,10 @@ impl SandboxedWindowsProcess {
             )
         };
         if ok_caps == 0 {
-            return Err(WorkerError::Isolation(
-                "UpdateProcThreadAttribute(SECURITY_CAPABILITIES) failed".into(),
-            ));
+            let code = unsafe { GetLastError() };
+            return Err(WorkerError::Isolation(format!(
+                "UpdateProcThreadAttribute(SECURITY_CAPABILITIES) failed (Win32 error {code})"
+            )));
         }
         let ok_handles = unsafe {
             UpdateProcThreadAttribute(
@@ -452,9 +648,10 @@ impl SandboxedWindowsProcess {
             )
         };
         if ok_handles == 0 {
-            return Err(WorkerError::Isolation(
-                "UpdateProcThreadAttribute(HANDLE_LIST) failed".into(),
-            ));
+            let code = unsafe { GetLastError() };
+            return Err(WorkerError::Isolation(format!(
+                "UpdateProcThreadAttribute(HANDLE_LIST) failed (Win32 error {code})"
+            )));
         }
 
         let mut si: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
@@ -473,7 +670,12 @@ impl SandboxedWindowsProcess {
         }
         let mut cmd_wide = wide_str(&cmd);
         let app_wide = wide_null(program.as_os_str());
-        let env = minimal_env_block();
+        let system_root = std::env::var("SystemRoot")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| r"C:\Windows".into());
+        let system32_wide = wide_str(&join_windows_path(&system_root, "System32"));
+        let env = minimal_env_block(&system_root, &ac_dir);
         let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
 
         let flags = EXTENDED_STARTUPINFO_PRESENT
@@ -489,13 +691,13 @@ impl SandboxedWindowsProcess {
                 1,
                 flags,
                 env.as_ptr() as *const core::ffi::c_void,
-                ptr::null(),
+                system32_wide.as_ptr(),
                 &si.StartupInfo,
                 &mut pi,
             )
         };
         if created == 0 {
-            let code = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+            let code = unsafe { GetLastError() };
             return Err(WorkerError::Isolation(format!(
                 "could not start AppContainer worker {} (Win32 error {code}); refusing to run unsandboxed",
                 program.display()
@@ -510,19 +712,27 @@ impl SandboxedWindowsProcess {
 
         let assigned = unsafe { AssignProcessToJobObject(job.raw(), process.raw()) };
         if assigned == 0 {
-            unsafe { TerminateJobObject(job.raw(), 1) };
-            return Err(WorkerError::Isolation(
-                "AssignProcessToJobObject failed; refusing to run unbounded worker".into(),
-            ));
+            let code = unsafe { GetLastError() };
+            // The process is NOT in `job`, so TerminateJobObject would be a no-op and leak the
+            // suspended child. Terminate the process handle directly and wait for exit.
+            terminate_process_and_wait(&process);
+            drop(thread);
+            return Err(WorkerError::Isolation(format!(
+                "AssignProcessToJobObject failed (Win32 error {code}); refusing to run unbounded worker"
+            )));
         }
 
         let resumed = unsafe { ResumeThread(thread.raw()) };
         drop(thread);
         if resumed == u32::MAX {
-            unsafe { TerminateJobObject(job.raw(), 1) };
-            return Err(WorkerError::Isolation(
-                "ResumeThread failed after Job Object assignment".into(),
-            ));
+            let code = unsafe { GetLastError() };
+            unsafe {
+                TerminateJobObject(job.raw(), 1);
+            }
+            terminate_process_and_wait(&process);
+            return Err(WorkerError::Isolation(format!(
+                "ResumeThread failed after Job Object assignment (Win32 error {code})"
+            )));
         }
 
         let stdin = if pipe_stdin {
@@ -568,12 +778,14 @@ impl SandboxedWindowsProcess {
     }
 }
 
+#[cfg(target_os = "windows")]
 impl Drop for SandboxedWindowsProcess {
     fn drop(&mut self) {
         // Closing the job handle terminates all processes in the job automatically.
     }
 }
 
+#[cfg(target_os = "windows")]
 pub fn run_sandboxed(
     program: &Path,
     args: &[String],
@@ -646,5 +858,102 @@ pub fn run_sandboxed(
             })
         }
         None => Err(WorkerError::Cancelled),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decode_env_block(block: &[u16]) -> Vec<String> {
+        assert!(block.len() >= 2, "environment block must be double-null terminated");
+        assert_eq!(&block[block.len() - 2..], &[0, 0]);
+        let body = &block[..block.len() - 2];
+        if body.is_empty() {
+            return Vec::new();
+        }
+        body.split(|c| *c == 0)
+            .map(|entry| String::from_utf16(entry).expect("valid utf-16 env entry"))
+            .collect()
+    }
+
+    #[test]
+    fn minimal_env_block_is_sorted_case_insensitively_and_double_null_terminated() {
+        let entries = minimal_sandbox_env_entries(
+            r"C:\Windows\",
+            Some("d:"),
+            r"C:\Users\alice\AppData\Local\Packages\NullKindLabs.Afterquill.Worker\AC\",
+        );
+        let decoded = decode_env_block(&build_env_block(entries));
+        let keys: Vec<String> = decoded
+            .iter()
+            .map(|e| e.split('=').next().unwrap().to_string())
+            .collect();
+        let mut sorted = keys.clone();
+        sorted.sort_by_key(|k| k.to_uppercase());
+        assert_eq!(keys, sorted, "environment block must be sorted case-insensitively");
+        assert_eq!(
+            keys,
+            vec![
+                "APPDATA",
+                "ComSpec",
+                "LC_ALL",
+                "LOCALAPPDATA",
+                "PATH",
+                "SystemDrive",
+                "SystemRoot",
+                "TEMP",
+                "TMP",
+                "USERPROFILE",
+                "windir",
+            ]
+        );
+        assert!(decoded.contains(&r"SystemDrive=C:".to_string()));
+        assert!(decoded.contains(&r"SystemRoot=C:\Windows".to_string()));
+        assert!(decoded.contains(&r"windir=C:\Windows".to_string()));
+        assert!(decoded.contains(&r"ComSpec=C:\Windows\System32\cmd.exe".to_string()));
+        assert!(decoded.contains(&r"PATH=C:\Windows\System32;C:\Windows".to_string()));
+        assert!(decoded.contains(&r"LC_ALL=C".to_string()));
+        assert!(decoded.contains(
+            &r"LOCALAPPDATA=C:\Users\alice\AppData\Local\Packages\NullKindLabs.Afterquill.Worker\AC"
+                .to_string()
+        ));
+        assert!(decoded.contains(
+            &r"TEMP=C:\Users\alice\AppData\Local\Packages\NullKindLabs.Afterquill.Worker\AC\Temp"
+                .to_string()
+        ));
+        assert!(decoded.contains(
+            &r"TMP=C:\Users\alice\AppData\Local\Packages\NullKindLabs.Afterquill.Worker\AC\Temp"
+                .to_string()
+        ));
+        // Never leak parent secrets or arbitrary host paths.
+        assert!(!keys.iter().any(|k| {
+            matches!(
+                k.to_ascii_uppercase().as_str(),
+                "GITHUB_TOKEN" | "GH_TOKEN" | "API_KEY" | "USERNAME" | "USERDOMAIN" | "HOME"
+            )
+        }));
+    }
+
+    #[test]
+    fn build_env_block_deduplicates_and_rejects_invalid_entries() {
+        let block = build_env_block(vec![
+            ("".into(), "ignored".into()),
+            ("BAD=KEY".into(), "ignored".into()),
+            ("NUL".into(), "a\0b".into()),
+            ("SystemRoot".into(), r"C:\Old".into()),
+            ("systemroot".into(), r"C:\Windows".into()),
+            ("SystemDrive".into(), "C:".into()),
+        ]);
+        let decoded = decode_env_block(&block);
+        assert_eq!(decoded, vec!["SystemDrive=C:", r"systemroot=C:\Windows"]);
+        assert_eq!(decode_env_block(&build_env_block(Vec::new())), Vec::<String>::new());
+    }
+
+    #[test]
+    fn resolve_system_drive_handles_unicode_and_fallback() {
+        assert_eq!(resolve_system_drive(r"d:\Windows", None), "D:");
+        assert_eq!(resolve_system_drive("é", Some("e:")), "E:");
+        assert_eq!(resolve_system_drive("é", Some("invalid")), "C:");
     }
 }
