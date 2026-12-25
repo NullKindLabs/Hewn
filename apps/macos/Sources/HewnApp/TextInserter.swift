@@ -61,6 +61,28 @@ enum TextInserter {
         )
     }
 
+    /// Brings the dictation target back to the front and waits briefly for macOS to do it. Skipped
+    /// when a paste could not follow anyway, so the user is not pulled out of Review for a copy.
+    @MainActor
+    static func reactivate(_ target: CapturedTarget?) async {
+        guard let target, !target.isSelfApp, !target.isSecure, AXIsProcessTrusted(),
+              let app = NSRunningApplication(processIdentifier: target.pid), !app.isTerminated else { return }
+        if #available(macOS 14, *) {
+            NSApp.yieldActivation(to: app)
+            app.activate()
+        } else {
+            app.activate(options: [.activateIgnoringOtherApps])
+        }
+        for _ in 0..<20 {
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid {
+                // Let the app restore its focused field before the caret check reads it.
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                return
+            }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+    }
+
     static func copyTextOnce(_ text: String) -> (success: Bool, changeCount: Int) {
         let pb = NSPasteboard.general
         pb.clearContents()

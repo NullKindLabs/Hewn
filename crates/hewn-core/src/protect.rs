@@ -119,14 +119,14 @@ fn push_literal_terms(
             }
             if first_alnum {
                 if let Some(prev) = text[..m.start()].chars().next_back() {
-                    if prev.is_alphanumeric() {
+                    if crate::lang::continues_word(prev) {
                         continue;
                     }
                 }
             }
             if last_alnum {
                 if let Some(next) = text[m.end()..].chars().next() {
-                    if next.is_alphanumeric() {
+                    if crate::lang::continues_word(next) {
                         continue;
                     }
                 }

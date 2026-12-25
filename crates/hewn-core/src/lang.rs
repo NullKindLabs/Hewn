@@ -192,6 +192,18 @@ impl SpokenLanguage {
         }
     }
 
+    /// Whether the bundled Whisper Small model handled this language in our checks
+    /// (docs/verification/language-benchmark.md). Kannada, Bengali and Telugu failed; Malayalam,
+    /// Marathi, Gujarati, Punjabi, Urdu and Nepali are untested. Tamil fails only when translated.
+    pub fn speech_is_reliable(self, translated: bool) -> bool {
+        use SpokenLanguage::*;
+        match self {
+            Kn | Bn | Te | Ml | Mr | Gu | Pa | Ur | Ne => false,
+            Ta => !translated,
+            Auto | En | Es | Fr | Hi | De | It | Pt | Ja | Ko | Zh | Ar | Ru => true,
+        }
+    }
+
     /// Marathi and Nepali share Devanagari with Hindi, but the Romanized renderer only knows
     /// Hindi spelling rules. Their text must stay native even when Hinglish is enabled.
     pub fn is_non_hindi_devanagari(self) -> bool {
@@ -311,6 +323,16 @@ pub fn is_other_native_mark(c: char) -> bool {
     )
 }
 
+/// Characters that continue the word before them. `char::is_alphanumeric` misses viramas, nuktas
+/// and Latin combining accents, so a term boundary check on it alone matches inside words.
+pub fn continues_word(c: char) -> bool {
+    c.is_alphanumeric()
+        || is_devanagari_mark(c)
+        || is_kannada_mark(c)
+        || is_other_native_mark(c)
+        || matches!(c as u32, 0x0300..=0x036F)
+}
+
 /// How Hindi (Devanagari) or Kannada (Kannada script) runs are written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -369,7 +391,7 @@ impl OutputMode {
 }
 
 pub fn is_devanagari_letter(c: char) -> bool {
-    matches!(c as u32, 0x0904..=0x0939 | 0x0958..=0x0961 | 0x0972..=0x097F | 0x1CD0..=0x1CFF)
+    matches!(c as u32, 0x0904..=0x0939 | 0x0950 | 0x0958..=0x0961 | 0x0972..=0x097F | 0x1CD0..=0x1CFF)
 }
 
 pub fn is_devanagari_mark(c: char) -> bool {

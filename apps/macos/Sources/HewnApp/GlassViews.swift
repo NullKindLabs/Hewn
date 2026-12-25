@@ -72,6 +72,29 @@ extension EnvironmentValues {
     }
 }
 
+/// Ink for supporting copy. Applied per view: overriding the secondary level for the whole window
+/// also repaints the fill of standard macOS buttons.
+private struct QuietInk: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    let isQuiet: Bool
+
+    func body(content: Content) -> some View {
+        content.foregroundStyle(
+            isQuiet
+                ? HewnPalette.secondaryInk(isDark: colorScheme == .dark, increasedContrast: contrast == .increased)
+                : Color.primary
+        )
+    }
+}
+
+extension View {
+    /// Pass false for text that is quiet only in some states.
+    func quietInk(_ isQuiet: Bool = true) -> some View {
+        modifier(QuietInk(isQuiet: isQuiet))
+    }
+}
+
 /// "Quiet ink studio" surfaces: matte ink in Dark, matte paper in Light. Hierarchy comes from
 /// type, space and fine rules rather than elevation, tint or glow.
 enum HewnPalette {
@@ -106,6 +129,13 @@ enum HewnPalette {
         isDark
             ? Color.white.opacity(increasedContrast ? 0.55 : 0.18)
             : Color.black.opacity(increasedContrast ? 0.60 : 0.18)
+    }
+
+    /// Quiet text. The system secondary label is only 3.9:1 on Light paper, under the 4.5:1 that
+    /// small text needs.
+    static func secondaryInk(isDark: Bool, increasedContrast: Bool) -> Color {
+        if increasedContrast { return Color.primary.opacity(0.88) }
+        return isDark ? Color(nsColor: .secondaryLabelColor) : Color.primary.opacity(0.68)
     }
 
     /// Status inks, dark enough for small text on paper and light enough on ink.

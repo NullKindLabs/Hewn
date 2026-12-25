@@ -190,9 +190,15 @@ int main() {
             respond(error_reply(0, "invalid_json", "invalid request"));
             continue;
         }
-        uint64_t id = request.value("id", next_id);
-        std::string type = request.value("type", "");
+        if (!request.is_object()) {
+            respond(error_reply(0, "invalid_json", "invalid request"));
+            continue;
+        }
+        uint64_t id = 0;
         try {
+            // A wrongly typed field throws, so read these inside the handler too.
+            id = request.value("id", next_id);
+            std::string type = request.value("type", "");
             if (type == "shutdown") {
                 respond(json{
                     {"type", "shutdown"},
@@ -243,7 +249,8 @@ int main() {
                     respond(error_reply(id, "audio_path_missing", "audio path is required"));
                     continue;
                 }
-                if (!valid_language_code(language)) {
+                if (!valid_language_code(language) ||
+                    (language != "auto" && whisper_lang_id(language.c_str()) < 0)) {
                     respond(error_reply(id, "language_invalid", "invalid language code"));
                     continue;
                 }

@@ -58,6 +58,20 @@ impl PackVersions {
     }
 }
 
+impl RenderResult {
+    /// Hold the result for review. A failed render keeps its stronger status.
+    pub fn add_review_warnings(&mut self, warnings: Vec<RenderWarning>) {
+        if warnings.is_empty() {
+            return;
+        }
+        self.warnings.extend(warnings);
+        if self.status == RenderStatus::Rendered {
+            self.status = RenderStatus::NeedsReview;
+        }
+        self.automatic_insert_allowed = false;
+    }
+}
+
 /// Optional recognition metadata. The renderer never trusts a single language label to decide
 /// script: Devanagari and Kannada runs are resolved independently by script.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -142,6 +156,10 @@ pub enum RenderWarningCode {
     AmbiguousScriptMismatch,
     UnsupportedLanguage,
     LanguageNotIdentified,
+    /// The bundled speech model is known or suspected to be unreliable for this language.
+    ExperimentalLanguage,
+    /// The recognizer looped or returned no words at all.
+    GarbledTranscript,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -380,6 +398,72 @@ fn compute_warnings(input: &RenderInput) -> Vec<RenderWarning> {
     warnings
 }
 
+/// True when recognizer output has no words, or is mostly one short sound repeated. Whisper does
+/// both when it cannot follow the speech (", , , ," or "ರ್ಯಾರ್ಯಾರ್ಯಾ").
+pub fn is_garbled_transcript(text: &str) -> bool {
+    if text.trim().is_empty() {
+        return false;
+    }
+    if !text.chars().any(char::is_alphanumeric) {
+        return true;
+    }
+    // Digits are left out so long round numbers never count as a loop.
+    let sounds: Vec<char> = text
+        .chars()
+        .filter(|c| crate::lang::continues_word(*c) && !c.is_numeric())
+        .collect();
+    const MIN_REPEATS: usize = 8;
+    const MAX_PERIOD: usize = 12;
+    (1..=MAX_PERIOD).any(|period| {
+        let mut run = 0usize;
+        let mut longest = 0usize;
+        for i in period..sounds.len() {
+            run = if sounds[i] == sounds[i - period] { run + 1 } else { 0 };
+            longest = longest.max(run);
+        }
+        let covered = longest + period;
+        longest > 0 && covered >= MIN_REPEATS * period && covered * 2 >= sounds.len()
+    })
+}
+
+/// Reasons a person must read this speech result before it reaches another app. Script checks
+/// cannot catch these: a wrong translation is fluent English and looped Kannada is still Kannada.
+/// Only for recognized speech; typed text has no recognizer to doubt.
+pub fn speech_quality_warnings(
+    text: &str,
+    spoken: SpokenLanguage,
+    detected_language: Option<&str>,
+    translated: bool,
+) -> Vec<RenderWarning> {
+    let mut warnings = Vec::new();
+    let range = Some([0, text.len()]);
+    if is_garbled_transcript(text) {
+        warnings.push(RenderWarning {
+            code: RenderWarningCode::GarbledTranscript,
+            message: "The speech model could not make out this dictation. Nothing was inserted; try again or choose your spoken language.".into(),
+            source_range: range,
+        });
+    }
+    let language = match spoken {
+        SpokenLanguage::Auto => detected_language.and_then(SpokenLanguage::from_bcp47),
+        explicit => Some(explicit),
+    };
+    if let Some(language) = language.filter(|l| !l.speech_is_reliable(translated)) {
+        let name = language.display_name();
+        let message = if translated {
+            format!("Translation from {name} is experimental and can change your meaning. Check the English before you insert it.")
+        } else {
+            format!("{name} dictation is experimental and often wrong with the current speech model. Check the text before you insert it.")
+        };
+        warnings.push(RenderWarning {
+            code: RenderWarningCode::ExperimentalLanguage,
+            message,
+            source_range: range,
+        });
+    }
+    warnings
+}
+
 /// Render recognized text according to resolved preferences. Deterministic and offline.
 pub fn render_transcript(input: &RenderInput) -> RenderResult {
     let text = input.text.as_str();
@@ -388,9 +472,11 @@ pub fn render_transcript(input: &RenderInput) -> RenderResult {
     let spans: Vec<ProtectedSpan> =
         find_protected_spans(text, &input.known_names, &input.glossary_terms);
 
-    // The Hindi renderer must never respell Marathi or Nepali, which share Devanagari.
+    // The Hindi renderer must never respell Marathi or Nepali when the user chose them. A detector
+    // label is weaker evidence: Whisper confuses short Hindi clips with both, so Hinglish still
+    // applies there and `speech_quality_warnings` sends the result to review.
     let need_hi = prefs.hi_script == ScriptPreference::Romanized
-        && !effective_language(input).is_some_and(SpokenLanguage::is_non_hindi_devanagari);
+        && !prefs.spoken_language.is_non_hindi_devanagari();
     let need_kn = prefs.kn_script == ScriptPreference::Romanized;
     let hi_pack_ok = input.pack_versions.hi_ok();
     let kn_pack_ok = input.pack_versions.kn_ok();
@@ -1250,13 +1336,97 @@ mod tests {
                 let explicit = render(text, language, script, script);
                 let mut auto_input = RenderInput::new(text, prefs(SpokenLanguage::Auto, script, script));
                 auto_input.metadata.detected_language = Some(language.code().into());
-                for result in [explicit, render_transcript(&auto_input)] {
+                // Auto may be mislabelled Hindi, so Hinglish still applies to these two there.
+                let auto = (!language.is_non_hindi_devanagari() || script == ScriptPreference::Native)
+                    .then(|| render_transcript(&auto_input));
+                for result in [Some(explicit), auto].into_iter().flatten() {
                     assert_eq!(result.rendered, text, "{language:?} {script:?}");
                     assert_eq!(result.status, RenderStatus::Rendered, "{language:?} {:?}", result.warnings);
                     assert!(result.automatic_insert_allowed);
                 }
             }
         }
+    }
+
+    #[test]
+    fn auto_hinglish_survives_hindi_mislabelled_as_marathi_or_nepali() {
+        for label in ["mr", "ne"] {
+            let mut input = RenderInput::new(
+                "भाई कल meeting है",
+                prefs(SpokenLanguage::Auto, ScriptPreference::Romanized, ScriptPreference::Native),
+            );
+            input.metadata.detected_language = Some(label.into());
+            let mut got = render_transcript(&input);
+            assert_eq!(got.rendered, "bhai kal meeting hai", "{label}");
+            got.add_review_warnings(speech_quality_warnings(
+                &got.original,
+                SpokenLanguage::Auto,
+                Some(label),
+                false,
+            ));
+            assert_eq!(got.status, RenderStatus::NeedsReview);
+            assert!(!got.automatic_insert_allowed);
+        }
+    }
+
+    #[test]
+    fn glossary_terms_do_not_match_inside_longer_words() {
+        for (term, text) in [("सत", "सत्य"), ("राज", "राज\u{093C}"), ("ಅವನ", "ಅವನ್ನು"), ("cafe", "cafe\u{0301}")] {
+            let mut input = RenderInput::new(
+                text,
+                prefs(SpokenLanguage::Auto, ScriptPreference::Romanized, ScriptPreference::Romanized),
+            );
+            input.glossary_terms = vec![term.into()];
+            let got = render_transcript(&input);
+            assert_eq!(got.status, RenderStatus::Rendered, "{term} in {text}: {:?}", got.errors);
+            assert!(got.mappings.iter().all(|m| m.kind != MappingKind::Protected), "{term} in {text}");
+        }
+    }
+
+    #[test]
+    fn garbled_recognizer_output_is_caught_without_flagging_real_speech() {
+        // Real Whisper Small output for clear Kannada, Bengali and Telugu clips.
+        for text in [
+            ", , , , , , , , , , ,",
+            "ಇರ್ರ್ಯಾರ್ಯಾರ್ಯಾರ್ಯಾರ್ಯಾರ್ಯಾರ್ಯಾರ್ಯಾರ್ಯಾರ್ಯಾ",
+            "ಇರಿರಿರಿರಿರಿರಿರಿರಿರಿರಿರಿರಿರಿರಿರಿ",
+            "ḍ ḍ ḍ ḍ ḍ ḍ ḍ ḍ ḍ",
+        ] {
+            assert!(is_garbled_transcript(text), "{text}");
+        }
+        for text in [
+            "",
+            "10",
+            "1000000000000",
+            "no no no no",
+            "bye bye",
+            "very very very good",
+            "The meeting is tomorrow at ten in the morning.",
+            "ನನ್ನ ಸಹೋದರ ನದಿಯ ಹತ್ತಿರ ಒಂದು ಸಣ್ಣ ಮನೆಯಲ್ಲಿ ವಾಸಿಸುತ್ತಾನೆ.",
+            "会議は明日の午前十時です。",
+        ] {
+            assert!(!is_garbled_transcript(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn unreliable_languages_need_review_and_tested_ones_do_not() {
+        let warned = |spoken, detected, translated| {
+            speech_quality_warnings("words", spoken, detected, translated)
+                .iter()
+                .any(|w| w.code == RenderWarningCode::ExperimentalLanguage)
+        };
+        assert!(warned(SpokenLanguage::Kn, None, false));
+        assert!(warned(SpokenLanguage::Kn, None, true));
+        assert!(warned(SpokenLanguage::Auto, Some("bn"), false));
+        // Tamil transcribes well, but its English translation invented meaning in testing.
+        assert!(!warned(SpokenLanguage::Ta, None, false));
+        assert!(warned(SpokenLanguage::Ta, None, true));
+        for language in [SpokenLanguage::En, SpokenLanguage::Hi, SpokenLanguage::Es, SpokenLanguage::Ja] {
+            assert!(!warned(language, None, false));
+            assert!(!warned(language, None, true));
+        }
+        assert!(!warned(SpokenLanguage::Auto, None, false));
     }
 
     #[test]

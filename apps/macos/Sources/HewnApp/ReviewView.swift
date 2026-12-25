@@ -17,11 +17,11 @@ struct ReviewView: View {
                 VStack(spacing: 12) {
                     Image(systemName: "doc.text.magnifyingglass")
                         .font(.system(size: 32))
-                        .foregroundStyle(.secondary)
+                        .quietInk()
                     Text("No dictation to review")
                         .font(.system(size: 16, weight: .semibold))
                     Text("Dictate with ⌥ Option or run an offline sample from Dictation.")
-                        .foregroundStyle(.secondary)
+                        .quietInk()
                     Button("Go to Dictation") { state.destination = .dictation }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -42,7 +42,7 @@ struct ReviewView: View {
                             .font(.system(size: 22, weight: .semibold))
                         Text(session.sourceAppName ?? "Local session")
                             .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                            .quietInk()
                     }
 
                     Spacer()
@@ -76,7 +76,7 @@ struct ReviewView: View {
                                     Spacer()
                                     Text("Applies to this session only")
                                         .font(.system(size: 11.5))
-                                        .foregroundStyle(.secondary)
+                                        .quietInk()
                                 }
                             }
                         }
@@ -104,7 +104,7 @@ struct ReviewView: View {
                                     Text("ORIGINAL TRANSCRIPT")
                                         .font(.system(size: 11, weight: .bold))
                                         .tracking(1)
-                                        .foregroundStyle(.secondary)
+                                        .quietInk()
                                     Text(session.rawTranscript)
                                         .font(.system(size: 16))
                                         .textSelection(.enabled)
@@ -114,7 +114,7 @@ struct ReviewView: View {
                                     Text(sessionIsEnglishTranslation(session) ? "ENGLISH TRANSLATION" : "RENDERED DRAFT")
                                         .font(.system(size: 11, weight: .bold))
                                         .tracking(1)
-                                        .foregroundStyle(.secondary)
+                                        .quietInk()
                                     Text(session.renderResult?.renderedText ?? session.rawTranscript)
                                         .font(.system(size: 16))
                                         .textSelection(.enabled)
@@ -157,10 +157,12 @@ struct ReviewView: View {
                     Button("Copy") {
                         state.copyReviewText(activeText)
                     }
+                    .disabled(!state.canCommitReview(activeText))
 
                     HewnPrimaryButton("Insert", shortcut: KeyboardShortcut(.return, modifiers: .command)) {
-                        state.commitReviewText(activeText, copyOnly: false)
+                        state.commitReviewText(activeText)
                     }
+                    .disabled(!state.canCommitReview(activeText))
                 }
                 .padding(.horizontal, 28)
                 .padding(.vertical, 14)
@@ -175,13 +177,13 @@ struct ReviewView: View {
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small)
                 Text("Running local rewrite model…")
-                    .foregroundStyle(.secondary)
+                    .quietInk()
             }
         } else if let review = session.rewriteReview {
             Text("LOCAL REWRITE DIFF")
                 .font(.system(size: 11, weight: .bold))
                 .tracking(1)
-                .foregroundStyle(.secondary)
+                .quietInk()
 
             Text(state.assembledSessionText(useRewrite: true))
                 .font(.system(size: 16))
@@ -235,7 +237,7 @@ struct ReviewView: View {
                 if state.rewriteModelInstalled != nil && state.workerStatus.llamaAvailable {
                     Text("Generate an optional polished draft on this Mac. Rewrites always require explicit approval before insertion.")
                         .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
+                        .quietInk()
                     HewnPrimaryButton("Run local rewrite") {
                         state.requestRewriteForSession()
                     }
@@ -244,7 +246,7 @@ struct ReviewView: View {
                         .font(.system(size: 13, weight: .semibold))
                     Text("Install the optional local rewrite model in Local models, or use dictation only.")
                         .font(.system(size: 12.5))
-                        .foregroundStyle(.secondary)
+                        .quietInk()
                     HStack {
                         Button("Download local model") {
                             state.settingsTab = .models

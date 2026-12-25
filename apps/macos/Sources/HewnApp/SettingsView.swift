@@ -10,6 +10,7 @@ struct SettingsView: View {
     @State private var newOverrideOutputMode: OutputMode? = nil
     @AppStorage("afterquill.reviewBeforeInsert") private var reviewBeforeInsert = false
     @State private var showAppOverrides = false
+    @State private var compactTabs = false
     @State private var newGlossaryTerm = ""
     @State private var newGlossaryNote = ""
     @State private var showClearHistoryConfirmation = false
@@ -21,7 +22,9 @@ struct SettingsView: View {
                     Button {
                         state.settingsTab = tab
                     } label: {
-                        Label(tab.title, systemImage: tab.systemImage)
+                        tabLabel(tab)
+                            .lineLimit(1)
+                            .fixedSize()
                             .font(.system(size: 12.5, weight: state.settingsTab == tab ? .semibold : .regular))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
@@ -31,11 +34,20 @@ struct SettingsView: View {
                             )
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(tab.title)
+                    .accessibilityAddTraits(state.settingsTab == tab ? .isSelected : [])
                 }
-                Spacer()
+                Spacer(minLength: 0)
             }
             .padding(.horizontal, 24)
             .padding(.vertical, 12)
+            .background(
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { compactTabs = proxy.size.width < 640 }
+                        .onChange(of: proxy.size.width) { compactTabs = $0 < 640 }
+                }
+            )
 
             Divider().opacity(0.45)
 
@@ -62,6 +74,16 @@ struct SettingsView: View {
         }
     }
 
+    /// Five icon-and-title tabs do not fit the minimum window width, so narrow windows drop icons.
+    @ViewBuilder
+    private func tabLabel(_ tab: AppState.SettingsTab) -> some View {
+        if compactTabs {
+            Text(tab.title)
+        } else {
+            Label(tab.title, systemImage: tab.systemImage)
+        }
+    }
+
     // MARK: - Dictation
 
     private var dictationTab: some View {
@@ -75,7 +97,7 @@ struct SettingsView: View {
                             .font(.system(size: 14, weight: .semibold))
                         Text("Hold Option on its own to talk and release to paste once. Two quick clean taps lock hands-free recording until one more clean tap finishes or Esc cancels. Option combinations pass through.")
                             .font(.system(size: 12.5))
-                            .foregroundStyle(.secondary)
+                            .quietInk()
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
@@ -104,7 +126,7 @@ struct SettingsView: View {
                             .font(.system(size: 13.5, weight: .semibold))
                         Text("When enabled with a local rewrite model, Review always opens so you can inspect changes before inserting.")
                             .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                            .quietInk()
                     }
                 }
             }
@@ -115,7 +137,7 @@ struct SettingsView: View {
                         .font(.system(size: 13.5, weight: .semibold))
                     Text("Afterquill writes the transcript to the clipboard once to paste and does not automatically restore your previous clipboard, preventing races with newer copies. Explicit Copy in Dictation or Review writes once on demand.")
                         .font(.system(size: 12.5))
-                        .foregroundStyle(.secondary)
+                        .quietInk()
                 }
             }
 
@@ -129,7 +151,7 @@ struct SettingsView: View {
                             .font(.system(size: 13.5, weight: .semibold))
                         Text("Keeps the local speech model loaded between dictations to reduce release-to-text time. On by default. It uses the same pinned whisper.cpp build and weights and falls back once to whisper-cli on failure.")
                             .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                            .quietInk()
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -174,7 +196,7 @@ struct SettingsView: View {
                 Text("Languages").font(.system(size: 24, weight: .semibold))
                 Text(languageSummary(spoken: spoken, mode: mode))
                     .font(.system(size: 17, design: .serif))
-                    .foregroundStyle(.secondary)
+                    .quietInk()
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -182,7 +204,7 @@ struct SettingsView: View {
                 HStack(spacing: 12) {
                     Text("Dictation needs the local speech model. You can choose languages now.")
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .quietInk()
                     Spacer()
                     Button("Open local models") { state.settingsTab = .models }
                         .controlSize(.small)
@@ -195,7 +217,7 @@ struct SettingsView: View {
                 Toggle("Review before inserting", isOn: $reviewBeforeInsert)
                 if #available(macOS 26, *) {
                     Text("Choose Translate draft in Review to write in another language using downloaded language packs.")
-                        .font(.callout).foregroundStyle(.secondary)
+                        .font(.callout).quietInk()
                 }
             }
             appOverridesSection
@@ -234,31 +256,24 @@ struct SettingsView: View {
             if let note = languageNote(spoken: spoken, mode: mode) {
                 Text(note)
                     .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    .quietInk()
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 4)
             }
         }
     }
 
-    /// The signed catalog decides which languages have left the experimental stage. A language
-    /// without a catalog entry is treated as experimental.
-    private func isExperimental(_ language: SpokenLanguage) -> Bool {
-        let pack = state.catalog?.languagePacks.first { $0.bcp47 == language.rawValue }
-        return pack?.status != "preview"
-    }
-
     private func languageNote(spoken: SpokenLanguage, mode: OutputMode) -> String? {
         switch spoken {
         case .auto:
-            return "Auto detects the language from your voice. If it guesses wrong, choose the language yourself. Many languages are still experimental, so check the text before you use it."
-        case .kn where mode == .translateToEnglish:
-            return "Kannada is experimental. The current speech model struggled with Kannada in our test, and translation from Kannada has not been measured. Check the English before you use it."
-        case .kn:
-            return "Kannada is experimental. In our test, the current speech model wrote Kannada speech in the wrong script. Check the text before you use it."
+            return "Auto detects the language from your voice. If it guesses wrong, choose the language yourself. Results in an experimental language open in Review first."
+        case .kn, .bn, .te:
+            return "\(spoken.displayName) is experimental. The current speech model got it wrong in our tests, in both \(spoken.displayName) and English. Results always open in Review and are never pasted for you."
+        case .ta where mode == .translateToEnglish:
+            return "Tamil text works, but English translated from Tamil was often wrong in our tests. Translations open in Review first."
         default:
-            guard isExperimental(spoken) else { return nil }
-            return "\(spoken.displayName) is experimental. Its accuracy has not been measured yet, so check the text before you use it."
+            guard spoken.isExperimental else { return nil }
+            return "\(spoken.displayName) is experimental and has not been tested yet. Results always open in Review and are never pasted for you."
         }
     }
 
@@ -299,7 +314,7 @@ struct SettingsView: View {
 
             Text("Everything runs on this Mac.")
                 .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+                .quietInk()
         }
     }
 
@@ -319,19 +334,19 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Use different languages in one app. Anything left on Inherit follows the settings above.")
                     .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    .quietInk()
                     .fixedSize(horizontal: false, vertical: true)
 
                 ForEach(state.overrides.values.sorted(by: { $0.appId < $1.appId })) { ov in
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(ov.appName ?? ov.appId).font(.system(size: 13, weight: .medium))
-                            Text(ov.appId).font(.system(size: 11)).foregroundStyle(.secondary)
+                            Text(ov.appId).font(.system(size: 11)).quietInk()
                         }
                         Spacer()
                         Text(overrideSummary(ov))
                             .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
+                            .quietInk()
                             .multilineTextAlignment(.trailing)
                         Button("Remove") { state.resetAppOverride(appId: ov.appId) }
                             .controlSize(.small)
@@ -350,7 +365,7 @@ struct SettingsView: View {
                     Picker("Speak", selection: $newOverrideLang) {
                         Text("Inherit").tag(SpokenLanguage?.none)
                         ForEach(SpokenLanguage.allCases) { language in
-                            Text(language.displayName).tag(SpokenLanguage?.some(language))
+                            Text(language.pickerLabel).tag(SpokenLanguage?.some(language))
                         }
                     }
                     .frame(maxWidth: 190)
@@ -377,7 +392,7 @@ struct SettingsView: View {
                 if !state.overrides.isEmpty {
                     Text("\(state.overrides.count)")
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .quietInk()
                 }
             }
         }
@@ -411,7 +426,7 @@ struct SettingsView: View {
             Text("Local models").font(.system(size: 24, weight: .semibold))
             Text("Catalog sequence \(state.catalog?.sequence ?? 1) · signed Ed25519 (\(state.catalog?.keyId ?? "dev")). All inference runs offline inside a network-denied sandbox.")
                 .font(.system(size: 12))
-                .foregroundStyle(.secondary)
+                .quietInk()
 
             if let models = state.catalog?.models {
                 ForEach(models) { entry in
@@ -444,7 +459,7 @@ struct SettingsView: View {
                         .font(.system(size: 14, weight: .semibold))
                     Text("Colors primary action buttons and the recording indicator. Independent of Light and Dark; standard controls keep your macOS accent.")
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .quietInk()
                         .fixedSize(horizontal: false, vertical: true)
 
                     Picker("Primary accent", selection: Binding(
@@ -471,7 +486,7 @@ struct SettingsView: View {
                                     .frame(width: 12, height: 12)
                                 Text(accent.displayName)
                                     .font(.system(size: 11.5))
-                                    .foregroundStyle(state.appSettings.accent == accent ? .primary : .secondary)
+                                    .quietInk(state.appSettings.accent != accent)
                             }
                         }
                     }
@@ -511,13 +526,13 @@ struct SettingsView: View {
                                 .font(.system(size: 14, weight: .semibold))
                             Text("Holds the recording indicator steady and stops microphone amplitude animation.")
                                 .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
+                                .quietInk()
                         }
                     }
                     if state.osReduceMotion {
                         Text("macOS Reduce Motion is currently enabled, so motion is paused automatically.")
                             .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
+                            .quietInk()
                     }
                 }
             }
@@ -536,10 +551,10 @@ struct SettingsView: View {
                         .font(.system(size: 14, weight: .semibold))
                     Text("Speech recognition, transliteration, and optional rewrites run locally using bundled workers inside a network-denied macOS Seatbelt sandbox. During transcription, Afterquill writes a private 0600 temporary local WAV file and deletes it immediately after.")
                         .font(.system(size: 12.5))
-                        .foregroundStyle(.secondary)
+                        .quietInk()
                     Text("Local data folder: \(state.dataDir)")
                         .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                        .quietInk()
                         .textSelection(.enabled)
                 }
             }
@@ -555,7 +570,7 @@ struct SettingsView: View {
                                 .font(.system(size: 13.5, weight: .semibold))
                             Text("Opt-in and stored only on this Mac: transcript text and source app, never audio. Turning this off deletes saved history.")
                                 .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
+                                .quietInk()
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -582,11 +597,11 @@ struct SettingsView: View {
                              ? "Entries older than seven days are removed automatically."
                              : "Saved transcripts stay until you delete them, clear all history or turn history off.")
                             .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
+                            .quietInk()
                         if state.appSettings.historyRetention == nil && state.appSettings.saveHistory {
                             Text("Existing opted-in history is kept unchanged; nothing was purged by the update.")
                                 .font(.system(size: 11.5))
-                                .foregroundStyle(.secondary)
+                                .quietInk()
                         }
                         if !state.history.isEmpty {
                             Button("Delete all history…") { showClearHistoryConfirmation = true }
@@ -607,7 +622,7 @@ struct SettingsView: View {
                                 .font(.system(size: 13.5, weight: .semibold))
                             Text("Opt-in numeric timings only: release-to-WAV, worker/model/inference phases, rendering, paste dispatch and confirmation. No audio, transcript text, target contents, app names or file paths are saved.")
                                 .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
+                                .quietInk()
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -615,7 +630,7 @@ struct SettingsView: View {
                         HStack {
                             Text("Stored locally in this app's data folder.")
                                 .font(.system(size: 11.5))
-                                .foregroundStyle(.secondary)
+                                .quietInk()
                             Spacer()
                             Button("Clear latency log") {
                                 state.clearLatencyLog()
@@ -633,13 +648,13 @@ struct SettingsView: View {
                         .font(.system(size: 13.5, weight: .semibold))
                     Text("Terms here are protected during Hinglish rendering and local rewrites.")
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .quietInk()
 
                     ForEach(state.glossary.entries) { entry in
                         HStack {
                             Text(entry.term).font(.system(size: 13, weight: .medium))
                             if let note = entry.note, !note.isEmpty {
-                                Text("· \(note)").font(.system(size: 12)).foregroundStyle(.secondary)
+                                Text("· \(note)").font(.system(size: 12)).quietInk()
                             }
                             Spacer()
                             Button("Remove") {
@@ -713,9 +728,9 @@ private struct LanguageCell: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(language.displayName)
                     .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
-                Text(nativeName)
+                Text(language.isExperimental ? "\(nativeName) · Beta" : nativeName)
                     .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                    .quietInk()
             }
             .lineLimit(1)
             .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
@@ -727,7 +742,7 @@ private struct LanguageCell: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(language == .auto ? "Auto, detect the language for me" : language.displayName)
+        .accessibilityLabel(language == .auto ? "Auto, detect the language for me" : language.pickerLabel)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
@@ -752,7 +767,7 @@ private struct OutputChoiceRow: View {
                     .frame(width: 144, alignment: .leading)
                 Text(detail)
                     .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    .quietInk()
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -792,7 +807,7 @@ struct ModelCardView: View {
                         }
                         Text("\(formatBytes(entry.downloadSizeBytes)) · \(entry.licenseName) · v\(entry.modelVersion)")
                             .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                            .quietInk()
                     }
                     Spacer()
                 }
@@ -800,7 +815,7 @@ struct ModelCardView: View {
                 if let desc = entry.description {
                     Text(desc)
                         .font(.system(size: 12.5))
-                        .foregroundStyle(.secondary)
+                        .quietInk()
                 }
 
                 if let progress {
@@ -811,7 +826,7 @@ struct ModelCardView: View {
                         HStack {
                             Text("\(progress.state.capitalized): \(formatBytes(progress.bytesDownloaded ?? 0)) / \(formatBytes(progress.totalBytes ?? entry.downloadSizeBytes))")
                                 .font(.system(size: 11.5))
-                                .foregroundStyle(.secondary)
+                                .quietInk()
                             Spacer()
                             Button("Cancel", action: onCancel)
                                 .controlSize(.small)

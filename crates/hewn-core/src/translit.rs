@@ -92,15 +92,53 @@ pub fn lexicon_len(script: IndicScript) -> usize {
     }
 }
 
-/// Strip zero-width joiners/non-joiners used for ligature control.
-fn strip_joiners(word: &str) -> String {
-    word.chars().filter(|c| *c != '\u{200C}' && *c != '\u{200D}').collect()
+/// Strip zero-width joiners used for ligature control and settle on one spelling for letters
+/// Unicode can encode two ways, so equivalent input always gives the same output.
+fn canonical_word(word: &str) -> String {
+    let mut out = String::with_capacity(word.len());
+    for c in word.chars() {
+        // Precomposed nukta letters become base + nukta, the form the lexicon uses.
+        let base = match c {
+            '\u{200C}' | '\u{200D}' => continue,
+            '\u{0958}' => 'क',
+            '\u{0959}' => 'ख',
+            '\u{095A}' => 'ग',
+            '\u{095B}' => 'ज',
+            '\u{095C}' => 'ड',
+            '\u{095D}' => 'ढ',
+            '\u{095E}' => 'फ',
+            '\u{095F}' => 'य',
+            // Split Kannada vowel signs become the single sign.
+            '\u{0CD5}' | '\u{0CD6}' | '\u{0CC2}' => {
+                let joined = match (out.chars().next_back(), c) {
+                    (Some('\u{0CBF}'), '\u{0CD5}') => Some('\u{0CC0}'),
+                    (Some('\u{0CC6}'), '\u{0CD5}') => Some('\u{0CC7}'),
+                    (Some('\u{0CC6}'), '\u{0CD6}') => Some('\u{0CC8}'),
+                    (Some('\u{0CC6}'), '\u{0CC2}') => Some('\u{0CCA}'),
+                    (Some('\u{0CCA}'), '\u{0CD5}') => Some('\u{0CCB}'),
+                    _ => None,
+                };
+                if joined.is_some() {
+                    out.pop();
+                }
+                out.push(joined.unwrap_or(c));
+                continue;
+            }
+            _ => {
+                out.push(c);
+                continue;
+            }
+        };
+        out.push(base);
+        out.push('\u{093C}');
+    }
+    out
 }
 
 /// Transliterate one native-script word. The caller must pass a single word made only of
 /// that script's letters, marks and joiners; punctuation is handled by the renderer.
 pub fn transliterate_word(word: &str, script: IndicScript) -> Result<Transliteration, TranslitError> {
-    let clean = strip_joiners(word);
+    let clean = canonical_word(word);
     if clean.is_empty() {
         return Err(TranslitError::Empty);
     }
@@ -156,7 +194,8 @@ fn render_units(units: &[Unit], script: IndicScript) -> String {
     let last = units.len().saturating_sub(1);
     for (i, unit) in units.iter().enumerate() {
         let mut vowel: Option<&'static str> = unit.vowel;
-        if script == IndicScript::Devanagari && unit.has_inherent {
+        // A nasal or visarga mark keeps the inherent vowel sounded: स्वयं, नमः, पसंदी.
+        if script == IndicScript::Devanagari && unit.has_inherent && unit.tail == Tail::None {
             let mut drop = false;
             if i == last {
                 // Word-final inherent schwa is not pronounced in conversational Hindi.
@@ -176,7 +215,11 @@ fn render_units(units: &[Unit], script: IndicScript) -> String {
             out.push_str(v);
         }
         if unit.tail != Tail::None {
-            out.push_str(tail_text(unit.tail, units.get(i + 1)));
+            out.push_str(tail_text(
+                unit.tail,
+                units.get(i + 1),
+                script == IndicScript::Devanagari && unit.has_inherent,
+            ));
         }
     }
     out
@@ -188,12 +231,16 @@ impl Unit {
     }
 }
 
-fn tail_text(tail: Tail, next: Option<&Unit>) -> &'static str {
+fn tail_text(tail: Tail, next: Option<&Unit>, after_inherent: bool) -> &'static str {
     match tail {
         Tail::None => "",
         Tail::Visarga => "h",
         Tail::Anusvara => {
-            // Anusvara assimilates to a following labial stop/nasal.
+            // Anusvara assimilates to a following labial stop/nasal. After a word-final inherent
+            // vowel it is an "m" (एवं, स्वयं); after a vowel sign it is a nasal "n" (में, नहीं).
+            if next.is_none() && after_inherent {
+                return "m";
+            }
             match next.and_then(|n| n.onset.chars().next()) {
                 Some('p') | Some('b') | Some('m') => "m",
                 _ => "n",
@@ -668,6 +715,36 @@ mod tests {
         let known = transliterate_word("क्या", IndicScript::Devanagari).unwrap();
         assert!(known.from_lexicon);
         assert_eq!(known.output, "kya");
+    }
+
+    #[test]
+    fn final_marks_keep_the_inherent_vowel() {
+        for (word, roman) in [
+            ("स्वयं", "svayam"),
+            ("एवं", "evam"),
+            ("नमः", "namah"),
+            ("पसंदी", "pasandi"),
+            ("ॐ", "om"),
+        ] {
+            assert_eq!(t(word, IndicScript::Devanagari), roman, "{word}");
+        }
+    }
+
+    #[test]
+    fn equivalent_unicode_spellings_give_the_same_output() {
+        for (split, joined) in [
+            ("ಬ\u{0CC6}\u{0CD5}ಕು", "ಬೇಕು"),
+            ("ಹ\u{0CC6}\u{0CC2}\u{0CD5}ಗು", "ಹೋಗು"),
+            ("ಮ\u{0CC6}\u{0CD6}ಸೂರು", "ಮೈಸೂರು"),
+            ("ನ\u{0CBF}\u{0CD5}ರು", "ನೀರು"),
+        ] {
+            assert_eq!(t(split, IndicScript::Kannada), t(joined, IndicScript::Kannada), "{joined}");
+        }
+        assert_eq!(t("ಬ\u{0CC6}\u{0CD5}ಕು", IndicScript::Kannada), "beku");
+        assert_eq!(
+            t("\u{095B}रूरी", IndicScript::Devanagari),
+            t("ज\u{093C}रूरी", IndicScript::Devanagari)
+        );
     }
 
     #[test]

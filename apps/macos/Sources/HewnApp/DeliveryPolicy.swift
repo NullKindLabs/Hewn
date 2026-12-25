@@ -8,6 +8,20 @@ enum DeliveryRoute: Equatable, Sendable {
     case copyOnlyNoFocusSteal(text: String, reason: String)
 }
 
+/// Renderer warning codes that never allow an automatic paste.
+let mustReviewWarningCodes: Set<String> = ["garbledTranscript", "experimentalLanguage"]
+
+/// Whether Review may insert or copy its text now.
+func reviewCommitAllowed(
+    text: String,
+    stage: SessionStage?,
+    recorderRecording: Bool,
+    pipelineBusy: Bool
+) -> Bool {
+    guard let stage, stage != .cancelled, !recorderRecording, !pipelineBusy else { return false }
+    return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+}
+
 /// Routes a rendered dictation result.
 ///
 /// Rules:
@@ -15,7 +29,9 @@ enum DeliveryRoute: Equatable, Sendable {
 ///   leave the overlay non-activating.
 /// - An explicit local rewrite opens Review only in Plain mode. Translate to English and
 ///   Hinglish default to direct delivery (no automatic Review hijacking).
-/// - Clean renders and warning-only `needsReview` renders deliver directly at the cursor.
+/// - Speech the model cannot be trusted with (garbled output or an experimental language) opens
+///   Review: it can be fluent and wrong, so pasting it unread is worse than taking focus.
+/// - Clean renders and other warning-only `needsReview` renders deliver directly at the cursor.
 /// - Unknown statuses fall back to direct delivery with a warning hint.
 func decideDeliveryRoute(
     wantsRewrite: Bool,
@@ -27,6 +43,9 @@ func decideDeliveryRoute(
         let reason = renderResult.errors.first?.message
             ?? "Rendering failed. Transcript copied; review in Afterquill if needed."
         return .copyOnlyNoFocusSteal(text: renderResult.originalText, reason: reason)
+    }
+    if renderResult.warnings.contains(where: { mustReviewWarningCodes.contains($0.code) }) {
+        return .openReview(runRewrite: false)
     }
     if wantsRewrite && outputMode == .plain {
         return .openReview(runRewrite: true)

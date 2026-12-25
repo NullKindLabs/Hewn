@@ -26,6 +26,18 @@ enum SpokenLanguage: String, Codable, CaseIterable, Identifiable, Sendable {
     case ru
     var supportsTranslationToEnglish: Bool { self != .en }
 
+    /// Mirrors `SpokenLanguage::speech_is_reliable` in hewn-core, which decides what goes to Review.
+    /// scripts/language-parity.test.mjs keeps the two lists equal.
+    var isExperimental: Bool {
+        switch self {
+        case .kn, .bn, .te, .ml, .mr, .gu, .pa, .ur, .ne: return true
+        default: return false
+        }
+    }
+
+    /// Picker label. Says up front which languages the current speech model struggles with.
+    var pickerLabel: String { isExperimental ? "\(displayName) (experimental)" : displayName }
+
     var id: String { rawValue }
 
     var displayName: String {

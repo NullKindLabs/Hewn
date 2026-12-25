@@ -89,7 +89,7 @@ struct SetupView: View {
         } label: {
             Text(steps[i])
                 .font(.system(size: 12.5, weight: isCurrent ? .semibold : .regular))
-                .foregroundStyle(isCurrent ? .primary : .secondary)
+                .quietInk(!isCurrent)
                 .padding(.vertical, 5)
                 .overlay(alignment: .bottom) {
                     Rectangle()
@@ -109,7 +109,7 @@ struct SetupView: View {
             Text(title)
                 .font(.system(size: 12.5))
                 .underline(true, color: Color.primary.opacity(0.3))
-                .foregroundStyle(.secondary)
+                .quietInk()
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -123,7 +123,7 @@ struct SetupView: View {
             Text(detail)
                 .font(.system(size: 14))
                 .lineSpacing(3)
-                .foregroundStyle(.secondary)
+                .quietInk()
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -148,7 +148,7 @@ struct SetupView: View {
                 Text("Afterquill turns speech into text at your cursor, in any app. Transcription runs on this Mac with no cloud calls.")
                     .font(.system(size: 15))
                     .lineSpacing(4)
-                    .foregroundStyle(.secondary)
+                    .quietInk()
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: 500, alignment: .leading)
 
@@ -180,7 +180,7 @@ struct SetupView: View {
                 .frame(width: 180, alignment: .leading)
             Text(result)
                 .font(.system(size: 13))
-                .foregroundStyle(.secondary)
+                .quietInk()
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
@@ -225,9 +225,9 @@ struct SetupView: View {
                 icon: "keyboard",
                 title: "Input Monitoring",
                 detail: "Lets Afterquill detect holding, releasing or double-tapping Option alone in other apps. Option key combinations pass through untouched.",
-                statusText: state.permissions.inputMonitoring ? "Granted" : "Off",
-                isGranted: state.permissions.inputMonitoring,
-                primaryTitle: state.permissions.inputMonitoring ? nil : "Enable Option shortcut",
+                statusText: state.permissions.inputMonitoring ? (state.hotkeyActive ? "Granted" : "Shortcut not running") : "Off",
+                isGranted: state.permissions.inputMonitoring && state.hotkeyActive,
+                primaryTitle: state.hotkeyActive ? nil : "Enable Option shortcut",
                 primaryAction: { state.enableOptionShortcut() },
                 settingsAction: { Permissions.openInputMonitoringSettings() }
             )
@@ -235,7 +235,7 @@ struct SetupView: View {
 
             HStack {
                 Spacer()
-                Button("Re-check permissions") { state.refreshPermissions() }
+                Button("Re-check permissions") { state.refreshPermissions(retryShortcut: true) }
             }
             .padding(.top, 18)
         }
@@ -254,7 +254,7 @@ struct SetupView: View {
         HStack(alignment: .firstTextBaseline, spacing: 14) {
             Image(systemName: icon)
                 .font(.system(size: 14))
-                .foregroundStyle(.secondary)
+                .quietInk()
                 .frame(width: 22)
                 .accessibilityHidden(true)
 
@@ -265,12 +265,12 @@ struct SetupView: View {
                     Spacer()
                     Label(statusText, systemImage: isGranted ? "checkmark" : "circle")
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(isGranted ? .secondary : .primary)
+                        .quietInk(isGranted)
                 }
                 Text(detail)
                     .font(.system(size: 13))
                     .lineSpacing(2)
-                    .foregroundStyle(.secondary)
+                    .quietInk()
                     .fixedSize(horizontal: false, vertical: true)
 
                 HStack(spacing: 14) {
@@ -316,18 +316,26 @@ struct SetupView: View {
                 }
             } else {
                 Text("Model catalog unavailable.")
-                    .foregroundStyle(.secondary)
+                    .quietInk()
             }
         }
     }
 
     // MARK: - Try it
 
+    private var missingToDictate: [String] {
+        var missing: [String] = []
+        if state.permissions.microphone != .granted { missing.append("microphone access") }
+        if state.speechModelInstalled == nil { missing.append("a speech model") }
+        return missing
+    }
+
     private var tryItStep: some View {
         VStack(alignment: .leading, spacing: 24) {
             stepHeading(
-                "Ready to dictate",
-                detail: "Place your cursor in TextEdit, Notes, or any text field. Hold Option, speak, and release. Or double-tap Option for hands-free and tap once more to finish. Esc cancels."
+                missingToDictate.isEmpty ? "Ready to dictate" : "Almost ready",
+                detail: missingToDictate.isEmpty ? "Place your cursor in TextEdit, Notes, or any text field. Hold Option, speak, and release. Or double-tap Option for hands-free and tap once more to finish. Esc cancels."
+                    : "Afterquill still needs \(missingToDictate.formatted(.list(type: .and))). Go back to finish setup."
             )
 
             VStack(spacing: 0) {
@@ -342,7 +350,7 @@ struct SetupView: View {
                         systemImage: state.hotkeyActive ? "checkmark" : "circle"
                     )
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(state.hotkeyActive ? .secondary : .primary)
+                    .quietInk(state.hotkeyActive)
                 }
                 .padding(.vertical, 16)
                 rule
@@ -364,7 +372,7 @@ struct SetupView: View {
                         }
                     }
                     .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    .quietInk()
                     Spacer()
                     Button("Run in Review") {
                         state.completeOnboarding()
@@ -390,7 +398,7 @@ struct SetupView: View {
                 }
             )) {
                 ForEach(SpokenLanguage.allCases) { language in
-                    Text(language == .auto ? "Auto (detect language)" : language.displayName)
+                    Text(language == .auto ? "Auto (detect language)" : language.pickerLabel)
                         .tag(language)
                 }
             }
@@ -409,7 +417,7 @@ struct SetupView: View {
             Text(outputExplanation)
                 .font(.system(size: 12.5))
                 .lineSpacing(2)
-                .foregroundStyle(.secondary)
+                .quietInk()
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -442,17 +450,24 @@ struct SetupView: View {
         case .plain:
             switch language {
             case .auto: return "Afterquill detects the language and writes it without translating."
+            case _ where language.isExperimental: return experimentalExplanation(language)
             default: return "Speak \(language.displayName) and get \(language.displayName) text."
             }
         case .translateToEnglish:
             switch language {
             case .en: return "You already speak English, so there is nothing to translate."
-            case .auto: return "Speak any language in the list and get English text. Translation runs on this Mac."
+            case .auto: return "Speak and get English text. Translation runs on this Mac. Experimental languages open in Review first."
+            case .ta: return "English translated from Tamil was often wrong in our tests, so it opens in Review first."
+            case _ where language.isExperimental: return experimentalExplanation(language)
             default: return "Speak \(language.displayName) and get English text. Translation runs on this Mac."
             }
         case .hinglish:
             return "Hindi speech keeps its words but uses English letters: क्या कर रहे हो? becomes kya kar rahe ho?"
         }
+    }
+
+    private func experimentalExplanation(_ language: SpokenLanguage) -> String {
+        "\(language.displayName) is experimental and often wrong with the current speech model. Results open in Review first and are never pasted for you."
     }
 
     private func selectOutputMode(_ mode: OutputMode) {

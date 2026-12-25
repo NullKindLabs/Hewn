@@ -105,7 +105,7 @@ struct DictationView: View {
             Text(guidance)
                 .font(.system(size: 13))
                 .lineSpacing(2)
-                .foregroundStyle(.secondary)
+                .quietInk()
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 430, alignment: .leading)
         }
@@ -176,7 +176,9 @@ struct DictationView: View {
     @ViewBuilder
     private var notice: some View {
         if let receipt = state.activeSession?.receipt {
-            noticeRow(title: receipt.headline, message: receipt.detail) {
+            // Keep a renderer warning visible after the paste instead of hiding it in Review.
+            let warning = state.activeSession?.renderResult?.warnings.first?.message
+            noticeRow(title: receipt.headline, message: [receipt.detail, warning].compactMap { $0 }.joined(separator: " ")) {
                 if let text = state.activeSession?.renderResult?.renderedText, !text.isEmpty {
                     Button("Copy") { state.copyTextExplicit(text) }
                         .accessibilityLabel("Copy transcript")
@@ -212,7 +214,7 @@ struct DictationView: View {
                 }
                 Text(message)
                     .font(.system(size: 13))
-                    .foregroundStyle(title == nil ? .primary : .secondary)
+                    .quietInk(title != nil)
             }
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
@@ -234,7 +236,7 @@ struct DictationView: View {
                         Text(SpokenLanguage.auto.displayName).tag(SpokenLanguage.auto)
                         Divider()
                         ForEach(SpokenLanguage.allCases.filter { $0 != .auto }) { language in
-                            Text(language.displayName).tag(language)
+                            Text(language.pickerLabel).tag(language)
                         }
                     }
                     .pickerStyle(.menu)
@@ -243,7 +245,7 @@ struct DictationView: View {
 
                     Text("Output: \(effectiveOutputMode(for: state.preferences).displayName)")
                         .font(.system(size: 12.5))
-                        .foregroundStyle(.secondary)
+                        .quietInk()
                 }
                 Spacer(minLength: 0)
                 Button("Languages") {
@@ -373,11 +375,11 @@ struct DictationView: View {
                         .font(.system(size: 13, weight: .semibold))
                     Text(status)
                         .font(.system(size: 12.5, weight: level == .attention ? .semibold : .regular))
-                        .foregroundStyle(level == .attention ? .primary : .secondary)
+                        .quietInk(level != .attention)
                 }
                 Text(detail)
                     .font(.system(size: 12.5))
-                    .foregroundStyle(.secondary)
+                    .quietInk()
                     .fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .combine)
@@ -398,7 +400,7 @@ struct DictationView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Type a sentence to see how Afterquill writes it, without the microphone.")
                     .font(.system(size: 12.5))
-                    .foregroundStyle(.secondary)
+                    .quietInk()
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
                     TextField("Type a sentence…", text: $state.typedInput)

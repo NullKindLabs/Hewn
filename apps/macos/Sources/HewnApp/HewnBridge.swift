@@ -160,7 +160,8 @@ final class HewnBridge: @unchecked Sendable {
         detectedLanguage: String? = nil,
         modelId: String? = nil,
         preferences: ResolvedPreferences? = nil,
-        task: SpeechTask? = nil
+        task: SpeechTask? = nil,
+        speech: Bool = false
     ) throws -> RenderResult {
         struct Args: Encodable {
             let text: String
@@ -172,6 +173,7 @@ final class HewnBridge: @unchecked Sendable {
             let modelId: String?
             let preferences: ResolvedPreferences?
             let task: SpeechTask?
+            let speech: Bool
         }
         return try invoke(
             "render",
@@ -185,7 +187,8 @@ final class HewnBridge: @unchecked Sendable {
                     detectedLanguage: detectedLanguage,
                     modelId: modelId,
                     preferences: preferences,
-                    task: task
+                    task: task,
+                    speech: speech
                 )
             )
         )

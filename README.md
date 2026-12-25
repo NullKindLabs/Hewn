@@ -31,7 +31,7 @@ The app/DMG are ad-hoc signed (`-`) for alpha use and are not Developer ID notar
 - **Double-tap `⌥ Option`** (two quick clean taps) toggles into **hands-free** recording. The first short tap is discarded without transcription or paste; the microphone is stopped during the gap; the second tap starts fresh capture and its release locks recording on. One more clean Option tap finishes and transcribes once; Esc cancels. Chords/other input do not accidentally latch or stop; monitor interruption, capture loss and the 120 s limit reset safely. Click-started sessions stay controllable from Home and the tray menu (recording dot and Stop item) and never show the shortcut indicator.
 - The large overlay HUD is replaced by a **64 × 26 pt** bottom-centered, click-through, non-activating dark capsule. It is visible only while a shortcut-held or hands-free capture is active and disappears synchronously on release, Escape, chord, capture loss, timeout or cancellation. A single soft-white continuous line with two rising strokes is drawn in SwiftUI Canvas from smoothed local RMS (fast attack, slower decay; current sample at the center, ~75 ms delayed sample at the shoulders). Quiet speech shrinks the stroke to a thin thread; Reduce Motion draws the approved static shape. Nothing is drawn or polled while hidden.
 - There is **no text, spinner, check, cross or result window**, and automatic dictation does not raise toasts. Delivery receipts, honest fallback instructions and errors stay accessible inside Afterquill (Dictation receipt/notice and Review). Explicit user actions (Copy, model operations, etc.) keep their toasts.
-- Home keeps its in-app 75-particle Pixel Swarm as a recording status graphic; the menu bar shows a red recording dot and changes the dictation item to stop while capture is active.
+- Home draws a voice-responsive quill while recording; the menu bar shows a red recording dot and changes the dictation item to stop while capture is active.
 
 ### Safe delivery, clipboard and history
 
@@ -44,7 +44,9 @@ The app/DMG are ad-hoc signed (`-`) for alpha use and are not Developer ID notar
 
 In **Settings → Languages**, choose Auto or a spoken language. Choose **Same language** to transcribe, or **Translate to English** with the curated Whisper Small model. For English dictation, select English and Same language.
 
-The language picker includes English, Spanish, French, Hindi, Kannada, Bengali, Tamil, Telugu, Malayalam, Marathi, Gujarati, Punjabi, Urdu, Nepali, German, Italian, Portuguese, Japanese, Korean, Chinese, Arabic and Russian. Accuracy varies. Kannada is experimental and has produced incorrect script in earlier samples.
+The language picker includes English, Spanish, French, Hindi, Kannada, Bengali, Tamil, Telugu, Malayalam, Marathi, Gujarati, Punjabi, Urdu, Nepali, German, Italian, Portuguese, Japanese, Korean, Chinese, Arabic and Russian. Accuracy varies. Kannada, Bengali, Telugu, Malayalam, Marathi, Gujarati, Punjabi, Urdu and Nepali are marked **Beta**: the shipped speech model fails on them or they are untested. Kannada does not produce usable text or English yet. See the [language benchmark](docs/verification/language-benchmark.md).
+
+Beta languages, Tamil to English, and any transcript that looks garbled always open in Review. Afterquill never pastes them automatically.
 
 Enable **Review before inserting** to check a draft first. On macOS 26 or later, choose **Translate draft** in Review and select a source and target supported by the installed Apple translation packs. If a pair is unavailable, try dictating into English first and translating that draft. Review the result before choosing Copy or Insert.
 
@@ -178,7 +180,7 @@ docs/                   verification, privacy, release, design/history, screensh
 
 ## Contracts and limits
 
-- The 17 additional speech inputs are experimental. The signed model catalog still describes the original five packs. The new inputs use the shared multilingual model without installing separate packs.
+- The signed model catalog still describes the original five language packs, so Local models says "five dictation languages". The new inputs use the shared multilingual model without installing separate packs.
 - Curated weights are not bundled in installers. The bundled workers are MIT-licensed whisper.cpp and llama.cpp built statically from pinned upstream commits (no Homebrew dylibs, no dynamic ggml backend lookup). The packaged desktop app resolves workers only inside its own `Contents/Resources` tree and ignores `HEWN_*` environment variables and `PATH`; the CLI retains dev-only override discovery for verification.
 - The warm helper is enabled by default. Native Apple silicon measurements of latency, transcript quality and resource use are pending.
-- Ad-hoc signing is for local preview only. No release was published. Windows/Linux packaging, installed-build gates, clean-machine checks, upgrade tests and speech-quality pilots remain unverified.
+- Alpha releases are ad-hoc signed and not notarized. Windows/Linux packaging, installed-build gates, clean-machine checks, upgrade tests and speech-quality pilots remain unverified.

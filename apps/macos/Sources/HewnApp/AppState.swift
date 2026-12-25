@@ -96,7 +96,9 @@ final class AppState: ObservableObject {
     }
 
     var speechModelInstalled: InstalledModel? {
-        installedModels.first(where: { $0.kind == "speech" })
+        // Same order as the backend: a curated model wins over an import.
+        let speech = installedModels.filter { $0.kind == "speech" }
+        return speech.first { !$0.id.hasPrefix("imported-") } ?? speech.first
     }
 
     var rewriteModelInstalled: InstalledModel? {
@@ -113,6 +115,15 @@ final class AppState: ObservableObject {
     private var indicatorSampler = IndicatorSampler()
     private var captureWatchdogTimer: Timer?
     private var recordedHistorySessionId: String?
+    /// A Review draft set aside while an Option press is still ambiguous. A lone tap or a chord such
+    /// as ⌥C starts a tentative capture, and must not cost the user an unsaved draft.
+    private var setAsideDraft: SetAsideDraft?
+
+    private struct SetAsideDraft {
+        let session: ActiveSession
+        let target: CapturedTarget?
+        let recordedHistorySessionId: String?
+    }
     private var historyRevisionGate = HistoryRevisionGate()
     private var lastReportedRecording: Bool?
     private var permissionTimer: Timer?
@@ -303,7 +314,9 @@ final class AppState: ObservableObject {
             eventMask: [.warning, .critical],
             queue: DispatchQueue.global(qos: .utility)
         )
-        pressure.setEventHandler { [weak self] in
+        // `@Sendable` keeps this closure off the main actor: it runs on a utility queue, and Swift 6
+        // traps when a main-actor closure runs anywhere else.
+        pressure.setEventHandler { @Sendable [weak self] in
             Task { @MainActor [weak self] in
                 self?.bridge?.releaseSpeechHelper()
             }
@@ -342,13 +355,19 @@ final class AppState: ObservableObject {
         }
     }
 
-    func refreshPermissions() {
+    /// The timer only reacts to changes. An explicit re-check also retries a shortcut that failed
+    /// to start while its permission was already granted.
+    func refreshPermissions(retryShortcut: Bool = false) {
         let next = Permissions.current()
-        if next != permissions {
-            permissions = next
-            if next.inputMonitoring && !hotkeyActive {
-                startHotkeyIfPossible()
+        let changed = next != permissions
+        if changed { permissions = next }
+        if !next.inputMonitoring {
+            if hotkeyActive {
+                hotkey.stop()
+                hotkeyActive = false
             }
+        } else if !hotkeyActive && (changed || retryShortcut) {
+            startHotkeyIfPossible()
         }
     }
 
@@ -375,7 +394,15 @@ final class AppState: ObservableObject {
         refreshPermissions()
         if granted {
             startHotkeyIfPossible()
-            showToast("Option shortcut enabled", detail: "Hold ⌥ Option to talk, double-tap for hands-free, or press Esc to cancel.", tone: .ok)
+            if hotkeyActive {
+                showToast("Option shortcut enabled", detail: "Hold ⌥ Option to talk, double-tap for hands-free, or press Esc to cancel.", tone: .ok)
+            } else {
+                showToast(
+                    "Option shortcut did not start",
+                    detail: "macOS allowed Input Monitoring but refused the shortcut. Quit and reopen Afterquill, then try again.",
+                    tone: .error
+                )
+            }
         } else {
             Permissions.openInputMonitoringSettings()
             showToast(
@@ -732,6 +759,13 @@ final class AppState: ObservableObject {
         indicatorSampler.reset()
         stopCaptureWatchdog()
 
+        if let session = activeSession, session.stage == .review {
+            setAsideDraft = SetAsideDraft(
+                session: session,
+                target: capturedTarget,
+                recordedHistorySessionId: recordedHistorySessionId
+            )
+        }
         let target = TextInserter.captureCurrentTarget()
         capturedTarget = target
         let resolved = (try? bridge.resolvePreferences(appId: target?.bundleId)) ?? ResolvedPreferences(
@@ -846,6 +880,8 @@ final class AppState: ObservableObject {
         audioLevel = 0
         indicatorSampler.reset()
         stopCaptureWatchdog()
+        // This press became a real dictation, so it replaces the earlier draft.
+        setAsideDraft = nil
         session.stage = .transcribing
         activeSession = session
         processingActive.withLock { $0 = true }
@@ -879,7 +915,8 @@ final class AppState: ObservableObject {
                         detectedLanguage: transcription.detectedLanguage,
                         modelId: transcription.modelId,
                         preferences: prefs,
-                        task: task
+                        task: task,
+                        speech: true
                     )
                     metrics.renderDoneAt = ProcessInfo.processInfo.systemUptime
                     return .success(transcription, renderResult, metrics)
@@ -1033,7 +1070,9 @@ final class AppState: ObservableObject {
         bridge?.cancelWorker()
         audioLevel = 0
         indicatorSampler.reset()
-        if wasActive, activeSession?.stage != .cancelled {
+        if stage == .recording, restoreSetAsideDraft() {
+            // Cancelled before any speech was processed: go back to the draft.
+        } else if wasActive, activeSession?.stage != .cancelled {
             activeSession?.stage = .cancelled
             activeSession?.errorMessage = nil
         }
@@ -1050,6 +1089,20 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Puts back the draft that the current tentative capture replaced. Returns false when none was.
+    private func restoreSetAsideDraft() -> Bool {
+        guard let draft = setAsideDraft else { return false }
+        setAsideDraft = nil
+        var session = draft.session
+        // A rewrite that finished meanwhile was dropped as stale; let the user run it again.
+        session.rewriteRunning = false
+        activeSession = session
+        currentSessionId = session.id
+        capturedTarget = draft.target
+        recordedHistorySessionId = draft.recordedHistorySessionId
+        return true
+    }
+
     private func discardTentativeCapture() {
         stopCaptureWatchdog()
         recorder.cancel()
@@ -1058,8 +1111,10 @@ final class AppState: ObservableObject {
         indicatorSampler.reset()
         let hadRecordingSession = activeSession?.stage == .recording
         if hadRecordingSession {
-            activeSession = nil
-            currentSessionId = nil
+            if !restoreSetAsideDraft() {
+                activeSession = nil
+                currentSessionId = nil
+            }
         } else {
             // Capture could not start (for example missing permission/model): do not leave a
             // first-tap window armed that could latch a later tap with no active capture.
@@ -1229,8 +1284,15 @@ final class AppState: ObservableObject {
 
     func runTypedPreview() {
         guard let bridge else { return }
+        guard !recorder.isRecording(), !isPipelineBusy else {
+            showToast("Finish your dictation first", detail: "A typed test would replace it.", tone: .warn)
+            return
+        }
         let input = typedInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !input.isEmpty else { return }
+        guard !input.isEmpty else {
+            showToast("Enter a sample sentence first", tone: .info)
+            return
+        }
         do {
             let resolved = try bridge.resolvePreferences(appId: nil)
             let plan = typedPreviewPlan(for: resolved)
@@ -1242,6 +1304,8 @@ final class AppState: ObservableObject {
             let id = UUID().uuidString
             currentSessionId = id
             recordedHistorySessionId = nil
+            capturedTarget = nil
+            setAsideDraft = nil
             _ = gesture.handle(.reset)
             activeSession = ActiveSession(
                 id: id,
@@ -1281,7 +1345,8 @@ final class AppState: ObservableObject {
                 knScript: kn,
                 detectedLanguage: session.detectedLanguage,
                 preferences: session.preferences,
-                task: task
+                task: task,
+                speech: session.triggerMode != "typed"
             )
             session.renderResult = result
             session.rewriteReview = nil
@@ -1336,17 +1401,40 @@ final class AppState: ObservableObject {
         return rendered
     }
 
-    func commitReviewText(_ text: String, copyOnly: Bool) {
-        guard let bridge else { return }
-        let receipt = TextInserter.deliver(
+    /// Review may deliver or copy only while its session is still the reviewed one. A live recording
+    /// or running pipeline owns the session instead, and ending it here would leave the mic on.
+    func canCommitReview(_ text: String) -> Bool {
+        reviewCommitAllowed(
             text: text,
-            target: capturedTarget,
-            bridge: bridge,
-            allowAutoPaste: !copyOnly
+            stage: activeSession?.stage,
+            recorderRecording: recorder.isRecording(),
+            pipelineBusy: isPipelineBusy
         )
+    }
+
+    func commitReviewText(_ text: String) {
+        guard let bridge, let sessionId = activeSession?.id, canCommitReview(text) else { return }
+        let target = capturedTarget
+        activeSession?.stage = .inserting
+        Task { [weak self] in
+            // Review made Afterquill frontmost. Return to the app the user dictated into, or the
+            // same-app check in `deliver` can only ever copy.
+            await TextInserter.reactivate(target)
+            guard let self, self.currentSessionId == sessionId,
+                  self.activeSession?.stage == .inserting else { return }
+            let receipt = await Task.detached {
+                TextInserter.deliver(text: text, target: target, bridge: bridge, allowAutoPaste: true)
+            }.value
+            guard self.currentSessionId == sessionId,
+                  self.activeSession?.stage == .inserting else { return }
+            self.finishReviewCommit(receipt, text: text)
+        }
+    }
+
+    private func finishReviewCommit(_ receipt: DeliveryReceipt, text: String) {
         activeSession?.receipt = receipt
         activeSession?.stage = receipt.outcome == .manualOnly ? .error : .ready
-        if let session = activeSession {
+        if let session = activeSession, receipt.outcome != .manualOnly {
             recordHistoryOnce(sessionId: session.id, text: text, appName: session.sourceAppName)
         }
         showToast(receipt.headline, detail: receipt.detail, tone: receipt.pasted ? .ok : (receipt.outcome == .unconfirmed ? .warn : .info))
@@ -1354,6 +1442,7 @@ final class AppState: ObservableObject {
 
     /// Explicit Copy in Review also counts as once-only approval for the completed dictation.
     func copyReviewText(_ text: String) {
+        guard canCommitReview(text) else { return }
         let (ok, _) = TextInserter.copyTextOnce(text)
         if ok {
             if let session = activeSession {
@@ -1379,6 +1468,14 @@ final class AppState: ObservableObject {
     func showToast(_ headline: String, detail: String? = nil, tone: ToastMessage.Tone = .info) {
         toastTask?.cancel()
         toast = ToastMessage(headline: headline, detail: detail, tone: tone)
+        NSAccessibility.post(
+            element: NSApp as Any,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: [headline, detail].compactMap { $0 }.joined(separator: ". "),
+                .priority: NSAccessibilityPriorityLevel.high.rawValue,
+            ]
+        )
         toastTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 3_600_000_000)
             guard !Task.isCancelled else { return }

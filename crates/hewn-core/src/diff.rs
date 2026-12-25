@@ -180,11 +180,11 @@ static ALNUM_RE: LazyLock<Regex> =
 static VERSION_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\bv?[0-9]+(?:\.[0-9]+){2,}(?:[-+][A-Za-z0-9.\-]+)?\b").unwrap());
 static DATETIME_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:[0-9]{1,4}[-/][0-9]{1,2}[-/][0-9]{1,4}|[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?:\s?(?:am|pm))?)\b")
+    Regex::new(r"(?i)\b(?:\d{1,4}[-/]\d{1,2}[-/]\d{1,4}|\d{1,2}:\d{2}(?::\d{2})?(?:\s?(?:am|pm))?)\b")
         .unwrap()
 });
 static NUMBER_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[₹$€£]?[0-9]+(?:[.,][0-9]+)*%?").unwrap());
+    LazyLock::new(|| Regex::new(r"[₹$€£]?\d+(?:[.,]\d+)*%?").unwrap());
 static NAME_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b[A-Z][a-z]{1,}\b|\b[A-Z]{2,}(?:[A-Z0-9]*)\b").unwrap()
 });
@@ -276,14 +276,14 @@ fn push_term_matches(text: &str, terms: &[String], out: &mut Vec<ValueSpan>) {
         for m in re.find_iter(text) {
             if first_alnum {
                 if let Some(prev) = text[..m.start()].chars().next_back() {
-                    if prev.is_alphanumeric() {
+                    if crate::lang::continues_word(prev) {
                         continue;
                     }
                 }
             }
             if last_alnum {
                 if let Some(next) = text[m.end()..].chars().next() {
-                    if next.is_alphanumeric() {
+                    if crate::lang::continues_word(next) {
                         continue;
                     }
                 }

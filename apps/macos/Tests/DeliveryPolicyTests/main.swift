@@ -152,6 +152,95 @@ expect(
     "unknown status + no errors -> directDeliver with warning"
 )
 
+// MARK: - Review before inserting
+
+for mode in [OutputMode.plain, .translateToEnglish, .hinglish] {
+    func reviewRoute(_ result: RenderResult, wantsRewrite: Bool = false) -> DeliveryRoute {
+        decideDeliveryRoute(
+            wantsRewrite: wantsRewrite,
+            renderResult: result,
+            outputMode: mode,
+            reviewBeforeInsert: true
+        )
+    }
+
+    let clean = makeRender(status: "rendered")
+    expect(
+        reviewRoute(clean) == .openReview(runRewrite: false),
+        "opt-in review opens without requesting a rewrite in \(mode.rawValue)"
+    )
+    expect(
+        reviewRoute(clean, wantsRewrite: true) == .openReview(runRewrite: mode == .plain),
+        "opt-in review honors a requested rewrite only in Plain mode (\(mode.rawValue))"
+    )
+    let warning = makeRender(
+        status: "needsReview",
+        warnings: [RenderWarning(code: "ambiguousScriptMismatch", message: "Check script")]
+    )
+    expect(
+        reviewRoute(warning) == .openReview(runRewrite: false),
+        "opt-in review opens for warning-only renders in \(mode.rawValue)"
+    )
+    expect(
+        reviewRoute(makeRender(status: "failed")) == .copyOnlyNoFocusSteal(
+            text: "original transcript",
+            reason: "Rendering failed. Transcript copied; review in Afterquill if needed."
+        ),
+        "failure without errors bypasses opt-in review and copies the original in \(mode.rawValue)"
+    )
+    let errored = makeRender(
+        status: "rendered",
+        errors: [RenderErrorInfo(code: "unconvertedScript", message: "Devanagari left")]
+    )
+    expect(
+        reviewRoute(errored, wantsRewrite: true)
+            == .copyOnlyNoFocusSteal(text: "original transcript", reason: "Devanagari left"),
+        "render errors bypass both opt-in review and rewrite in \(mode.rawValue)"
+    )
+}
+
+// MARK: - Speech that must be read before it is pasted
+
+for code in ["garbledTranscript", "experimentalLanguage"] {
+    for mode in [OutputMode.plain, .translateToEnglish, .hinglish] {
+        let doubtful = makeRender(
+            status: "needsReview",
+            warnings: [RenderWarning(code: code, message: "Check this")]
+        )
+        expect(
+            decideDeliveryRoute(wantsRewrite: true, renderResult: doubtful, outputMode: mode)
+                == .openReview(runRewrite: false),
+            "\(code) always opens Review without a rewrite in \(mode.rawValue)"
+        )
+    }
+}
+
+// MARK: - Review commit guard
+
+for stage in [SessionStage.review, .ready, .error] {
+    expect(
+        reviewCommitAllowed(text: "hi", stage: stage, recorderRecording: false, pipelineBusy: false),
+        "Review can commit in \(stage.rawValue)"
+    )
+    expect(
+        !reviewCommitAllowed(text: " \n", stage: stage, recorderRecording: false, pipelineBusy: false),
+        "Review never commits blank text in \(stage.rawValue)"
+    )
+    expect(
+        !reviewCommitAllowed(text: "hi", stage: stage, recorderRecording: true, pipelineBusy: false),
+        "Review never commits while the microphone is live in \(stage.rawValue)"
+    )
+}
+expect(
+    !reviewCommitAllowed(text: "hi", stage: .transcribing, recorderRecording: false, pipelineBusy: true),
+    "Review never commits over a running pipeline"
+)
+expect(
+    !reviewCommitAllowed(text: "hi", stage: nil, recorderRecording: false, pipelineBusy: false)
+        && !reviewCommitAllowed(text: "hi", stage: .cancelled, recorderRecording: false, pipelineBusy: false),
+    "Review never commits without a live session"
+)
+
 // MARK: - decidePaste ordering & safety blocks
 
 expect(

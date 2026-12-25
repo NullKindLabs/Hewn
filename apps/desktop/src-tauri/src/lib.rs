@@ -24,7 +24,7 @@ use hewn_core::prefs::{
     PreferenceOverride, ResolvedPreferences, ThemePreference,
 };
 use hewn_core::render::{
-    render_transcript, PackVersions, RecognitionMetadata, RenderInput, RenderResult, RenderStatus,
+    render_transcript, speech_quality_warnings, PackVersions, RecognitionMetadata, RenderInput, RenderResult, RenderStatus,
 };
 use hewn_core::rewrite::{build_rewrite_prompt, REWRITE_DEADLINE_MS};
 use hewn_runtime::catalog::embedded_catalog;
@@ -1903,7 +1903,7 @@ fn handle_asr_success(
             .filter(|s| !s.is_empty())
             .map(|s| s.to_string());
         let detection_unknown = auto && detected.is_none();
-        let render = render_transcript(&RenderInput {
+        let mut render = render_transcript(&RenderInput {
             text: original.clone(),
             preferences: prefs.clone(),
             metadata: RecognitionMetadata {
@@ -1915,6 +1915,12 @@ fn handle_asr_success(
             glossary_terms,
             pack_versions: PackVersions::builtin(),
         });
+        render.add_review_warnings(speech_quality_warnings(
+            &original,
+            prefs.spoken_language,
+            detected.as_deref(),
+            false,
+        ));
         session.view.original_asr = Some(original);
         session.view.timings.asr_ms = Some(output.elapsed_ms);
         session.view.render = Some(render.clone());

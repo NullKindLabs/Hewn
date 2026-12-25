@@ -21,7 +21,7 @@ use hewn_core::prefs::{
     resolve_preferences, AppOverride, AppSettings, GlobalPreferences, ResolvedPreferences,
 };
 use hewn_core::render::{
-    baseline_mappings, render_transcript, LexiconVersions, PackVersions, RecognitionMetadata,
+    baseline_mappings, render_transcript, speech_quality_warnings, LexiconVersions, PackVersions, RecognitionMetadata,
     RenderInput, RenderResult, RenderStatus,
 };
 use hewn_core::rewrite::{build_rewrite_prompt, PromptTemplate, REWRITE_DEADLINE_MS};
@@ -70,6 +70,10 @@ struct RenderArgs {
     preferences: Option<ResolvedPreferences>,
     #[serde(default)]
     task: Option<SpeechTask>,
+    /// True when `text` came from the recognizer, so its reliability must be checked. Typed
+    /// previews leave this off.
+    #[serde(default)]
+    speech: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -607,7 +611,17 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
             );
             let glossary = load_glossary(&handle.paths).unwrap_or_default();
             let terms: Vec<String> = glossary.entries.into_iter().map(|e| e.term).collect();
-            let result = render_with_glossary(
+            let speech_warnings = if req.speech {
+                speech_quality_warnings(
+                    &req.text,
+                    prefs.spoken_language,
+                    req.detected_language.as_deref(),
+                    task == SpeechTask::TranslateToEnglish,
+                )
+            } else {
+                Vec::new()
+            };
+            let mut result = render_with_glossary(
                 req.text,
                 prefs,
                 task,
@@ -615,6 +629,7 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
                 req.spoken_language,
                 terms,
             );
+            result.add_review_warnings(speech_warnings);
             Ok(serde_json::to_value(result).map_err(|e| e.to_string())?)
         }
 
@@ -1305,6 +1320,41 @@ mod tests {
             sink: Arc::new(Mutex::new(EventSink { ctx: 0, cb: None })),
         };
         (handle, root)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn speech_renders_hold_unreliable_results_but_typed_previews_do_not() {
+        use hewn_runtime::models::ModelSource;
+        let (handle, root) = temp_handle("speech-quality", "whisper-small-q5_1", ModelSource::Curated);
+        let render = |args: Value| dispatch(&handle, "render", args).expect("render");
+        let translating = json!({
+            "schemaVersion": 1, "spokenLanguage": "auto", "hiScript": "native", "knScript": "native",
+            "resolvedFromApp": null, "spokenLanguageOverridden": false, "hiScriptOverridden": false,
+            "knScriptOverridden": false, "outputMode": "translateToEnglish"
+        });
+        // Fluent but invented English from Kannada speech: only the source language gives it away.
+        let translated = render(json!({
+            "text": "Thank you very much for watching.", "preferences": translating,
+            "spokenLanguage": "kn", "speech": true
+        }));
+        assert_eq!(translated["status"], "needsReview");
+        assert_eq!(translated["automaticInsertAllowed"], false);
+        assert_eq!(translated["warnings"][0]["code"], "experimentalLanguage");
+
+        let garbled = render(json!({
+            "text": ", , , , , ,", "spokenLanguage": "en", "speech": true
+        }));
+        assert_eq!(garbled["warnings"][0]["code"], "garbledTranscript");
+
+        for clean in [
+            json!({"text": "Good morning", "spokenLanguage": "en", "speech": true}),
+            json!({"text": "Good morning", "spokenLanguage": "hi", "preferences": translating, "speech": true}),
+            json!({"text": "ನಮಸ್ಕಾರ", "spokenLanguage": "kn"}),
+        ] {
+            assert_eq!(render(clean.clone())["status"], "rendered", "{clean}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(target_os = "macos")]

@@ -4,7 +4,9 @@ import Translation
 @available(macOS 26, *)
 struct DraftTranslation: View {
     let state: AppState
-    let text: String
+    /// Fixed when the sheet opens. A rewrite finishing behind the sheet must not change the draft
+    /// next to a translation of the old one.
+    @State private var text: String
     let hint: String
     @Environment(\.dismiss) private var dismiss
     @State private var languages: [Locale.Language] = []
@@ -13,6 +15,12 @@ struct DraftTranslation: View {
     @State private var result = ""
     @State private var message = "Checking languages…"
     @State private var busy = false
+
+    init(state: AppState, text: String, hint: String) {
+        self.state = state
+        _text = State(initialValue: text)
+        self.hint = hint
+    }
 
     nonisolated private static func supportedLanguages() async -> [Locale.Language] {
         await LanguageAvailability().supportedLanguages
@@ -31,14 +39,14 @@ struct DraftTranslation: View {
             }.disabled(busy)
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(text).foregroundStyle(.secondary)
+                    Text(text).quietInk()
                     if !result.isEmpty {
                         Divider()
                         Text(result).font(.title3)
                     }
                 }.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             }.frame(height: 190)
-            Text(message).font(.callout).foregroundStyle(.secondary)
+            Text(message).font(.callout).quietInk()
             HStack {
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
@@ -50,7 +58,7 @@ struct DraftTranslation: View {
                     Button("Copy") { state.copyReviewText(result) }
                     Button("Insert") {
                         dismiss()
-                        state.commitReviewText(result, copyOnly: false)
+                        state.commitReviewText(result)
                     }
                 }
             }
@@ -59,7 +67,13 @@ struct DraftTranslation: View {
         .task {
             languages = await Self.supportedLanguages().sorted { name($0) < name($1) }
             source = languages.first { $0.languageCode?.identifier == hint }
-            message = languages.isEmpty ? "No translation languages available on this Mac." : "Choose two languages downloaded on this Mac."
+            if languages.isEmpty {
+                message = "No translation languages available on this Mac."
+            } else if source == nil, let spoken = SpokenLanguage(rawValue: hint), spoken != .auto {
+                message = "Apple Translation does not support \(spoken.displayName) on this Mac. To get English, dictate again with Translate to English."
+            } else {
+                message = "Choose two languages downloaded on this Mac."
+            }
         }
         .task(id: busy) {
             guard busy, let source, let target else { return }
