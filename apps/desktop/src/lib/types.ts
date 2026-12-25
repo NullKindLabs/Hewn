@@ -6,7 +6,11 @@ export type SpokenLanguage =
   | "bn" | "ta" | "te" | "ml" | "mr" | "gu" | "pa" | "ur" | "ne"
   | "de" | "it" | "pt" | "ja" | "ko" | "zh" | "ar" | "ru";
 export type ScriptPreference = "native" | "romanized";
+export type OutputMode = "plain" | "translateToEnglish" | "hinglish";
+export type SpeechTask = "transcribe" | "translateToEnglish";
 export type ThemePreference = "system" | "light" | "dark";
+export type AccentPreference = "graphite" | "petrol" | "purple";
+export type HistoryRetention = "sevenDays" | "keepAll";
 export type ModelKind = "speech" | "rewrite";
 
 export interface GlobalPreferences {
@@ -14,12 +18,14 @@ export interface GlobalPreferences {
   spokenLanguage: SpokenLanguage;
   hiScript: ScriptPreference;
   knScript: ScriptPreference;
+  outputMode?: OutputMode | null;
 }
 
 export interface PreferenceOverride {
   spokenLanguage?: SpokenLanguage | null;
   hiScript?: ScriptPreference | null;
   knScript?: ScriptPreference | null;
+  outputMode?: OutputMode | null;
 }
 
 export interface AppOverride extends PreferenceOverride {
@@ -30,10 +36,14 @@ export interface AppOverride extends PreferenceOverride {
 export interface AppSettings {
   schemaVersion: number;
   theme: ThemePreference;
+  accent: AccentPreference;
   onboardingComplete: boolean;
   rewriteEnabled: boolean;
   saveHistory: boolean;
+  historyRetention?: HistoryRetention | null;
   shortcut: string;
+  warmSpeechHelper: boolean;
+  latencyDiagnostics: boolean;
 }
 
 export interface ResolvedPreferences {
@@ -41,10 +51,12 @@ export interface ResolvedPreferences {
   spokenLanguage: SpokenLanguage;
   hiScript: ScriptPreference;
   knScript: ScriptPreference;
+  outputMode?: OutputMode | null;
   resolvedFromApp?: string | null;
   spokenLanguageOverridden: boolean;
   hiScriptOverridden: boolean;
   knScriptOverridden: boolean;
+  outputModeOverridden?: boolean;
 }
 
 export interface RenderMapping {
@@ -159,6 +171,7 @@ export interface SessionErrorInfo {
 
 export interface InsertionReceipt {
   mode: "directPaste" | "clipboardCopy" | "manualOnly";
+  outcome?: "pasted" | "unconfirmed" | "copied" | "manualOnly" | string;
   pasted: boolean;
   copiedToClipboard: boolean;
   clipboardRestored?: boolean | null;
@@ -195,7 +208,10 @@ export interface SessionView {
   timings: SessionTimings;
   committed: boolean;
   createdAtUnix: number;
-  triggerMode?: "hold" | "toggle" | null;
+  triggerMode?: "hold" | "handsFree" | "toggle" | null;
+  detectedLanguage?: string | null;
+  detectionUnknown?: boolean;
+  task?: SpeechTask | null;
 }
 
 export interface PermissionStatus {
@@ -203,6 +219,11 @@ export interface PermissionStatus {
   microphoneAuthorized: boolean;
   accessibilityTrusted: boolean;
   directPasteSupported: boolean;
+  sessionType?: string;
+  clipboardTool?: string;
+  sandboxBackend?: string;
+  focusVerification?: string;
+  inputMonitoringRequired?: boolean;
 }
 
 export interface ShortcutInfo {
@@ -361,6 +382,23 @@ export interface HistoryEntry {
   text: string;
 }
 
+export interface HistoryStateResponse {
+  revision: number;
+  entries: HistoryEntry[];
+}
+
+export interface AppearanceEvent {
+  theme: ThemePreference;
+  accent: AccentPreference;
+}
+
+export interface AudioLevel {
+  level: number;
+  delayedLevel?: number;
+  elapsedMs: number;
+  recording: boolean;
+}
+
 export interface AppInfo {
   name: string;
   version: string;
@@ -382,7 +420,7 @@ export interface Bootstrap {
   history: HistoryEntry[];
   download?: DownloadView | null;
   session?: SessionView | null;
-  events: { session: string; download: string };
+  events: { session: string; download: string; appearance?: string; history?: string };
 }
 
 export interface RenderOverrides {
@@ -394,4 +432,4 @@ export interface RenderOverrides {
 
 export type RenderChoice = "original" | "rendered" | "rewrite";
 export type SettingsSection = "dictation" | "languages" | "models" | "appearance" | "privacy";
-export type ViewName = "setup" | "home" | "review" | "settings";
+export type ViewName = "setup" | "home" | "history" | "review" | "settings";

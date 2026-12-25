@@ -67,6 +67,14 @@ impl HewnPaths {
         ] {
             std::fs::create_dir_all(dir)?;
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(self.tmp_dir(), std::fs::Permissions::from_mode(0o700));
+            if self.logs_dir().is_dir() {
+                let _ = std::fs::set_permissions(self.logs_dir(), std::fs::Permissions::from_mode(0o700));
+            }
+        }
         Ok(())
     }
 

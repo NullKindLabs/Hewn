@@ -8,6 +8,7 @@ import {
   quoted,
   SPOKEN_OPTIONS,
 } from "../lib/format";
+import { deviceLabel, pasteShortcut } from "../lib/platform";
 import type {
   Bootstrap,
   DiffHunk,
@@ -336,6 +337,9 @@ export default function Review({ boot, session, onSession, onClose, onOpenModels
 
   const renderFailed = render?.status === "failed";
   const needsReview = render?.status === "needsReview";
+  const isEnglishTranslation = session.task === "translateToEnglish" || prefs?.outputMode === "translateToEnglish";
+  const dev = deviceLabel(boot.app);
+  const paste = pasteShortcut(boot.app);
   const warnings = render?.warnings ?? [];
   const errors = render?.errors ?? [];
   const sourceLabel = session.source === "typed" ? "Typed text test · no microphone" : session.appName ? `Dictation · ${session.appName}` : "Dictation";
@@ -419,7 +423,7 @@ export default function Review({ boot, session, onSession, onClose, onOpenModels
                 <svg width="22" height="22" viewBox="0 0 22 22"><path d="M4 11.5l4.4 4.3L18 6.4" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
               </div>
             ) : (
-              <div className="delivery-keys" aria-hidden="true"><kbd>⌘</kbd><kbd>V</kbd></div>
+              <div className="delivery-keys" aria-hidden="true"><kbd>{paste}</kbd></div>
             )}
             <div className="delivery-body">
               <strong>{receipt.headline}</strong>
@@ -428,7 +432,7 @@ export default function Review({ boot, session, onSession, onClose, onOpenModels
           </section>
         )}
 
-        {prefs && session.originalAsr && !committed && !cancelled && (
+        {prefs && session.originalAsr && !committed && !cancelled && !isEnglishTranslation && (
           <section className="script-bar" aria-label="Session script switches">
             <div className="script-group">
               <span className="script-label">Hindi output</span>
@@ -531,13 +535,15 @@ export default function Review({ boot, session, onSession, onClose, onOpenModels
               {tab === "rendered" && render && (
                 <>
                   <div className="reading-kicker">
-                    <span>Rendered draft</span>
+                    <span>{isEnglishTranslation ? "English translation" : "Rendered draft"}</span>
                     <span className="reading-note">
                       {renderFailed
                         ? "Fallback: original text"
-                        : needsReview
-                          ? "Flagged for review"
-                          : `Hindi: ${prefs?.hiScript === "romanized" ? "Hinglish" : "native"} · Kannada: ${prefs?.knScript === "romanized" ? "Kanglish" : "native"}`}
+                        : isEnglishTranslation
+                          ? "Translated locally by whisper.cpp"
+                          : needsReview
+                            ? "Flagged for review"
+                            : `Hindi: ${prefs?.hiScript === "romanized" ? "Hinglish" : "native"} · Kannada: ${prefs?.knScript === "romanized" ? "Kanglish" : "native"}`}
                     </span>
                   </div>
                   <p className="draft-text" lang="und" dir="auto">
@@ -576,7 +582,7 @@ export default function Review({ boot, session, onSession, onClose, onOpenModels
                   <div className="reading-kicker">
                     <span>Local rewrite</span>
                     <span className="reading-note">
-                      {rewrite ? "Compared against the rendered draft · explicit commit required" : rewriteRunning ? "Running locally on this Mac" : "Optional local model"}
+                      {rewrite ? "Compared against the rendered draft · explicit commit required" : rewriteRunning ? `Running locally on ${dev}` : "Optional local model"}
                     </span>
                   </div>
 
@@ -596,7 +602,7 @@ export default function Review({ boot, session, onSession, onClose, onOpenModels
                       <span className="working-dot" aria-hidden="true" />
                       <div>
                         <strong>Preparing a local rewrite…</strong>
-                        <p>The model runs on this Mac with a 2,048-token cap. The rendered draft stays available and unchanged while it works.</p>
+                        <p>The model runs on {dev} with a 2,048-token cap. The rendered draft stays available and unchanged while it works.</p>
                       </div>
                       <button className="button small" onClick={() => void cancelRewrite()}>
                         Cancel rewrite

@@ -1,53 +1,72 @@
-//! Afterquill desktop shell (macOS preview). The Tauri layer wires typed local commands to the
-//! offline renderer, local model store, worker processes and the macOS platform adapter.
+//! Afterquill desktop shell (macOS, Windows, and Linux). The Tauri layer wires typed local
+//! commands to the offline renderer, local model store, OS-isolated worker processes, warm speech
+//! helper, quiet 64x26 indicator, and per-platform input/clipboard adapters.
 
 mod capture;
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod linux;
+#[cfg(target_os = "windows")]
+mod windows_platform;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use capture::{write_wav_16k, RecordingController};
 use hewn_core::diff::{assemble_rewrite, validate_rewrite, RewriteReview};
+use hewn_core::gesture::{
+    can_begin_capture, dictation_indicator_visible, escape_should_cancel_capture,
+    shortcut_gesture_events_allowed, DictationGesture, DictationGestureEffect,
+    DictationGestureEvent,
+};
 use hewn_core::glossary::Glossary;
 use hewn_core::insertion::{
-    confirmed_paste_clipboard_flags, expected_text_after_paste, plan_insertion, try_claim_delivery,
-    unconfirmed_paste_clipboard_flags, FallbackReason, FocusChange, InsertionContext, InsertionPlan,
+    confirmed_paste_clipboard_flags, decide_delivery_route, effective_output_mode,
+    expected_text_after_paste, plan_insertion, try_claim_delivery,
+    unconfirmed_paste_clipboard_flags, warnings_require_review, DeliveryRoute, FallbackReason,
+    FocusChange, InsertionContext, InsertionPlan,
 };
-use hewn_core::lang::{ScriptPreference, SpokenLanguage};
+use hewn_core::lang::{OutputMode, ScriptPreference, SpokenLanguage};
 use hewn_core::packs::{ModelEntry, ModelKind, VerifiedCatalog};
 use hewn_core::prefs::{
-    resolve_preferences, AppOverride, AppOverrideMap, AppSettings, GlobalPreferences,
-    PreferenceOverride, ResolvedPreferences, ThemePreference,
+    resolve_preferences, AccentPreference, AppOverride, AppOverrideMap, AppSettings,
+    GlobalPreferences, HistoryRetention, PreferenceOverride, ResolvedPreferences, ThemePreference,
 };
 use hewn_core::render::{
-    render_transcript, speech_quality_warnings, PackVersions, RecognitionMetadata, RenderInput, RenderResult, RenderStatus,
+    baseline_mappings, render_transcript, speech_quality_warnings, LexiconVersions, PackVersions,
+    RecognitionMetadata, RenderInput, RenderResult, RenderStatus,
 };
 use hewn_core::rewrite::{build_rewrite_prompt, REWRITE_DEADLINE_MS};
 use hewn_runtime::catalog::embedded_catalog;
 use hewn_runtime::download::{
     fetch_catalog_model, DownloadProgress, DownloadService, DownloadState,
 };
+use hewn_runtime::latency::{append_latency_record, clear_latency_log, LatencyRecord};
 use hewn_runtime::models::{
     active_model_for, check_entry_compatibility, import_model, list_installed, load_installed,
-    remove_model, rollback_model, verify_model, InstalledModel,
+    remove_model, rollback_model, supports_english_translation, verify_model, InstalledModel,
+    ENGLISH_TRANSLATION_MODEL_ID,
 };
 use hewn_runtime::paths::HewnPaths;
+use hewn_runtime::speech_helper::{
+    transcribe_speech, WarmSpeechManager, HELPER_BIN, HELPER_IDLE_TIMEOUT, HELPER_PREPARE_TIMEOUT,
+};
 use hewn_runtime::store::{
-    self, delete_history, load_app_settings, load_glossary, load_history, load_overrides,
-    load_preferences, now_unix, save_app_settings, save_glossary, save_history, save_overrides,
+    self, append_history_entry, delete_history, delete_history_entry_report, load_app_settings,
+    load_glossary, load_history_with_settings_report, load_overrides, load_preferences, now_unix,
+    prune_history_by_retention, save_app_settings, save_glossary, save_overrides,
     save_preferences, set_app_override, HistoryEntry,
 };
 use hewn_runtime::temp::{cleanup_stale_files, TempGuard};
 use hewn_runtime::workers::{
     desktop_worker_status, discover_desktop_llama, discover_desktop_worker, rewrite_with_llama,
-    transcribe_wav, WorkerError, WorkerStatus, WHISPER_BIN,
+    sandbox_backend_name, SpeechTask, WorkerError, WorkerStatus, WHISPER_BIN,
 };
 use serde::{Deserialize, Serialize};
-use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem};
+use tauri::menu::{MenuBuilder, MenuItem, MenuItemBuilder, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut, ShortcutState};
@@ -56,17 +75,113 @@ use tauri_plugin_global_shortcut::Modifiers;
 
 #[cfg(target_os = "macos")]
 use macos::CapturedTarget;
+#[cfg(all(unix, not(target_os = "macos")))]
+use linux::CapturedTarget;
+#[cfg(target_os = "windows")]
+use windows_platform::CapturedTarget;
 
 const EVENT_SESSION: &str = "hewn://session";
 const EVENT_DOWNLOAD: &str = "hewn://download";
+const EVENT_APPEARANCE: &str = "hewn://appearance";
+const EVENT_HISTORY: &str = "hewn://history";
 #[cfg(target_os = "macos")]
 const MAIN_SHORTCUT_DISPLAY: &str = "⌥ Option";
 #[cfg(target_os = "macos")]
 const MAIN_SHORTCUT_ACCELERATOR: &str = "Option";
+#[cfg(target_os = "macos")]
+const PASTE_KEY_LABEL: &str = "⌘V";
 #[cfg(not(target_os = "macos"))]
 const MAIN_SHORTCUT_DISPLAY: &str = "Ctrl+Shift+Space";
 #[cfg(not(target_os = "macos"))]
 const MAIN_SHORTCUT_ACCELERATOR: &str = "Control+Shift+Space";
+#[cfg(not(target_os = "macos"))]
+const PASTE_KEY_LABEL: &str = "Ctrl+V";
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn linux_send_toggle() -> bool {
+    linux::send_toggle_to_running_instance()
+}
+
+static STARTUP_TOGGLE_PENDING: AtomicBool = AtomicBool::new(false);
+
+pub fn request_startup_toggle() {
+    STARTUP_TOGGLE_PENDING.store(true, Ordering::SeqCst);
+}
+
+fn take_startup_toggle() -> bool {
+    STARTUP_TOGGLE_PENDING.swap(false, Ordering::SeqCst)
+}
+
+fn clipboard_manual_only_receipt(err: &str) -> InsertionReceipt {
+    InsertionReceipt {
+        mode: ReceiptMode::ManualOnly,
+        outcome: "manualOnly".into(),
+        pasted: false,
+        copied_to_clipboard: false,
+        clipboard_restored: None,
+        manual_paste_required: true,
+        reason: Some(FallbackReason::ClipboardUnavailable),
+        headline: "Clipboard unavailable".into(),
+        detail: format!(
+            "Afterquill could not write the transcript to the clipboard ({err}) and did not retry. Copy it from Dictation or Review."
+        ),
+    }
+}
+
+fn copy_once_receipt<F>(
+    reason: FallbackReason,
+    detail_extra: Option<&str>,
+    write_once: F,
+) -> (InsertionReceipt, bool, Option<Instant>)
+where
+    F: FnOnce() -> Result<(), String>,
+{
+    match write_once() {
+        Ok(()) => {
+            let extra = detail_extra.unwrap_or(reason.message());
+            (
+                InsertionReceipt {
+                    mode: ReceiptMode::ClipboardCopy,
+                    outcome: "copied".into(),
+                    pasted: false,
+                    copied_to_clipboard: true,
+                    clipboard_restored: None,
+                    manual_paste_required: true,
+                    reason: Some(reason),
+                    headline: format!("Copied — press {PASTE_KEY_LABEL} to paste"),
+                    detail: format!(
+                        "{extra} The transcript is on your clipboard; press {PASTE_KEY_LABEL} in your target field."
+                    ),
+                },
+                false,
+                Some(Instant::now()),
+            )
+        }
+        Err(e) => (clipboard_manual_only_receipt(&e), false, None),
+    }
+}
+
+/// Fail-closed gate used on Linux X11 and Windows before dispatching a synthetic Ctrl+V.
+fn delivery_allows_synthetic_paste(
+    change: FocusChange,
+    secure_now: bool,
+    accessible: bool,
+    verifiable_field: bool,
+) -> bool {
+    change == FocusChange::Same && !secure_now && accessible && verifiable_field
+}
+
+/// Single-attempt clipboard write + verification runner shared by Linux and Windows so a failed
+/// clipboard write never triggers a second destructive write.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn try_clipboard_once_before_paste<W, T>(
+    write_once: W,
+) -> Result<T, (InsertionReceipt, bool, Option<Instant>)>
+where
+    W: FnOnce() -> Result<T, String>,
+{
+    write_once().map_err(|e| (clipboard_manual_only_receipt(&e), false, None))
+}
 
 // ---------------------------------------------------------------------------------------------
 // Serializable view types (camelCase for the TypeScript frontend)
@@ -106,6 +221,7 @@ pub enum RewriteState {
 #[serde(rename_all = "camelCase")]
 pub enum TriggerMode {
     Hold,
+    HandsFree,
     Toggle,
 }
 
@@ -141,6 +257,8 @@ pub enum ReceiptMode {
 #[serde(rename_all = "camelCase")]
 pub struct InsertionReceipt {
     pub mode: ReceiptMode,
+    #[serde(default)]
+    pub outcome: String,
     pub pasted: bool,
     pub copied_to_clipboard: bool,
     pub clipboard_restored: Option<bool>,
@@ -148,6 +266,20 @@ pub struct InsertionReceipt {
     pub reason: Option<FallbackReason>,
     pub headline: String,
     pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryStateResponse {
+    pub revision: u64,
+    pub entries: Vec<HistoryEntry>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppearanceEvent {
+    pub theme: ThemePreference,
+    pub accent: AccentPreference,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,12 +321,16 @@ pub struct SessionView {
     /// True when Auto detection ran for this session but produced no usable language label.
     #[serde(default)]
     pub detection_unknown: bool,
+    /// Speech task snapshot captured when recording started (`transcribe` or `translateToEnglish`).
+    #[serde(default)]
+    pub task: Option<SpeechTask>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioLevel {
     pub level: f32,
+    pub delayed_level: f32,
     pub elapsed_ms: u64,
     pub recording: bool,
 }
@@ -206,6 +342,11 @@ pub struct PermissionStatus {
     pub microphone_authorized: bool,
     pub accessibility_trusted: bool,
     pub direct_paste_supported: bool,
+    pub session_type: String,
+    pub clipboard_tool: String,
+    pub sandbox_backend: String,
+    pub focus_verification: String,
+    pub input_monitoring_required: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -264,6 +405,8 @@ pub struct Bootstrap {
 pub struct EventNames {
     pub session: String,
     pub download: String,
+    pub appearance: String,
+    pub history: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,11 +448,19 @@ pub struct SettingsPatch {
     #[serde(default)]
     pub theme: Option<ThemePreference>,
     #[serde(default)]
+    pub accent: Option<AccentPreference>,
+    #[serde(default)]
     pub onboarding_complete: Option<bool>,
     #[serde(default)]
     pub rewrite_enabled: Option<bool>,
     #[serde(default)]
     pub save_history: Option<bool>,
+    #[serde(default)]
+    pub history_retention: Option<HistoryRetention>,
+    #[serde(default)]
+    pub warm_speech_helper: Option<bool>,
+    #[serde(default)]
+    pub latency_diagnostics: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -327,15 +478,17 @@ pub struct RenderOverrides {
 
 struct ActiveSession {
     view: SessionView,
-    #[cfg(target_os = "macos")]
     target: Option<CapturedTarget>,
     mode: TriggerMode,
+    task: SpeechTask,
+    output_mode: OutputMode,
     cancel: Arc<AtomicBool>,
     rewrite_cancel: Option<Arc<AtomicBool>>,
     /// Claimed atomically before any delivery dispatch (auto-insert or explicit Insert). Once
     /// true it is never cleared, so a session cannot paste/copy twice even on uncertain outcome
     /// or concurrent requests.
     delivery_claimed: bool,
+    release_at: Option<Instant>,
 }
 
 struct Inner {
@@ -353,6 +506,16 @@ struct AppState {
     paths: HewnPaths,
     inner: Mutex<Inner>,
     recording: RecordingController,
+    speech_helper: WarmSpeechManager,
+    gesture: Mutex<DictationGesture>,
+    history_lock: Mutex<()>,
+    history_epoch: AtomicU64,
+    history_revision: AtomicU64,
+    recorded_history_session: Mutex<Option<String>>,
+    pipeline_busy: AtomicBool,
+    shortcut_epoch: Instant,
+    indicator_visible: AtomicBool,
+    tray_dictate_item: Mutex<Option<MenuItem<tauri::Wry>>>,
     generation: AtomicU64,
     job_counter: AtomicU64,
     hotkey_down: AtomicBool,
@@ -369,6 +532,20 @@ impl AppState {
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
+
+    fn now_ms(&self) -> u64 {
+        self.shortcut_epoch.elapsed().as_millis().min(u64::MAX as u128) as u64
+    }
+
+    fn is_pipeline_busy(&self) -> bool {
+        if self.pipeline_busy.load(Ordering::SeqCst) {
+            return true;
+        }
+        matches!(
+            self.lock().session.as_ref().map(|s| s.view.stage),
+            Some(SessionStage::Transcribing | SessionStage::Rendering | SessionStage::Inserting)
+        )
+    }
 }
 
 fn emit_session(app: &AppHandle, view: &SessionView) {
@@ -377,6 +554,70 @@ fn emit_session(app: &AppHandle, view: &SessionView) {
 
 fn emit_download(app: &AppHandle, view: &DownloadView) {
     let _ = app.emit(EVENT_DOWNLOAD, view);
+}
+
+fn emit_appearance(app: &AppHandle, theme: ThemePreference, accent: AccentPreference) {
+    let _ = app.emit(EVENT_APPEARANCE, AppearanceEvent { theme, accent });
+}
+
+fn emit_history(app: &AppHandle, state: &AppState, entries: Vec<HistoryEntry>) {
+    let revision = state.history_revision.load(Ordering::SeqCst);
+    let _ = app.emit(EVENT_HISTORY, HistoryStateResponse { revision, entries });
+}
+
+fn update_tray_state(app: &AppHandle, state: &AppState, recording: bool, hands_free: bool) {
+    if let Ok(guard) = state.tray_dictate_item.lock() {
+        if let Some(item) = guard.as_ref() {
+            let label = if recording {
+                if hands_free {
+                    "Stop Hands-Free Dictation".to_string()
+                } else {
+                    "Stop Dictation & Transcribe".to_string()
+                }
+            } else {
+                format!("Start Dictation  {MAIN_SHORTCUT_DISPLAY}")
+            };
+            let _ = item.set_text(label);
+        }
+    }
+    if let Some(tray) = app.tray_by_id("hewn-tray") {
+        let tooltip = if recording {
+            if hands_free {
+                "Afterquill — Recording hands-free"
+            } else {
+                "Afterquill — Recording"
+            }
+        } else {
+            "Afterquill — Local-first dictation"
+        };
+        let _ = tray.set_tooltip(Some(tooltip));
+    }
+}
+
+fn refresh_indicator_and_tray(app: &AppHandle, state: &AppState) {
+    let active_capture = state.recording.is_recording()
+        && state
+            .lock()
+            .session
+            .as_ref()
+            .is_some_and(|s| s.view.stage == SessionStage::Recording);
+    let (visible, hands_free) = {
+        let g = state.gesture.lock().unwrap_or_else(|p| p.into_inner());
+        (dictation_indicator_visible(active_capture, &g), g.is_hands_free())
+    };
+    let prev = state.indicator_visible.swap(visible, Ordering::SeqCst);
+    let app_main = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if prev != visible {
+            if visible {
+                show_overlay(&app_main);
+            } else {
+                hide_overlay(&app_main);
+            }
+        }
+        let state_main = app_main.state::<Arc<AppState>>();
+        update_tray_state(&app_main, state_main.inner(), active_capture, active_capture && hands_free);
+    });
 }
 
 fn current_view(state: &AppState) -> Option<SessionView> {
@@ -395,16 +636,49 @@ fn permission_status() -> PermissionStatus {
         microphone_authorized: mic == macos::MicStatus::Authorized,
         accessibility_trusted: macos::accessibility_trusted(false),
         direct_paste_supported: true,
+        session_type: "macos".into(),
+        clipboard_tool: "nspasteboard".into(),
+        sandbox_backend: sandbox_backend_name().into(),
+        focus_verification: "ax".into(),
+        input_monitoring_required: true,
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn permission_status() -> PermissionStatus {
+    let mic_ok = linux::microphone_available();
+    let session = linux::display_session();
+    let direct_paste = linux::direct_paste_supported();
     PermissionStatus {
-        microphone: "unavailable".into(),
-        microphone_authorized: false,
-        accessibility_trusted: false,
-        direct_paste_supported: false,
+        microphone: if mic_ok { "authorized" } else { "unavailable" }.into(),
+        microphone_authorized: mic_ok,
+        accessibility_trusted: direct_paste,
+        direct_paste_supported: direct_paste,
+        session_type: session.as_str().into(),
+        clipboard_tool: linux::clipboard_tool_name().into(),
+        sandbox_backend: sandbox_backend_name().into(),
+        focus_verification: if session == linux::DisplaySession::X11 {
+            "x11-atspi2".into()
+        } else {
+            "clipboard-only".into()
+        },
+        input_monitoring_required: false,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn permission_status() -> PermissionStatus {
+    let mic_ok = windows_platform::microphone_available();
+    PermissionStatus {
+        microphone: if mic_ok { "authorized" } else { "unavailable" }.into(),
+        microphone_authorized: mic_ok,
+        accessibility_trusted: true,
+        direct_paste_supported: true,
+        session_type: "windows".into(),
+        clipboard_tool: "win32-clipboard".into(),
+        sandbox_backend: sandbox_backend_name().into(),
+        focus_verification: "win32-uia".into(),
+        input_monitoring_required: false,
     }
 }
 
@@ -428,10 +702,13 @@ fn open_privacy_pane(pane: String) -> Result<(), String> {
     {
         macos::open_privacy_pane(&pane)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let _ = pane;
-        Err("Privacy panes are only implemented in the macOS preview".into())
+        linux::open_privacy_pane(&pane)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows_platform::open_privacy_pane(&pane)
     }
 }
 
@@ -509,14 +786,19 @@ fn set_app_override_cmd(
     app_id: String,
     app_name: Option<String>,
     values: PreferenceOverride,
+    clear_output_mode: Option<bool>,
 ) -> Result<Vec<AppOverride>, String> {
     // Preserve an explicit per-app outputMode saved by the native macOS app when the legacy
-    // UI sends only spokenLanguage / script fields. Reset still removes the whole record.
+    // UI sends only spokenLanguage / script fields. Reset or explicit clear removes it.
     let existing = load_overrides(&state.paths).ok();
-    let values = merge_stored_override_output_mode(
-        values,
-        existing.as_ref().and_then(|map| map.get(app_id.trim())),
-    );
+    let values = if clear_output_mode == Some(true) {
+        values
+    } else {
+        merge_stored_override_output_mode(
+            values,
+            existing.as_ref().and_then(|map| map.get(app_id.trim())),
+        )
+    };
     let map = set_app_override(&state.paths, &app_id, app_name, values).map_err(|e| e.to_string())?;
     state.lock().overrides = map.clone();
     Ok(overrides_vec(&map))
@@ -548,8 +830,23 @@ fn model_files_ok(state: &AppState, model: &InstalledModel) -> bool {
         })
 }
 
+fn lock_history(state: &AppState) -> Result<MutexGuard<'_, ()>, String> {
+    state
+        .history_lock
+        .lock()
+        .map_err(|_| "local history is unavailable (lock poisoned)".to_string())
+}
+
+fn bump_history_revision(state: &AppState) -> u64 {
+    state.history_revision.fetch_add(1, Ordering::SeqCst) + 1
+}
+
 #[tauri::command]
-fn update_app_settings(state: State<'_, Arc<AppState>>, patch: SettingsPatch) -> Result<AppSettings, String> {
+fn update_app_settings(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    patch: SettingsPatch,
+) -> Result<AppSettings, String> {
     if patch.rewrite_enabled == Some(true) {
         if rewrite_ready(&state).is_none() {
             return Err("Download a local rewrite model before turning on rewrite previews.".into());
@@ -558,30 +855,111 @@ fn update_app_settings(state: State<'_, Arc<AppState>>, patch: SettingsPatch) ->
             return Err("The local llama.cpp completion worker is not available, so rewrite previews stay off. Dictation-only still works.".into());
         }
     }
-    let mut inner = state.lock();
-    let mut settings = inner.settings.clone();
-    if let Some(theme) = patch.theme {
-        settings.theme = theme;
+    let history_touches = patch.save_history.is_some() || patch.history_retention.is_some();
+    let _history_guard = if history_touches {
+        Some(lock_history(&state)?)
+    } else {
+        None
+    };
+
+    let (settings, updated_history, release_helper, appearance_changed) = {
+        let mut inner = state.lock();
+        let mut settings = inner.settings.clone();
+        let mut appearance_changed = false;
+        let prev_save = settings.save_history;
+        let prev_retention = settings.history_retention;
+        if let Some(theme) = patch.theme {
+            settings.theme = theme;
+            appearance_changed = true;
+        }
+        if let Some(accent) = patch.accent {
+            settings.accent = accent;
+            appearance_changed = true;
+        }
+        if let Some(v) = patch.onboarding_complete {
+            settings.onboarding_complete = v;
+        }
+        if let Some(v) = patch.rewrite_enabled {
+            settings.rewrite_enabled = v;
+        }
+        if let Some(v) = patch.save_history {
+            settings.save_history = v;
+            // New opt-ins default to 7-day retention; existing/explicit KeepAll stays untouched.
+            if v && settings.history_retention.is_none() && patch.history_retention.is_none() {
+                settings.history_retention = Some(HistoryRetention::SevenDays);
+            }
+        }
+        if let Some(retention) = patch.history_retention {
+            settings.history_retention = Some(retention);
+        }
+        let mut release_helper = false;
+        if let Some(v) = patch.warm_speech_helper {
+            if settings.warm_speech_helper && !v {
+                release_helper = true;
+            }
+            settings.warm_speech_helper = v;
+        }
+        if let Some(v) = patch.latency_diagnostics {
+            settings.latency_diagnostics = v;
+        }
+        if history_touches && !settings.save_history && prev_save {
+            delete_history(&state.paths).map_err(|e| e.to_string())?;
+        }
+        save_app_settings(&state.paths, &settings).map_err(|e| e.to_string())?;
+        let mut updated_history: Option<Vec<HistoryEntry>> = None;
+        if history_touches {
+            state.history_epoch.fetch_add(1, Ordering::SeqCst);
+            if !settings.save_history {
+                inner.history.clear();
+                updated_history = Some(Vec::new());
+            } else {
+                let _ = prune_history_by_retention(&state.paths, &settings, now_unix());
+                let (entries, _) = load_history_with_settings_report(&state.paths, &settings, now_unix())
+                    .map_err(|e| e.to_string())?;
+                inner.history = entries.clone();
+                updated_history = Some(entries);
+            }
+            if prev_save != settings.save_history || prev_retention != settings.history_retention {
+                bump_history_revision(&state);
+            }
+        }
+        inner.settings = settings.clone();
+        (settings, updated_history, release_helper, appearance_changed)
+    };
+    drop(_history_guard);
+
+    if release_helper {
+        state.speech_helper.release();
     }
-    if let Some(v) = patch.onboarding_complete {
-        settings.onboarding_complete = v;
+    if appearance_changed {
+        emit_appearance(&app, settings.theme, settings.accent);
     }
-    if let Some(v) = patch.rewrite_enabled {
-        settings.rewrite_enabled = v;
-    }
-    if let Some(v) = patch.save_history {
-        settings.save_history = v;
-    }
-    save_app_settings(&state.paths, &settings).map_err(|e| e.to_string())?;
-    inner.settings = settings.clone();
-    if patch.save_history == Some(false) {
-        // Turning off history removes retained entries immediately.
-        let _ = delete_history(&state.paths);
-        inner.history.clear();
-    } else if patch.save_history == Some(true) && inner.history.is_empty() {
-        inner.history = load_history(&state.paths, true).map_err(|e| e.to_string())?;
+    if let Some(entries) = updated_history {
+        emit_history(&app, &state, entries);
     }
     Ok(settings)
+}
+
+#[tauri::command]
+fn get_history_state(state: State<'_, Arc<AppState>>) -> Result<HistoryStateResponse, String> {
+    let _guard = lock_history(&state)?;
+    let settings = state.lock().settings.clone();
+    if !settings.save_history {
+        return Ok(HistoryStateResponse {
+            revision: state.history_revision.load(Ordering::SeqCst),
+            entries: Vec::new(),
+        });
+    }
+    let (entries, changed) =
+        load_history_with_settings_report(&state.paths, &settings, now_unix())
+            .map_err(|e| e.to_string())?;
+    state.lock().history = entries.clone();
+    let revision = if changed {
+        bump_history_revision(&state)
+    } else {
+        state.history_revision.load(Ordering::SeqCst)
+    };
+    Ok(HistoryStateResponse { revision, entries })
 }
 
 #[tauri::command]
@@ -595,10 +973,39 @@ fn list_history(state: State<'_, Arc<AppState>>) -> Vec<HistoryEntry> {
 }
 
 #[tauri::command]
-fn clear_history(state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    let mut inner = state.lock();
-    inner.history.clear();
-    delete_history(&state.paths).map_err(|e| e.to_string())
+fn delete_history_entry_cmd(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<HistoryStateResponse, String> {
+    let _guard = lock_history(&state)?;
+    let (entries, changed) =
+        delete_history_entry_report(&state.paths, &id).map_err(|e| e.to_string())?;
+    state.lock().history = entries.clone();
+    let revision = if changed {
+        bump_history_revision(&state)
+    } else {
+        state.history_revision.load(Ordering::SeqCst)
+    };
+    let response = HistoryStateResponse { revision, entries: entries.clone() };
+    emit_history(&app, &state, entries);
+    Ok(response)
+}
+
+#[tauri::command]
+fn clear_history(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let _guard = lock_history(&state)?;
+    state.history_epoch.fetch_add(1, Ordering::SeqCst);
+    delete_history(&state.paths).map_err(|e| e.to_string())?;
+    state.lock().history.clear();
+    bump_history_revision(&state);
+    emit_history(&app, &state, Vec::new());
+    Ok(())
+}
+
+#[tauri::command]
+fn clear_latency_log_cmd(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    clear_latency_log(&state.paths).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -682,6 +1089,7 @@ async fn remove_model_cmd(state: State<'_, Arc<AppState>>, model_id: String) -> 
             return Err("Wait for or cancel the active download before removing models.".into());
         }
         remove_model(&s.paths, &model_id).map_err(|e| e.to_string())?;
+        s.speech_helper.release();
         // If rewrite was enabled and no rewrite model remains, fall back to dictation-only.
         let mut inner = s.lock();
         if inner.settings.rewrite_enabled && rewrite_ready(&s).is_none() {
@@ -712,6 +1120,7 @@ async fn rollback_model_cmd(state: State<'_, Arc<AppState>>, model_id: String) -
     let s = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         rollback_model(&s.paths, &model_id).map_err(|e| e.to_string())?;
+        s.speech_helper.release();
         Ok(models_view(&s))
     })
     .await
@@ -731,6 +1140,7 @@ async fn import_model_cmd(
             .map_err(|e| e.to_string())?;
         // Verify the copied blob (hash) in the same blocking task, not on the UI thread.
         verify_model(&s.paths, &model.id).map_err(|e| e.to_string())?;
+        s.speech_helper.release();
         Ok(models_view(&s))
     })
     .await
@@ -958,8 +1368,7 @@ async fn start_download(
         drop(inner);
         emit_download(&app_task, &final_view);
         if verified_ok {
-            // If this was the curated rewrite model and rewrites are already enabled in settings,
-            // nothing else is required: the next dictation picks it up.
+            s_task.speech_helper.release();
             let _ = entry_task.kind;
         }
     });
@@ -972,7 +1381,19 @@ async fn start_download(
 // ---------------------------------------------------------------------------------------------
 
 #[cfg(target_os = "macos")]
-fn execute_delivery(state: &AppState, target: Option<&CapturedTarget>, text: &str) -> InsertionReceipt {
+fn execute_delivery(
+    _app: &AppHandle,
+    state: &AppState,
+    target: Option<&CapturedTarget>,
+    text: &str,
+) -> (InsertionReceipt, bool, Option<Instant>) {
+    let inner = execute_delivery_macos(state, target, text);
+    let pasted_dispatched = inner.pasted || inner.outcome == "unconfirmed";
+    (inner, pasted_dispatched, Some(Instant::now()))
+}
+
+#[cfg(target_os = "macos")]
+fn execute_delivery_macos(state: &AppState, target: Option<&CapturedTarget>, text: &str) -> InsertionReceipt {
     let _ = state;
     let (focus_change, secure_now, accessible, target_captured) = match target {
         Some(t) => {
@@ -1117,6 +1538,7 @@ fn execute_delivery(state: &AppState, target: Option<&CapturedTarget>, text: &st
                     } else {
                         ReceiptMode::ManualOnly
                     },
+                    outcome: if transcript_on_clipboard { "unconfirmed" } else { "manualOnly" }.into(),
                     pasted: false,
                     copied_to_clipboard: flags.copied_to_clipboard,
                     clipboard_restored: flags.clipboard_restored,
@@ -1151,6 +1573,7 @@ fn execute_delivery(state: &AppState, target: Option<&CapturedTarget>, text: &st
             };
             InsertionReceipt {
                 mode: ReceiptMode::DirectPaste,
+                outcome: "pasted".into(),
                 pasted: true,
                 copied_to_clipboard: flags.copied_to_clipboard,
                 clipboard_restored: flags.clipboard_restored,
@@ -1163,6 +1586,7 @@ fn execute_delivery(state: &AppState, target: Option<&CapturedTarget>, text: &st
         InsertionPlan::ClipboardCopy { reason, .. } => clipboard_copy_receipt(reason, text),
         InsertionPlan::ManualOnly { reason, .. } => InsertionReceipt {
             mode: ReceiptMode::ManualOnly,
+            outcome: "manualOnly".into(),
             pasted: false,
             copied_to_clipboard: false,
             clipboard_restored: None,
@@ -1181,6 +1605,7 @@ fn execute_delivery(state: &AppState, target: Option<&CapturedTarget>, text: &st
 fn clipboard_write_failed_receipt() -> InsertionReceipt {
     InsertionReceipt {
         mode: ReceiptMode::ManualOnly,
+        outcome: "manualOnly".into(),
         pasted: false,
         copied_to_clipboard: false,
         clipboard_restored: None,
@@ -1207,6 +1632,7 @@ fn clipboard_copy_receipt_with(
     match write(text) {
         Ok(_) => InsertionReceipt {
             mode: ReceiptMode::ClipboardCopy,
+            outcome: "copied".into(),
             pasted: false,
             copied_to_clipboard: true,
             clipboard_restored: None,
@@ -1234,6 +1660,7 @@ fn fallback_after_clipboard_write(
     if macos::still_owns_clipboard(count, text) {
         InsertionReceipt {
             mode: ReceiptMode::ClipboardCopy,
+            outcome: "copied".into(),
             pasted: false,
             copied_to_clipboard: true,
             clipboard_restored: None,
@@ -1264,6 +1691,7 @@ fn clipboard_ownership_lost_receipt(reason: FallbackReason) -> InsertionReceipt 
     };
     InsertionReceipt {
         mode: ReceiptMode::ManualOnly,
+        outcome: "manualOnly".into(),
         pasted: false,
         copied_to_clipboard: false,
         clipboard_restored: None,
@@ -1274,18 +1702,399 @@ fn clipboard_ownership_lost_receipt(reason: FallbackReason) -> InsertionReceipt 
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-fn execute_delivery(_state: &AppState, _target: Option<&()>, _text: &str) -> InsertionReceipt {
-    InsertionReceipt {
-        mode: ReceiptMode::ManualOnly,
-        pasted: false,
-        copied_to_clipboard: false,
-        clipboard_restored: None,
-        manual_paste_required: true,
-        reason: Some(FallbackReason::DirectPasteUnsupported),
-        headline: "Clipboard delivery is not implemented on this platform yet".into(),
-        detail: "Copy the transcript from Afterquill manually.".into(),
+#[cfg(all(unix, not(target_os = "macos")))]
+fn execute_delivery(
+    app: &AppHandle,
+    _state: &AppState,
+    target: Option<&CapturedTarget>,
+    text: &str,
+) -> (InsertionReceipt, bool, Option<Instant>) {
+    let session = linux::display_session();
+    let copy_only = |reason: FallbackReason, detail_extra: Option<&str>| {
+        copy_once_receipt(reason, detail_extra, || linux::write_clipboard_text(app, text).map(|_| ()))
+    };
+
+    if session != linux::DisplaySession::X11 {
+        return copy_only(
+            FallbackReason::DirectPasteUnsupported,
+            Some("Wayland prevents verifying the focused field and password state across apps, so Afterquill never injects blind keystrokes."),
+        );
     }
+    let Some(captured) = target else {
+        return copy_only(FallbackReason::NoTargetCaptured, None);
+    };
+    let check = linux::verify_target(captured);
+    if !delivery_allows_synthetic_paste(check.change, check.secure_now, check.accessible, check.verifiable_field) {
+        let (reason, extra) = if check.secure_now {
+            (FallbackReason::SecureField, None)
+        } else if check.change == FocusChange::TargetChanged {
+            (FallbackReason::TargetChanged, None)
+        } else if check.change == FocusChange::CaretMoved {
+            (FallbackReason::CaretMoved, None)
+        } else {
+            (
+                FallbackReason::FocusUnknown,
+                Some("AT-SPI2 could not affirmatively verify an editable non-password field and caret, so Afterquill copied the transcript instead of sending blind keystrokes."),
+            )
+        };
+        return copy_only(reason, extra);
+    }
+    let baseline = if check.readable_baseline {
+        linux::observed_value_pre_paste(captured)
+    } else {
+        None
+    };
+    let expected = match (baseline.as_deref(), captured.char_range) {
+        (Some(base), Some((cs, ce))) => hewn_core::insertion::atspi_char_range_to_utf16(base, cs, ce)
+            .and_then(|u16_sel| expected_text_after_paste(base, u16_sel, text)),
+        _ => None,
+    };
+    if let (Some(base), Some(exp)) = (baseline.as_deref(), expected.as_deref()) {
+        if base == exp {
+            return copy_only(FallbackReason::PasteNotObservable, None);
+        }
+    }
+    // Single clipboard write attempt; never call copy_only again if it fails.
+    let seq = match try_clipboard_once_before_paste(|| linux::write_clipboard_text(app, text)) {
+        Ok(seq) => seq,
+        Err(receipt) => return receipt,
+    };
+    std::thread::sleep(Duration::from_millis(30));
+    let pre = linux::verify_target(captured);
+    if !delivery_allows_synthetic_paste(pre.change, pre.secure_now, pre.accessible, pre.verifiable_field) {
+        let still_ours = linux::still_owns_clipboard(app, seq, text);
+        let reason = if pre.secure_now {
+            FallbackReason::SecureField
+        } else if pre.change == FocusChange::CaretMoved {
+            FallbackReason::CaretMoved
+        } else if pre.change == FocusChange::TargetChanged {
+            FallbackReason::TargetChanged
+        } else {
+            FallbackReason::FocusUnknown
+        };
+        return if still_ours {
+            (
+                InsertionReceipt {
+                    mode: ReceiptMode::ClipboardCopy,
+                    outcome: "copied".into(),
+                    pasted: false,
+                    copied_to_clipboard: true,
+                    clipboard_restored: None,
+                    manual_paste_required: true,
+                    reason: Some(reason),
+                    headline: format!("Copied — press {PASTE_KEY_LABEL} to paste"),
+                    detail: "Focus or field verification changed before pasting, so Afterquill left your transcript on the clipboard instead.".into(),
+                },
+                false,
+                Some(Instant::now()),
+            )
+        } else {
+            (
+                InsertionReceipt {
+                    mode: ReceiptMode::ManualOnly,
+                    outcome: "manualOnly".into(),
+                    pasted: false,
+                    copied_to_clipboard: false,
+                    clipboard_restored: None,
+                    manual_paste_required: true,
+                    reason: Some(FallbackReason::ClipboardOwnershipLost),
+                    headline: "Clipboard changed — not copied".into(),
+                    detail: "Focus and clipboard both changed before paste; newer clipboard contents were left untouched.".into(),
+                },
+                false,
+                None,
+            )
+        };
+    }
+    if !linux::still_owns_clipboard(app, seq, text) {
+        return (
+            InsertionReceipt {
+                mode: ReceiptMode::ManualOnly,
+                outcome: "manualOnly".into(),
+                pasted: false,
+                copied_to_clipboard: false,
+                clipboard_restored: None,
+                manual_paste_required: true,
+                reason: Some(FallbackReason::ClipboardOwnershipLost),
+                headline: "Clipboard changed — not copied".into(),
+                detail: "Another app changed the clipboard before Afterquill could paste, so Afterquill did not paste and left the newer clipboard contents untouched.".into(),
+            },
+            false,
+            None,
+        );
+    }
+    let dispatch_at = Instant::now();
+    if !linux::send_paste_shortcut() {
+        return (
+            InsertionReceipt {
+                mode: ReceiptMode::ClipboardCopy,
+                outcome: "copied".into(),
+                pasted: false,
+                copied_to_clipboard: true,
+                clipboard_restored: None,
+                manual_paste_required: true,
+                reason: Some(FallbackReason::DirectPasteUnsupported),
+                headline: format!("Copied — press {PASTE_KEY_LABEL} to paste"),
+                detail: format!("XTest could not inject {PASTE_KEY_LABEL}. The transcript is on your clipboard."),
+            },
+            false,
+            Some(dispatch_at),
+        );
+    }
+    if let (Some(base), Some(exp)) = (baseline, expected) {
+        let mut landed = false;
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(35));
+            match linux::observed_value_after_paste(captured) {
+                Some(after) if after == exp => {
+                    landed = true;
+                    break;
+                }
+                Some(after) if after == base => {}
+                _ => break,
+            }
+            if !linux::still_owns_clipboard(app, seq, text) {
+                break;
+            }
+        }
+        let still_ours = linux::still_owns_clipboard(app, seq, text);
+        if landed {
+            let flags = confirmed_paste_clipboard_flags(still_ours);
+            return (
+                InsertionReceipt {
+                    mode: ReceiptMode::DirectPaste,
+                    outcome: "pasted".into(),
+                    pasted: true,
+                    copied_to_clipboard: flags.copied_to_clipboard,
+                    clipboard_restored: flags.clipboard_restored,
+                    manual_paste_required: flags.manual_paste_required,
+                    reason: None,
+                    headline: "Inserted at the cursor".into(),
+                    detail: "Pasted once into the AT-SPI2-verified field and confirmed the expected text. Afterquill does not automatically restore your previous clipboard.".into(),
+                },
+                true,
+                Some(dispatch_at),
+            );
+        }
+    }
+    let still_ours = linux::still_owns_clipboard(app, seq, text);
+    (
+        InsertionReceipt {
+            mode: ReceiptMode::ClipboardCopy,
+            outcome: "unconfirmed".into(),
+            pasted: false,
+            copied_to_clipboard: still_ours,
+            clipboard_restored: None,
+            manual_paste_required: false,
+            reason: None,
+            headline: captured
+                .info
+                .app_name
+                .as_deref()
+                .map(|n| format!("Sent paste to {n}"))
+                .unwrap_or_else(|| "Sent paste — check the field".into()),
+            detail: if still_ours {
+                format!("Sent {PASTE_KEY_LABEL} once to the AT-SPI2-verified X11 field, but could not confirm text readback. Paste only if text is missing.")
+            } else {
+                format!("Sent {PASTE_KEY_LABEL} once to the AT-SPI2-verified X11 field. Another app changed your clipboard afterwards.")
+            },
+        },
+        true,
+        Some(dispatch_at),
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn execute_delivery(
+    _app: &AppHandle,
+    _state: &AppState,
+    target: Option<&CapturedTarget>,
+    text: &str,
+) -> (InsertionReceipt, bool, Option<Instant>) {
+    let copy_only = |reason: FallbackReason, detail_extra: Option<&str>| {
+        copy_once_receipt(reason, detail_extra, || windows_platform::write_clipboard_text(text).map(|_| ()))
+    };
+    let Some(captured) = target else {
+        return copy_only(FallbackReason::NoTargetCaptured, None);
+    };
+    let check = windows_platform::verify_target(captured);
+    if !delivery_allows_synthetic_paste(check.change, check.secure_now, check.accessible, check.verifiable_field) {
+        let (reason, extra) = if check.secure_now {
+            (FallbackReason::SecureField, None)
+        } else if check.change == FocusChange::TargetChanged {
+            (FallbackReason::TargetChanged, None)
+        } else if check.change == FocusChange::CaretMoved {
+            (FallbackReason::CaretMoved, None)
+        } else {
+            (
+                FallbackReason::FocusUnknown,
+                Some("UI Automation and Win32 could not affirmatively verify an editable non-password control and caret, so Afterquill copied the transcript instead of sending blind keystrokes."),
+            )
+        };
+        return copy_only(reason, extra);
+    }
+    let baseline = if check.readable_baseline {
+        windows_platform::observed_value_pre_paste(captured)
+    } else {
+        None
+    };
+    let expected = match (baseline.as_deref(), captured.info.selected_range) {
+        (Some(base), Some(sel)) => expected_text_after_paste(base, sel, text),
+        _ => None,
+    };
+    if let (Some(base), Some(exp)) = (baseline.as_deref(), expected.as_deref()) {
+        if base == exp {
+            return copy_only(FallbackReason::PasteNotObservable, None);
+        }
+    }
+    // Single clipboard write attempt; never call copy_only again if it fails.
+    let seq = match try_clipboard_once_before_paste(|| windows_platform::write_clipboard_text(text)) {
+        Ok(seq) => seq,
+        Err(receipt) => return receipt,
+    };
+    std::thread::sleep(Duration::from_millis(30));
+    let pre = windows_platform::verify_target(captured);
+    if !delivery_allows_synthetic_paste(pre.change, pre.secure_now, pre.accessible, pre.verifiable_field) {
+        let still_ours = windows_platform::still_owns_clipboard(seq, text);
+        let reason = if pre.secure_now {
+            FallbackReason::SecureField
+        } else if pre.change == FocusChange::CaretMoved {
+            FallbackReason::CaretMoved
+        } else if pre.change == FocusChange::TargetChanged {
+            FallbackReason::TargetChanged
+        } else {
+            FallbackReason::FocusUnknown
+        };
+        return if still_ours {
+            (
+                InsertionReceipt {
+                    mode: ReceiptMode::ClipboardCopy,
+                    outcome: "copied".into(),
+                    pasted: false,
+                    copied_to_clipboard: true,
+                    clipboard_restored: None,
+                    manual_paste_required: true,
+                    reason: Some(reason),
+                    headline: format!("Copied — press {PASTE_KEY_LABEL} to paste"),
+                    detail: format!("{} The transcript remains on your clipboard.", reason.message()),
+                },
+                false,
+                Some(Instant::now()),
+            )
+        } else {
+            (
+                InsertionReceipt {
+                    mode: ReceiptMode::ManualOnly,
+                    outcome: "manualOnly".into(),
+                    pasted: false,
+                    copied_to_clipboard: false,
+                    clipboard_restored: None,
+                    manual_paste_required: true,
+                    reason: Some(FallbackReason::ClipboardOwnershipLost),
+                    headline: "Clipboard changed — not copied".into(),
+                    detail: "Focus and clipboard changed before paste; newer clipboard contents were left untouched.".into(),
+                },
+                false,
+                None,
+            )
+        };
+    }
+    if !windows_platform::still_owns_clipboard(seq, text) {
+        return (
+            InsertionReceipt {
+                mode: ReceiptMode::ManualOnly,
+                outcome: "manualOnly".into(),
+                pasted: false,
+                copied_to_clipboard: false,
+                clipboard_restored: None,
+                manual_paste_required: true,
+                reason: Some(FallbackReason::ClipboardOwnershipLost),
+                headline: "Clipboard changed — not copied".into(),
+                detail: "Another app changed the clipboard before paste; newer contents were left untouched.".into(),
+            },
+            false,
+            None,
+        );
+    }
+    let dispatch_at = Instant::now();
+    if !windows_platform::send_paste_shortcut() {
+        return (
+            InsertionReceipt {
+                mode: ReceiptMode::ClipboardCopy,
+                outcome: "copied".into(),
+                pasted: false,
+                copied_to_clipboard: true,
+                clipboard_restored: None,
+                manual_paste_required: true,
+                reason: Some(FallbackReason::DirectPasteUnsupported),
+                headline: format!("Copied — press {PASTE_KEY_LABEL} to paste"),
+                detail: format!("Windows did not accept synthetic {PASTE_KEY_LABEL}. The transcript is on your clipboard."),
+            },
+            false,
+            Some(dispatch_at),
+        );
+    }
+    if let (Some(base), Some(exp)) = (baseline, expected) {
+        let mut landed = false;
+        for _ in 0..12 {
+            std::thread::sleep(Duration::from_millis(35));
+            match windows_platform::observed_value_after_paste(captured) {
+                Some(after) if after == exp => {
+                    landed = true;
+                    break;
+                }
+                Some(after) if after == base => {}
+                _ => break,
+            }
+            if !windows_platform::still_owns_clipboard(seq, text) {
+                break;
+            }
+        }
+        let still_ours = windows_platform::still_owns_clipboard(seq, text);
+        if landed {
+            let flags = confirmed_paste_clipboard_flags(still_ours);
+            return (
+                InsertionReceipt {
+                    mode: ReceiptMode::DirectPaste,
+                    outcome: "pasted".into(),
+                    pasted: true,
+                    copied_to_clipboard: flags.copied_to_clipboard,
+                    clipboard_restored: flags.clipboard_restored,
+                    manual_paste_required: flags.manual_paste_required,
+                    reason: None,
+                    headline: "Inserted at the cursor".into(),
+                    detail: "Pasted once at the cursor in the original control and confirmed the expected text. Afterquill does not automatically restore your previous clipboard.".into(),
+                },
+                true,
+                Some(dispatch_at),
+            );
+        }
+    }
+    let still_ours = windows_platform::still_owns_clipboard(seq, text);
+    (
+        InsertionReceipt {
+            mode: ReceiptMode::ClipboardCopy,
+            outcome: "unconfirmed".into(),
+            pasted: false,
+            copied_to_clipboard: still_ours,
+            clipboard_restored: None,
+            manual_paste_required: false,
+            reason: None,
+            headline: captured
+                .info
+                .app_name
+                .as_deref()
+                .map(|n| format!("Sent paste to {n}"))
+                .unwrap_or_else(|| "Sent paste — check the field".into()),
+            detail: if still_ours {
+                "Sent Ctrl+V once to the verified window. Check the field and paste only if text is missing.".into()
+            } else {
+                "Sent Ctrl+V once to the verified window. Another app changed your clipboard afterwards.".into()
+            },
+        },
+        true,
+        Some(dispatch_at),
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1296,13 +2105,14 @@ fn show_overlay(app: &AppHandle) {
     let Some(window) = app.get_webview_window("overlay") else {
         return;
     };
-    if let Ok(Some(monitor)) = window.primary_monitor() {
+    if let Some(monitor) = window.current_monitor().ok().flatten().or_else(|| window.primary_monitor().ok().flatten()) {
         let scale = monitor.scale_factor();
         let size = monitor.size();
         let pos = monitor.position();
-        let w = 452.0f64;
+        let w = 64.0f64;
+        let h = 26.0f64;
         let x = pos.x as f64 + ((size.width as f64) - w * scale).max(0.0) / 2.0;
-        let y = pos.y as f64 + 72.0 * scale;
+        let y = pos.y as f64 + (size.height as f64) - (h + 34.0) * scale;
         let _ = window.set_position(tauri::PhysicalPosition::new(x.round() as i32, y.round() as i32));
     }
     #[cfg(target_os = "macos")]
@@ -1313,6 +2123,7 @@ fn show_overlay(app: &AppHandle) {
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = window.set_ignore_cursor_events(true);
         let _ = window.show();
     }
 }
@@ -1331,20 +2142,9 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
-fn schedule_overlay_hide(app: AppHandle, session_id: String, generation: u64, delay_ms: u64) {
-    tauri::async_runtime::spawn(async move {
-        tokio_sleep(delay_ms).await;
-        let state = app.state::<Arc<AppState>>().inner().clone();
-        let still_current = state
-            .lock()
-            .session
-            .as_ref()
-            .map(|s| s.view.id == session_id && s.view.generation == generation)
-            .unwrap_or(false);
-        if still_current && !state.recording.is_recording() {
-            hide_overlay(&app);
-        }
-    });
+fn schedule_overlay_hide(_app: AppHandle, _session_id: String, _generation: u64, _delay_ms: u64) {
+    // The quiet 64x26 indicator never displays completion, copy, or error states.
+    // Visibility is strictly bound to active shortcut/hands-free capture via refresh_indicator_and_tray.
 }
 
 /// Minimal async timer: uses Tokio's timer wheel via Tauri's async runtime instead of blocking
@@ -1457,6 +2257,7 @@ fn empty_view(id: String, generation: u64, source: SessionSource) -> SessionView
         trigger_mode: None,
         detected_language: None,
         detection_unknown: false,
+        task: None,
     }
 }
 
@@ -1485,16 +2286,18 @@ fn install_error_session(
     view.error = Some(error);
     let active = ActiveSession {
         view: view.clone(),
-        #[cfg(target_os = "macos")]
         target: None,
         mode: TriggerMode::Toggle,
+        task: SpeechTask::Transcribe,
+        output_mode: OutputMode::Plain,
         cancel: Arc::new(AtomicBool::new(false)),
         rewrite_cancel: None,
         delivery_claimed: false,
+        release_at: None,
     };
     state.lock().session = Some(active);
     schedule_escape_reconcile(app, state);
-    hide_overlay(app);
+    refresh_indicator_and_tray(app, state);
     emit_session(app, &view);
     view
 }
@@ -1508,7 +2311,7 @@ fn fail_active_session(
     message: String,
     next_action: NextAction,
     retryable: bool,
-    hide_overlay_after_ms: Option<u64>,
+    _hide_overlay_after_ms: Option<u64>,
 ) {
     let view = {
         let mut inner = state.lock();
@@ -1528,42 +2331,143 @@ fn fail_active_session(
         });
         session.view.clone()
     };
-    // Capture/transcription is finished or failed; Esc is no longer a global cancel key.
-    schedule_escape_reconcile(app, state);
-    emit_session(app, &view);
-    if let Some(delay) = hide_overlay_after_ms {
-        schedule_overlay_hide(app.clone(), id.to_string(), generation, delay);
+    {
+        let mut g = state.gesture.lock().unwrap_or_else(|p| p.into_inner());
+        let _ = g.handle(DictationGestureEvent::Reset);
     }
+    schedule_escape_reconcile(app, state);
+    refresh_indicator_and_tray(app, state);
+    emit_session(app, &view);
 }
 
-fn append_history(state: &AppState, text: &str, app_name: Option<&str>) {
-    let mut inner = state.lock();
-    if !inner.settings.save_history {
+fn record_history_once(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    session_id: &str,
+    text: &str,
+    app_name: Option<&str>,
+) {
+    let (settings, should_record) = {
+        let inner = state.lock();
+        let valid = inner.settings.save_history
+            && inner
+                .session
+                .as_ref()
+                .is_some_and(|s| {
+                    s.view.id == session_id
+                        && s.view.stage != SessionStage::Cancelled
+                        && s.view.source != SessionSource::Typed
+                });
+        (inner.settings.clone(), valid)
+    };
+    if !should_record {
         return;
     }
-    let next_index = inner.history.len() + 1;
-    inner.history.push(HistoryEntry {
-        id: format!("h-{}-{}", now_unix(), next_index),
-        created_at_unix: now_unix(),
-        app_name: app_name.map(|s| s.to_string()),
-        text: text.to_string(),
-    });
-    if inner.history.len() > store::HISTORY_MAX_ENTRIES {
-        let drop = inner.history.len() - store::HISTORY_MAX_ENTRIES;
-        inner.history.drain(0..drop);
+    let trimmed = text.trim().to_string();
+    if trimmed.is_empty() {
+        return;
     }
-    let _ = save_history(&state.paths, inner.history.clone());
+    {
+        let mut rec = state.recorded_history_session.lock().unwrap_or_else(|p| p.into_inner());
+        if rec.as_deref() == Some(session_id) {
+            return;
+        }
+        *rec = Some(session_id.to_string());
+    }
+    let epoch = state.history_epoch.load(Ordering::SeqCst);
+    let app_clone = app.clone();
+    let state_clone = state.clone();
+    let app_name_owned = app_name.map(|s| s.to_string());
+    tauri::async_runtime::spawn_blocking(move || {
+        let Ok(_guard) = lock_history(&state_clone) else {
+            return;
+        };
+        if state_clone.history_epoch.load(Ordering::SeqCst) != epoch {
+            return;
+        }
+        if !state_clone.lock().settings.save_history {
+            return;
+        }
+        if let Ok(entries) = append_history_entry(
+            &state_clone.paths,
+            &settings,
+            &trimmed,
+            app_name_owned,
+            now_unix(),
+        ) {
+            state_clone.lock().history = entries.clone();
+            bump_history_revision(&state_clone);
+            emit_history(&app_clone, &state_clone, entries);
+        }
+    });
 }
 
-/// Begin a microphone dictation: check prerequisites, capture the destination before any Afterquill
-/// window is shown, start audio capture, then display the non-activating overlay.
+fn speech_task_for_prefs(prefs: &ResolvedPreferences) -> (OutputMode, SpeechTask) {
+    let mode = effective_output_mode(prefs.output_mode, prefs.hi_script);
+    let task = if mode == OutputMode::TranslateToEnglish {
+        SpeechTask::TranslateToEnglish
+    } else {
+        SpeechTask::Transcribe
+    };
+    (mode, task)
+}
+
+fn capture_platform_target() -> Option<CapturedTarget> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::capture_target()
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        linux::capture_target()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows_platform::capture_target()
+    }
+}
+
+fn prepare_speech_helper_if_enabled(state: &Arc<AppState>, model: &InstalledModel) {
+    if !state.lock().settings.warm_speech_helper {
+        return;
+    }
+    let Some(helper_bin) = discover_desktop_worker(HELPER_BIN) else {
+        return;
+    };
+    let Ok(model_path) = model.primary_path(&state.paths) else {
+        return;
+    };
+    let model_id = model.id.clone();
+    let s = state.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let cancel = AtomicBool::new(false);
+        let _ = s.speech_helper.prepare(
+            &helper_bin,
+            &model_id,
+            &model_path,
+            HELPER_PREPARE_TIMEOUT,
+            &cancel,
+        );
+    });
+}
+
 fn begin_dictation(app: &AppHandle, state: &Arc<AppState>, mode: TriggerMode) -> SessionView {
+    if !can_begin_capture(state.recording.is_recording(), state.is_pipeline_busy()) {
+        return current_view(state).unwrap_or_else(|| {
+            empty_view(
+                format!("busy-{}", state.generation.load(Ordering::SeqCst)),
+                state.generation.load(Ordering::SeqCst),
+                SessionSource::Microphone,
+            )
+        });
+    }
     let generation = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
     let id = format!("mic-{generation}-{}", now_unix());
     cancel_previous_session(state);
     if state.recording.is_recording() {
         state.recording.cancel();
     }
+    *state.recorded_history_session.lock().unwrap_or_else(|p| p.into_inner()) = None;
 
     let source = SessionSource::Microphone;
     let speech = speech_ready(state);
@@ -1571,25 +2475,19 @@ fn begin_dictation(app: &AppHandle, state: &Arc<AppState>, mode: TriggerMode) ->
     let perms = permission_status();
 
     // Resolve preferences once at shortcut press using the destination app, never our own window.
-    #[cfg(target_os = "macos")]
-    let captured = macos::capture_target();
-    #[cfg(not(target_os = "macos"))]
-    let captured: Option<()> = None;
-
+    let captured = capture_platform_target();
     let (app_id, app_name, resolved) = {
         let inner = state.lock();
-        #[cfg(target_os = "macos")]
         let (app_id, app_name) = match &captured {
             Some(t) => (Some(t.info.app_id.clone()), t.info.app_name.clone()),
             None => (None, None),
         };
-        #[cfg(not(target_os = "macos"))]
-        let (app_id, app_name): (Option<String>, Option<String>) = (None, None);
         let resolved = resolve_preferences(&inner.prefs, &inner.overrides, app_id.as_deref());
         (app_id, app_name, resolved)
     };
+    let (output_mode, task) = speech_task_for_prefs(&resolved);
 
-    if speech.is_none() {
+    let Some(speech_model) = speech else {
         let view = install_error_session(
             app,
             state,
@@ -1604,11 +2502,28 @@ fn begin_dictation(app: &AppHandle, state: &Arc<AppState>, mode: TriggerMode) ->
             },
             Some(resolved),
         );
-        show_main_window(app);
         return view;
+    };
+    if task == SpeechTask::TranslateToEnglish && !supports_english_translation(&speech_model) {
+        return install_error_session(
+            app,
+            state,
+            id,
+            generation,
+            source,
+            SessionErrorInfo {
+                code: "translationModelRequired".into(),
+                message: format!(
+                    "Translate to English requires the curated {ENGLISH_TRANSLATION_MODEL_ID} speech model. Install it in Local models or switch back to Plain transcription."
+                ),
+                next_action: NextAction::OpenModels,
+                retryable: true,
+            },
+            Some(resolved),
+        );
     }
     if whisper.is_none() {
-        let view = install_error_session(
+        return install_error_session(
             app,
             state,
             id,
@@ -1616,31 +2531,29 @@ fn begin_dictation(app: &AppHandle, state: &Arc<AppState>, mode: TriggerMode) ->
             source,
             SessionErrorInfo {
                 code: "missingSpeechWorker".into(),
-                message: "The local whisper.cpp worker (whisper-cli) is not available, so dictation cannot run. Reinstall Afterquill or make whisper-cli available; nothing was recorded.".into(),
+                message: "The local whisper.cpp worker (whisper-cli) is not available inside this app bundle, so dictation cannot run. Reinstall Afterquill; nothing was recorded.".into(),
                 next_action: NextAction::OpenModels,
                 retryable: true,
             },
             Some(resolved),
         );
-        show_main_window(app);
-        return view;
     }
     if !perms.microphone_authorized {
         let (message, next) = match perms.microphone.as_str() {
             "notDetermined" => (
-                "Microphone access has not been granted yet. Open Afterquill Setup and choose Allow microphone, then try again. Nothing was recorded.".to_string(),
+                "Microphone access has not been granted yet. Open Afterquill Setup and allow microphone access, then try again. Nothing was recorded.".to_string(),
                 NextAction::OpenSetup,
             ),
             "denied" | "restricted" => (
-                "Microphone access is denied in System Settings. Enable Afterquill under Privacy & Security › Microphone, then try again. Nothing was recorded.".to_string(),
+                "Microphone access is denied in system settings. Enable Afterquill for microphone access, then try again. Nothing was recorded.".to_string(),
                 NextAction::OpenMicSettings,
             ),
             _ => (
-                "No microphone input is available on this Mac. Connect an input device and check Privacy & Security › Microphone.".to_string(),
+                "No microphone input device is available. Connect a microphone and check your system sound settings.".to_string(),
                 NextAction::OpenSetup,
             ),
         };
-        let view = install_error_session(
+        return install_error_session(
             app,
             state,
             id,
@@ -1654,12 +2567,10 @@ fn begin_dictation(app: &AppHandle, state: &Arc<AppState>, mode: TriggerMode) ->
             },
             Some(resolved),
         );
-        show_main_window(app);
-        return view;
     }
 
     if let Err(msg) = state.recording.start() {
-        let view = install_error_session(
+        return install_error_session(
             app,
             state,
             id,
@@ -1667,39 +2578,38 @@ fn begin_dictation(app: &AppHandle, state: &Arc<AppState>, mode: TriggerMode) ->
             source,
             SessionErrorInfo {
                 code: "microphoneUnavailable".into(),
-                message: format!("{msg} Check Privacy & Security › Microphone and your input device, then try again."),
+                message: format!("{msg} Check your system microphone settings and input device, then try again."),
                 next_action: NextAction::OpenSetup,
                 retryable: true,
             },
             Some(resolved),
         );
-        show_main_window(app);
-        return view;
     }
 
     let mut view = empty_view(id.clone(), generation, source);
     view.stage = SessionStage::Recording;
     view.app_id = app_id;
     view.app_name = app_name;
-    #[cfg(target_os = "macos")]
-    {
-        view.target_captured = captured.is_some();
-    }
+    view.target_captured = captured.is_some();
     view.preferences = Some(resolved);
     view.trigger_mode = Some(mode);
+    view.task = Some(task);
     let active = ActiveSession {
         view: view.clone(),
-        #[cfg(target_os = "macos")]
         target: captured,
         mode,
+        task,
+        output_mode,
         cancel: Arc::new(AtomicBool::new(false)),
         rewrite_cancel: None,
         delivery_claimed: false,
+        release_at: None,
     };
     state.lock().session = Some(active);
     schedule_escape_reconcile(app, state);
-    show_overlay(app);
+    refresh_indicator_and_tray(app, state);
     emit_session(app, &view);
+    prepare_speech_helper_if_enabled(state, &speech_model);
     spawn_capture_watchdog(app, state, view.id.clone(), view.generation);
     view
 }
@@ -1729,29 +2639,36 @@ fn spawn_capture_watchdog(app: &AppHandle, state: &Arc<AppState>, id: String, ge
 }
 
 fn stop_recording_and_transcribe(app: AppHandle, state: Arc<AppState>) {
-    // Esc stays registered while capture is stopping and transcription is running so the user can
-    // cancel a long local transcription (and kill its worker) at any time. It is unregistered
-    // only when the session leaves Recording/Transcribing or is explicitly cancelled.
+    stop_recording_and_transcribe_at(app, state, Instant::now());
+}
+
+fn stop_recording_and_transcribe_at(app: AppHandle, state: Arc<AppState>, release_at: Instant) {
+    // Hide the 64x26 indicator synchronously before WAV finalization or worker launch.
+    refresh_indicator_and_tray(&app, &state);
     let session_info = {
-        let inner = state.lock();
-        inner.session.as_ref().map(|s| {
+        let mut inner = state.lock();
+        inner.session.as_mut().map(|s| {
+            s.release_at = Some(release_at);
             (
                 s.view.id.clone(),
                 s.view.generation,
                 s.cancel.clone(),
                 s.view.stage,
                 s.mode,
+                s.task,
+                s.output_mode,
             )
         })
     };
-    let Some((id, generation, cancel, stage, mode)) = session_info else {
+    let Some((id, generation, cancel, stage, mode, task, _output_mode)) = session_info else {
         schedule_escape_reconcile(&app, &state);
-        let _ = state.recording.cancel();
+        state.recording.cancel();
+        refresh_indicator_and_tray(&app, &state);
         return;
     };
     if stage != SessionStage::Recording {
-        let _ = state.recording.cancel();
-        let _ = mode;
+        state.recording.cancel();
+        refresh_indicator_and_tray(&app, &state);
         return;
     }
     let buffer = match state.recording.stop() {
@@ -1766,11 +2683,12 @@ fn stop_recording_and_transcribe(app: AppHandle, state: Arc<AppState>) {
                 format!("{msg} Nothing was transcribed."),
                 NextAction::RetryDictation,
                 true,
-                Some(2200),
+                None,
             );
             return;
         }
     };
+    refresh_indicator_and_tray(&app, &state);
     if cancel.load(Ordering::SeqCst) {
         return;
     }
@@ -1785,14 +2703,15 @@ fn stop_recording_and_transcribe(app: AppHandle, state: Arc<AppState>) {
             format!("That was too short to transcribe. Hold {MAIN_SHORTCUT_DISPLAY} while you speak, then release."),
             NextAction::RetryDictation,
             true,
-            Some(2600),
+            None,
         );
         return;
     }
 
-    // Re-check model and worker at transcription time; fall back with a usable error otherwise.
-    let language = {
+    let (language, warm_helper_enabled, latency_enabled) = {
         let mut inner = state.lock();
+        let warm = inner.settings.warm_speech_helper;
+        let latency = inner.settings.latency_diagnostics;
         let Some(session) = inner
             .session
             .as_mut()
@@ -1811,25 +2730,39 @@ fn stop_recording_and_transcribe(app: AppHandle, state: Arc<AppState>) {
         let view = session.view.clone();
         drop(inner);
         emit_session(&app, &view);
-        language
+        (language, warm, latency)
     };
-    // Stage moved Recording -> Transcribing while Esc stays armed (derived from state).
+    state.pipeline_busy.store(true, Ordering::SeqCst);
     schedule_escape_reconcile(&app, &state);
 
     let Some(model) = speech_ready(&state) else {
-        fail_active_session(&app, &state, &id, generation, "missingSpeechModel", "The speech model is no longer available. Open Local models to reinstall it; the audio was not sent anywhere.".into(), NextAction::OpenModels, true, Some(3200));
+        state.pipeline_busy.store(false, Ordering::SeqCst);
+        fail_active_session(&app, &state, &id, generation, "missingSpeechModel", "The speech model is no longer available. Open Local models to reinstall it; the audio was not sent anywhere.".into(), NextAction::OpenModels, true, None);
         return;
     };
     let Some(whisper) = discover_desktop_worker(WHISPER_BIN) else {
-        fail_active_session(&app, &state, &id, generation, "missingSpeechWorker", "The local whisper-cli worker is not available. Reinstall Afterquill; the audio was not sent anywhere.".into(), NextAction::OpenModels, true, Some(3200));
+        state.pipeline_busy.store(false, Ordering::SeqCst);
+        fail_active_session(&app, &state, &id, generation, "missingSpeechWorker", "The local whisper-cli worker is not available. Reinstall Afterquill; the audio was not sent anywhere.".into(), NextAction::OpenModels, true, None);
         return;
+    };
+    let helper_bin = if warm_helper_enabled {
+        discover_desktop_worker(HELPER_BIN)
+    } else {
+        None
     };
     let model_path = match model.primary_path(&state.paths) {
         Ok(p) => p,
         Err(e) => {
+            state.pipeline_busy.store(false, Ordering::SeqCst);
             fail_active_session(&app, &state, &id, generation, "missingSpeechModel", format!("The installed speech model could not be opened: {e}"), NextAction::OpenModels, true, None);
             return;
         }
+    };
+    let model_id = model.id.clone();
+    let trigger_label = match mode {
+        TriggerMode::Hold => "hold",
+        TriggerMode::HandsFree => "hands-free",
+        TriggerMode::Toggle => "toggle",
     };
 
     let app_task = app.clone();
@@ -1839,45 +2772,93 @@ fn stop_recording_and_transcribe(app: AppHandle, state: Arc<AppState>) {
         let s_inner = state_task.clone();
         let tmp_dir = state_task.paths.tmp_dir();
         let wav_path = hewn_runtime::temp::unique_temp_path(&tmp_dir, "capture", Some("wav"));
+        let cancel_worker = cancel.clone();
         let result = tauri::async_runtime::spawn_blocking(move || {
-            // write_wav_16k guards partial writes from the moment its exclusive creation succeeds
-            // (and removes them on any failure). Only after it succeeds do we arm our caller guard
-            // for the whole transcription job.
             if let Err(e) = write_wav_16k(&wav_path, &buffer.samples, buffer.sample_rate) {
-                return Err(WorkerError::InvalidOutput(e));
+                return (Err(WorkerError::InvalidOutput(e)), None, None, None);
             }
             let _wav_guard = TempGuard::new(&wav_path);
-            let outcome = transcribe_wav(&whisper, &model_path, &wav_path, language, Duration::from_secs(60), &cancel);
-            let _ = s_inner;
-            outcome
+            let wav_done_ms = release_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
+            let worker_start = Instant::now();
+            let manager = helper_bin.as_ref().map(|_| &s_inner.speech_helper);
+            let outcome = transcribe_speech(
+                &whisper,
+                helper_bin.as_deref(),
+                manager,
+                &model_id,
+                &model_path,
+                &wav_path,
+                language,
+                task,
+                Duration::from_secs(60),
+                &cancel_worker,
+            );
+            let worker_call_ms = worker_start.elapsed().as_millis().min(u64::MAX as u128) as u64;
+            (outcome, Some(wav_done_ms), Some(worker_call_ms), Some(release_at))
         })
         .await;
         match result {
-            Ok(Ok(output)) => handle_asr_success(app_task, state_task, id_task, generation, output),
-            Ok(Err(err)) => {
+            Ok((Ok(output), wav_done_ms, worker_call_ms, rel)) => {
+                handle_asr_success(
+                    app_task,
+                    state_task,
+                    id_task,
+                    generation,
+                    output,
+                    trigger_label,
+                    latency_enabled,
+                    wav_done_ms,
+                    worker_call_ms,
+                    rel,
+                );
+            }
+            Ok((Err(err), wav_done_ms, worker_call_ms, _rel)) => {
+                state_task.pipeline_busy.store(false, Ordering::SeqCst);
+                if latency_enabled {
+                    let rec = LatencyRecord::from_timings(
+                        trigger_label,
+                        "error",
+                        false,
+                        wav_done_ms,
+                        None,
+                        None,
+                        None,
+                        worker_call_ms,
+                        None,
+                        None,
+                    );
+                    let _ = append_latency_record(&state_task.paths, &rec);
+                }
                 let (code, msg) = match &err {
                     WorkerError::Cancelled => return,
                     WorkerError::TimedOut => ("asrTimeout", "Local transcription timed out and was stopped. Try a shorter phrase.".to_string()),
                     WorkerError::InvalidOutput(m) => ("noSpeech", format!("{m}. Hold {MAIN_SHORTCUT_DISPLAY} while you speak and release when done.")),
                     other => ("asrFailed", format!("Local transcription failed: {other}. Nothing was sent anywhere; try again.")),
                 };
-                fail_active_session(&app_task, &state_task, &id_task, generation, code, msg, NextAction::RetryDictation, true, Some(3400));
+                fail_active_session(&app_task, &state_task, &id_task, generation, code, msg, NextAction::RetryDictation, true, None);
             }
             Err(join_err) => {
-                fail_active_session(&app_task, &state_task, &id_task, generation, "asrFailed", format!("The local transcription task stopped unexpectedly ({join_err}). Try again."), NextAction::RetryDictation, true, Some(3400));
+                state_task.pipeline_busy.store(false, Ordering::SeqCst);
+                fail_active_session(&app_task, &state_task, &id_task, generation, "asrFailed", format!("The local transcription task stopped unexpectedly ({join_err}). Try again."), NextAction::RetryDictation, true, None);
             }
         }
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_asr_success(
     app: AppHandle,
     state: Arc<AppState>,
     id: String,
     generation: u64,
     output: hewn_runtime::workers::TranscriptionOutput,
+    trigger_label: &str,
+    latency_enabled: bool,
+    wav_done_ms: Option<u64>,
+    worker_call_ms: Option<u64>,
+    release_at: Option<Instant>,
 ) {
-    let (prefs, render) = {
+    let parsed = {
         let mut inner = state.lock();
         let glossary_terms = inner.glossary.terms();
         let Some(session) = inner
@@ -1885,16 +2866,21 @@ fn handle_asr_success(
             .as_mut()
             .filter(|s| s.view.id == id && s.view.generation == generation)
         else {
+            state.pipeline_busy.store(false, Ordering::SeqCst);
             return;
         };
         if session.view.stage != SessionStage::Transcribing || session.cancel.load(Ordering::SeqCst) {
+            state.pipeline_busy.store(false, Ordering::SeqCst);
             return;
         }
         let Some(prefs) = session.view.preferences.clone() else {
+            state.pipeline_busy.store(false, Ordering::SeqCst);
             return;
         };
+        let task = session.task;
+        let output_mode = session.output_mode;
         let original = output.text.clone();
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let auto = prefs.spoken_language == SpokenLanguage::Auto;
         let detected = output
             .detected_language
@@ -1902,104 +2888,201 @@ fn handle_asr_success(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|s| s.to_string());
-        let detection_unknown = auto && detected.is_none();
-        let mut render = render_transcript(&RenderInput {
-            text: original.clone(),
-            preferences: prefs.clone(),
-            metadata: RecognitionMetadata {
-                detected_language: detected.clone(),
-                engine_hint: Some(prefs.spoken_language),
-                detection_unknown,
-            },
-            known_names: Vec::new(),
-            glossary_terms,
-            pack_versions: PackVersions::builtin(),
-        });
+        let detection_unknown = auto && detected.is_none() && task != SpeechTask::TranslateToEnglish;
+        let mut render = if task == SpeechTask::TranslateToEnglish {
+            // One-pass Whisper English translation returns one English stream; no bogus script
+            // mismatch warning is invented from the source-language hint.
+            RenderResult {
+                original: original.clone(),
+                rendered: original.clone(),
+                status: RenderStatus::Rendered,
+                mappings: baseline_mappings(&original, &[]),
+                warnings: Vec::new(),
+                errors: Vec::new(),
+                preferences: prefs.clone(),
+                pack_versions: PackVersions::builtin(),
+                lexicon_versions: LexiconVersions::builtin(),
+                automatic_insert_allowed: true,
+                fallback_available: true,
+            }
+        } else {
+            render_transcript(&RenderInput {
+                text: original.clone(),
+                preferences: prefs.clone(),
+                metadata: RecognitionMetadata {
+                    detected_language: detected.clone(),
+                    engine_hint: Some(prefs.spoken_language),
+                    detection_unknown,
+                },
+                known_names: Vec::new(),
+                glossary_terms,
+                pack_versions: PackVersions::builtin(),
+            })
+        };
         render.add_review_warnings(speech_quality_warnings(
             &original,
             prefs.spoken_language,
             detected.as_deref(),
-            false,
+            task == SpeechTask::TranslateToEnglish,
         ));
+        let render_ms = started.elapsed().as_millis() as u64;
         session.view.original_asr = Some(original);
         session.view.timings.asr_ms = Some(output.elapsed_ms);
         session.view.render = Some(render.clone());
-        session.view.timings.render_ms = Some(started.elapsed().as_millis() as u64);
+        session.view.timings.render_ms = Some(render_ms);
         session.view.detected_language = detected;
         session.view.detection_unknown = detection_unknown;
         session.view.stage = SessionStage::Review;
-        (prefs, render)
+        (prefs, render, output_mode, render_ms)
     };
-    // Local transcription finished for this current session: global Esc cancel is over. Called
-    // after the session mutex is released (no lock -> main-thread shortcut deadlock).
+    let (_prefs, render, output_mode, render_ms) = parsed;
     schedule_escape_reconcile(&app, &state);
-    let _ = prefs;
 
-    if render.status == RenderStatus::Failed {
-        let message = render
-            .errors
-            .first()
-            .map(|e| e.message.clone())
-            .unwrap_or_else(|| "Rendering failed validation; the original transcript was kept.".into());
-        {
-            let mut inner = state.lock();
-            if let Some(session) = inner.session.as_mut().filter(|s| s.view.id == id && s.view.generation == generation) {
-                session.view.error = Some(SessionErrorInfo {
-                    code: "renderFailed".into(),
-                    message: format!("{message} Review the original transcript, then copy or insert it explicitly."),
-                    next_action: NextAction::None,
-                    retryable: false,
-                });
-            }
-        }
-        let view = current_view(&state);
-        if let Some(v) = view {
-            emit_session(&app, &v);
-        }
-        hide_overlay(&app);
-        show_main_window(&app);
-        return;
-    }
-    if render.status == RenderStatus::NeedsReview {
-        let view = current_view(&state);
-        if let Some(v) = view {
-            emit_session(&app, &v);
-        }
-        hide_overlay(&app);
-        show_main_window(&app);
-        return;
-    }
-
-    // Clean render. Optional local rewrite is strictly opt-in and always opens Review.
     let rewrite_enabled = state.lock().settings.rewrite_enabled;
-    let rewrite_possible = rewrite_enabled && rewrite_ready(&state).is_some() && discover_desktop_llama().is_some();
-    if rewrite_possible {
-        {
-            let mut inner = state.lock();
-            if let Some(session) = inner.session.as_mut().filter(|s| s.view.id == id && s.view.generation == generation) {
-                session.view.stage = SessionStage::Review;
-                session.view.rewrite_state = RewriteState::Running;
+    let wants_rewrite = rewrite_enabled
+        && rewrite_ready(&state).is_some()
+        && discover_desktop_llama().is_some();
+    // Matches PR #8 DeliveryPolicy.swift: garbled speech and Beta languages never auto-paste.
+    let route = if warnings_require_review(&render.warnings)
+        && render.status != RenderStatus::Failed
+        && render.errors.is_empty()
+    {
+        DeliveryRoute::OpenReview { run_rewrite: false }
+    } else {
+        decide_delivery_route(
+            wants_rewrite,
+            render.status,
+            !render.errors.is_empty(),
+            !render.warnings.is_empty(),
+            &render.original,
+            &render.rendered,
+            render.errors.first().map(|e| e.message.as_str()),
+            output_mode,
+        )
+    };
+
+    match route {
+        DeliveryRoute::OpenReview { run_rewrite } => {
+            state.pipeline_busy.store(false, Ordering::SeqCst);
+            if latency_enabled {
+                let confirm_ms = release_at.map(|r| r.elapsed().as_millis().min(u64::MAX as u128) as u64);
+                let rec = LatencyRecord::from_timings(
+                    trigger_label,
+                    "review",
+                    false,
+                    wav_done_ms,
+                    None,
+                    confirm_ms,
+                    None,
+                    worker_call_ms,
+                    Some(render_ms),
+                    Some(&output.timings),
+                );
+                let _ = append_latency_record(&state.paths, &rec);
+            }
+            {
+                let mut inner = state.lock();
+                if let Some(session) = inner.session.as_mut().filter(|s| s.view.id == id && s.view.generation == generation) {
+                    session.view.stage = SessionStage::Review;
+                    if run_rewrite {
+                        session.view.rewrite_state = RewriteState::Running;
+                    }
+                }
+            }
+            if let Some(v) = current_view(&state) {
+                emit_session(&app, &v);
+            }
+            show_main_window(&app);
+            if run_rewrite {
+                start_rewrite_task(app, state, id, generation);
             }
         }
-        let view = current_view(&state);
-        if let Some(v) = view {
-            emit_session(&app, &v);
+        DeliveryRoute::CopyOnlyNoFocusSteal { text, reason } => {
+            {
+                let mut inner = state.lock();
+                if let Some(session) = inner.session.as_mut().filter(|s| s.view.id == id && s.view.generation == generation) {
+                    session.view.error = Some(SessionErrorInfo {
+                        code: "renderFailed".into(),
+                        message: format!("{reason} Original transcript kept; review in Afterquill if needed."),
+                        next_action: NextAction::None,
+                        retryable: false,
+                    });
+                }
+            }
+            if let Some(v) = current_view(&state) {
+                emit_session(&app, &v);
+            }
+            deliver_auto(
+                app,
+                state,
+                id,
+                generation,
+                Some(text),
+                false,
+                trigger_label,
+                latency_enabled,
+                wav_done_ms,
+                worker_call_ms,
+                Some(render_ms),
+                Some(output.timings),
+                release_at,
+            );
         }
-        hide_overlay(&app);
-        show_main_window(&app);
-        start_rewrite_task(app, state, id, generation);
-        return;
+        DeliveryRoute::DirectDeliver { text, has_warning } => {
+            if has_warning {
+                let msg = render
+                    .warnings
+                    .first()
+                    .map(|w| w.message.clone())
+                    .unwrap_or_else(|| "Review note available in Afterquill.".into());
+                let mut inner = state.lock();
+                if let Some(session) = inner.session.as_mut().filter(|s| s.view.id == id && s.view.generation == generation) {
+                    session.view.error = Some(SessionErrorInfo {
+                        code: "renderWarning".into(),
+                        message: msg,
+                        next_action: NextAction::None,
+                        retryable: false,
+                    });
+                }
+            }
+            if let Some(v) = current_view(&state) {
+                emit_session(&app, &v);
+            }
+            deliver_auto(
+                app,
+                state,
+                id,
+                generation,
+                Some(text),
+                true,
+                trigger_label,
+                latency_enabled,
+                wav_done_ms,
+                worker_call_ms,
+                Some(render_ms),
+                Some(output.timings),
+                release_at,
+            );
+        }
     }
-
-    // Default Hex-style flow: insert clean rendered text with no preview or extra click.
-    let view = current_view(&state);
-    if let Some(v) = view {
-        emit_session(&app, &v);
-    }
-    deliver_auto(app, state, id, generation);
 }
 
-fn deliver_auto(app: AppHandle, state: Arc<AppState>, id: String, generation: u64) {
+#[allow(clippy::too_many_arguments)]
+fn deliver_auto(
+    app: AppHandle,
+    state: Arc<AppState>,
+    id: String,
+    generation: u64,
+    override_text: Option<String>,
+    allow_auto_paste: bool,
+    trigger_label: &str,
+    latency_enabled: bool,
+    wav_done_ms: Option<u64>,
+    worker_call_ms: Option<u64>,
+    render_ms: Option<u64>,
+    timings: Option<hewn_runtime::workers::TranscriptionTimings>,
+    release_at: Option<Instant>,
+) {
     let (text, target, app_name) = {
         let mut inner = state.lock();
         let Some(session) = inner
@@ -2007,34 +3090,55 @@ fn deliver_auto(app: AppHandle, state: Arc<AppState>, id: String, generation: u6
             .as_mut()
             .filter(|s| s.view.id == id && s.view.generation == generation)
         else {
+            state.pipeline_busy.store(false, Ordering::SeqCst);
             return;
         };
         let cancelled = session.cancel.load(Ordering::SeqCst) || session.view.stage == SessionStage::Cancelled;
-        let Some(text) = session.view.render.as_ref().map(|r| r.rendered.clone()) else {
+        let Some(text) = override_text.or_else(|| session.view.render.as_ref().map(|r| r.rendered.clone())) else {
+            state.pipeline_busy.store(false, Ordering::SeqCst);
             return;
         };
-        if session.view.render.as_ref().map(|r| r.status != RenderStatus::Rendered).unwrap_or(true) {
-            return;
-        }
-        // Atomically claim delivery (same critical section) so a concurrent Insert or duplicate
-        // completion can never dispatch a second paste/copy for this session.
         if try_claim_delivery(session.view.committed, session.delivery_claimed, cancelled).is_err() {
+            state.pipeline_busy.store(false, Ordering::SeqCst);
             return;
         }
         session.delivery_claimed = true;
         session.view.stage = SessionStage::Inserting;
         let view = session.view.clone();
         let app_name = session.view.app_name.clone();
-        #[cfg(target_os = "macos")]
-        let target = session.target.clone();
-        #[cfg(not(target_os = "macos"))]
-        let target: Option<()> = None;
+        let target = if allow_auto_paste {
+            session.target.clone()
+        } else {
+            None
+        };
         drop(inner);
         emit_session(&app, &view);
         (text, target, app_name)
     };
 
-    let receipt = execute_delivery(&state, target.as_ref(), &text);
+    let (receipt, paste_dispatched, dispatch_at) = execute_delivery(&app, &state, target.as_ref(), &text);
+    let confirmation_at = Instant::now();
+    state.pipeline_busy.store(false, Ordering::SeqCst);
+
+    if latency_enabled {
+        let rel_dispatch = release_at.zip(dispatch_at).map(|(r, d)| d.saturating_duration_since(r).as_millis().min(u64::MAX as u128) as u64);
+        let rel_confirm = release_at.map(|r| confirmation_at.saturating_duration_since(r).as_millis().min(u64::MAX as u128) as u64);
+        let disp_confirm = dispatch_at.map(|d| confirmation_at.saturating_duration_since(d).as_millis().min(u64::MAX as u128) as u64);
+        let rec = LatencyRecord::from_timings(
+            trigger_label,
+            &receipt.outcome,
+            paste_dispatched,
+            wav_done_ms,
+            rel_dispatch,
+            rel_confirm,
+            disp_confirm,
+            worker_call_ms,
+            render_ms,
+            timings.as_ref(),
+        );
+        let _ = append_latency_record(&state.paths, &rec);
+    }
+
     let mut finalized: Option<SessionView> = None;
     {
         let mut inner = state.lock();
@@ -2045,16 +3149,10 @@ fn deliver_auto(app: AppHandle, state: Arc<AppState>, id: String, generation: u6
             .unwrap_or(false);
         if still_current {
             if let Some(session) = inner.session.as_mut() {
-                let delivered = receipt.pasted || receipt.copied_to_clipboard;
+                let delivered = receipt.pasted || receipt.copied_to_clipboard || receipt.outcome == "unconfirmed";
                 session.view.insertion = Some(receipt.clone());
                 session.view.committed = delivered;
-                if delivered {
-                    session.view.stage = SessionStage::Ready;
-                    session.view.error = None;
-                } else {
-                    // Honest auto-flow error: without a paste or confirmed clipboard copy the
-                    // overlay/Home must not fall back to generic "Copied" copy. The rendered
-                    // transcript and Open transcript action remain available.
+                if receipt.mode == ReceiptMode::ManualOnly {
                     session.view.stage = SessionStage::Error;
                     session.view.error = Some(SessionErrorInfo {
                         code: "deliveryNotCompleted".into(),
@@ -2062,6 +3160,8 @@ fn deliver_auto(app: AppHandle, state: Arc<AppState>, id: String, generation: u6
                         next_action: NextAction::RetryDictation,
                         retryable: true,
                     });
+                } else {
+                    session.view.stage = SessionStage::Ready;
                 }
                 finalized = Some(session.view.clone());
             }
@@ -2069,12 +3169,9 @@ fn deliver_auto(app: AppHandle, state: Arc<AppState>, id: String, generation: u6
     }
     if let Some(view) = finalized {
         if view.committed {
-            append_history(&state, &text, app_name.as_deref());
+            record_history_once(&app, &state, &id, &text, app_name.as_deref());
         }
         emit_session(&app, &view);
-        // A confirmed paste hides quickly; any manual-paste fallback stays visible longer.
-        let delay = if receipt.pasted && !receipt.manual_paste_required { 1500 } else { 6500 };
-        schedule_overlay_hide(app, id, generation, delay);
     }
 }
 
@@ -2280,8 +3377,20 @@ fn handle_rewrite_result<E: std::fmt::Display>(
 #[tauri::command]
 fn start_dictation(app: AppHandle, state: State<'_, Arc<AppState>>) -> SessionView {
     let s = state.inner().clone();
-    if s.recording.is_recording() {
-        stop_recording_and_transcribe(app, s.clone());
+    let was_recording = s.recording.is_recording();
+    let was_hands_free = {
+        let mut g = s.gesture.lock().unwrap_or_else(|p| p.into_inner());
+        let hf = g.is_hands_free();
+        let _ = g.handle(DictationGestureEvent::Reset);
+        hf
+    };
+    if was_recording {
+        let mode = s.lock().session.as_ref().map(|sess| sess.mode);
+        if was_hands_free || mode == Some(TriggerMode::Toggle) {
+            stop_recording_and_transcribe(app, s.clone());
+        } else {
+            on_escape(&app);
+        }
         return current_view(&s).unwrap_or_else(|| empty_view(format!("ui-{}", s.generation.load(Ordering::SeqCst)), s.generation.load(Ordering::SeqCst), SessionSource::Microphone));
     }
     begin_dictation(&app, &s, TriggerMode::Toggle)
@@ -2290,6 +3399,10 @@ fn start_dictation(app: AppHandle, state: State<'_, Arc<AppState>>) -> SessionVi
 #[tauri::command]
 fn stop_dictation(app: AppHandle, state: State<'_, Arc<AppState>>) {
     let s = state.inner().clone();
+    {
+        let mut g = s.gesture.lock().unwrap_or_else(|p| p.into_inner());
+        let _ = g.handle(DictationGestureEvent::Reset);
+    }
     if s.recording.is_recording() {
         stop_recording_and_transcribe(app, s);
     }
@@ -2302,8 +3415,10 @@ fn get_session(state: State<'_, Arc<AppState>>) -> Option<SessionView> {
 
 #[tauri::command]
 fn get_audio_level(state: State<'_, Arc<AppState>>) -> AudioLevel {
+    let sample = state.recording.indicator_sample();
     AudioLevel {
-        level: state.recording.level(),
+        level: sample.current as f32,
+        delayed_level: sample.delayed as f32,
         elapsed_ms: state.recording.elapsed_ms(),
         recording: state.recording.is_recording(),
     }
@@ -2376,7 +3491,19 @@ fn start_typed_review(app: AppHandle, state: State<'_, Arc<AppState>>, text: Str
     }
     let (prefs, render) = {
         let inner = state.lock();
-        let prefs = resolve_preferences(&inner.prefs, &inner.overrides, None);
+        let mut prefs = resolve_preferences(&inner.prefs, &inner.overrides, None);
+        match effective_output_mode(prefs.output_mode, prefs.hi_script) {
+            OutputMode::TranslateToEnglish | OutputMode::Plain => {
+                prefs.output_mode = Some(OutputMode::Plain);
+                prefs.hi_script = ScriptPreference::Native;
+                prefs.kn_script = ScriptPreference::Native;
+            }
+            OutputMode::Hinglish => {
+                prefs.output_mode = Some(OutputMode::Hinglish);
+                prefs.hi_script = ScriptPreference::Romanized;
+                prefs.kn_script = ScriptPreference::Native;
+            }
+        }
         drop(inner);
         let render = render_for_prefs(&state, &text, &prefs);
         (prefs, render)
@@ -2386,18 +3513,25 @@ fn start_typed_review(app: AppHandle, state: State<'_, Arc<AppState>>, text: Str
     view.preferences = Some(prefs);
     view.original_asr = Some(text);
     view.render = Some(render);
+    view.task = Some(SpeechTask::Transcribe);
     let active = ActiveSession {
         view: view.clone(),
-        #[cfg(target_os = "macos")]
         target: None,
         mode: TriggerMode::Toggle,
+        task: SpeechTask::Transcribe,
+        output_mode: OutputMode::Plain,
         cancel: Arc::new(AtomicBool::new(false)),
         rewrite_cancel: None,
         delivery_claimed: false,
+        release_at: None,
     };
     state.lock().session = Some(active);
-    // Replacing a live recording/transcribing session with a Review session must clear Esc.
+    {
+        let mut g = state.gesture.lock().unwrap_or_else(|p| p.into_inner());
+        let _ = g.handle(DictationGestureEvent::Reset);
+    }
     schedule_escape_reconcile(&app, &state);
+    refresh_indicator_and_tray(&app, &state);
     emit_session(&app, &view);
     Ok(view)
 }
@@ -2418,6 +3552,9 @@ fn rerender_session(
     };
     if session.view.committed || session.delivery_claimed {
         return Err("This session is already being delivered or was delivered. Start a new dictation to change its script.".into());
+    }
+    if session.task == SpeechTask::TranslateToEnglish {
+        return Err("English translation sessions have no source transcript to re-render.".into());
     }
     let Some(original) = session.view.original_asr.clone() else {
         return Err("There is no original transcript to re-render yet.".into());
@@ -2557,10 +3694,14 @@ fn cancel_session(
     }
     let view = session.view.clone();
     drop(inner);
+    {
+        let mut g = s.gesture.lock().unwrap_or_else(|p| p.into_inner());
+        let _ = g.handle(DictationGestureEvent::Reset);
+    }
     schedule_escape_reconcile(&app, &s);
     s.recording.cancel();
     emit_session(&app, &view);
-    hide_overlay(&app);
+    refresh_indicator_and_tray(&app, &s);
     Some(view)
 }
 
@@ -2638,14 +3779,11 @@ fn insert_session(
             accepted_hunk_ids.as_deref().unwrap_or(&[]),
         )?;
         claim_session_delivery(session)?;
-        #[cfg(target_os = "macos")]
         let target = session.target.clone();
-        #[cfg(not(target_os = "macos"))]
-        let target: Option<()> = None;
         (text, app_name, target)
     };
-    let receipt = execute_delivery(&s, target.as_ref(), &text);
-    let delivered = receipt.pasted || receipt.copied_to_clipboard;
+    let (receipt, _, _) = execute_delivery(&app, &s, target.as_ref(), &text);
+    let delivered = receipt.pasted || receipt.copied_to_clipboard || receipt.outcome == "unconfirmed";
     let view = {
         let mut inner = s.lock();
         let Some(session) = inner.session.as_mut().filter(|s| s.view.id == session_id) else {
@@ -2659,46 +3797,64 @@ fn insert_session(
         session.view.clone()
     };
     if delivered {
-        append_history(&s, &text, app_name.as_deref());
+        record_history_once(&app, &s, &session_id, &text, app_name.as_deref());
     }
     emit_session(&app, &view);
-    if receipt.copied_to_clipboard && receipt.mode != ReceiptMode::ManualOnly {
-        schedule_overlay_hide(app, session_id, view.generation, 4200);
-    }
     Ok(receipt)
 }
 
+fn write_platform_clipboard_once(app: &AppHandle, text: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        macos::write_clipboard_text(text).map(|_| ())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        linux::write_clipboard_text(app, text).map(|_| ())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = app;
+        windows_platform::write_clipboard_text(text).map(|_| ())
+    }
+}
+
 /// Copy the chosen draft text without closing or committing the review session.
+/// Explicit user Copy counts as once-only History approval for completed microphone sessions.
 #[tauri::command]
 fn copy_session(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     session_id: String,
     choice: String,
     accepted_hunk_ids: Option<Vec<usize>>,
 ) -> Result<InsertionReceipt, String> {
-    let s = state.inner();
-    let (text, _) = resolve_review_text(s, &session_id, &choice, accepted_hunk_ids.as_deref().unwrap_or(&[]))?;
-    #[cfg(target_os = "macos")]
-    {
-        match macos::write_clipboard_text(&text) {
-            Ok(_) => Ok(InsertionReceipt {
+    let s = state.inner().clone();
+    let (text, app_name) = resolve_review_text(&s, &session_id, &choice, accepted_hunk_ids.as_deref().unwrap_or(&[]))?;
+    match write_platform_clipboard_once(&app, &text) {
+        Ok(()) => {
+            record_history_once(&app, &s, &session_id, &text, app_name.as_deref());
+            Ok(InsertionReceipt {
                 mode: ReceiptMode::ClipboardCopy,
+                outcome: "copied".into(),
                 pasted: false,
                 copied_to_clipboard: true,
                 clipboard_restored: None,
                 manual_paste_required: true,
                 reason: None,
                 headline: "Copied".into(),
-                detail: "The selected version is on your clipboard. Press ⌘V in the destination field to paste it.".into(),
-            }),
-            Err(e) => Err(format!("Clipboard write failed: {e}")),
+                detail: format!("The selected version is on your clipboard. Press {PASTE_KEY_LABEL} in the destination field to paste it."),
+            })
         }
+        Err(e) => Err(format!("Clipboard write failed: {e}")),
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = text;
-        Err("Clipboard is only implemented in the macOS preview".into())
-    }
+}
+
+/// Explicit clipboard copy for History entries or user-requested Copy actions.
+#[tauri::command]
+fn copy_text(app: AppHandle, text: String) -> Result<(), String> {
+    write_platform_clipboard_once(&app, &text)
 }
 
 #[tauri::command]
@@ -2715,9 +3871,13 @@ fn open_data_folder(state: State<'_, Arc<AppState>>) -> Result<(), String> {
             Err("Could not open the local data folder".into())
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
-        Err("Only implemented in the macOS preview".into())
+        linux::open_data_folder(&state.paths.root)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows_platform::open_data_folder(&state.paths.root)
     }
 }
 
@@ -2756,105 +3916,176 @@ fn bootstrap(state: State<'_, Arc<AppState>>) -> Bootstrap {
         events: EventNames {
             session: EVENT_SESSION.into(),
             download: EVENT_DOWNLOAD.into(),
+            appearance: EVENT_APPEARANCE.into(),
+            history: EVENT_HISTORY.into(),
         },
     }
 }
 
 // ---------------------------------------------------------------------------------------------
-// Shortcut handlers and app setup
+// Shortcut gesture handlers and app setup
 // ---------------------------------------------------------------------------------------------
 
-fn on_shortcut_pressed(app: &AppHandle) {
-    let state = app.state::<Arc<AppState>>().inner().clone();
-    let was_down = state.hotkey_down.swap(true, Ordering::SeqCst);
-    if state.recording.is_recording() {
-        let mode = state.lock().session.as_ref().map(|s| s.mode);
-        if mode == Some(TriggerMode::Toggle) {
-            stop_recording_and_transcribe(app.clone(), state);
+fn discard_tentative_capture(app: &AppHandle, state: &Arc<AppState>) {
+    state.recording.cancel();
+    let mut should_clear = false;
+    {
+        let mut inner = state.lock();
+        if let Some(session) = inner.session.as_ref() {
+            if session.view.stage == SessionStage::Recording {
+                session.cancel.store(true, Ordering::SeqCst);
+                should_clear = true;
+            }
         }
-        // Hold mode: duplicate Pressed while still recording is ignored; the capture watchdog
-        // recovers from a lost Released event after the bounded capture cap.
+        if should_clear {
+            inner.session = None;
+        }
+    }
+    if !should_clear {
+        // Capture never started (e.g. missing model/mic): reset pending double-tap safely.
+        let mut g = state.gesture.lock().unwrap_or_else(|p| p.into_inner());
+        let _ = g.handle(DictationGestureEvent::Reset);
+    }
+    schedule_escape_reconcile(app, state);
+    refresh_indicator_and_tray(app, state);
+}
+
+fn handle_gesture_event(app: &AppHandle, state: &Arc<AppState>, event: DictationGestureEvent) {
+    let effect = {
+        let mut g = state.gesture.lock().unwrap_or_else(|p| p.into_inner());
+        if !shortcut_gesture_events_allowed(&g, state.recording.is_recording(), state.is_pipeline_busy()) {
+            return;
+        }
+        g.handle(event)
+    };
+    if effect == DictationGestureEffect::None {
         return;
     }
-    // Not recording. If `was_down` was stale (a previous Released event was lost, or capture
-    // failed before recording started), this press resets the latch and starts fresh instead of
-    // being swallowed forever.
-    let _ = was_down;
-    let _ = begin_dictation(app, &state, TriggerMode::Hold);
-}
-
-fn on_shortcut_released(app: &AppHandle) {
-    let state = app.state::<Arc<AppState>>().inner().clone();
-    state.hotkey_down.store(false, Ordering::SeqCst);
-    let mode = state.lock().session.as_ref().map(|s| s.mode);
-    if state.recording.is_recording() && mode == Some(TriggerMode::Hold) {
-        stop_recording_and_transcribe(app.clone(), state);
+    refresh_indicator_and_tray(app, state);
+    match effect {
+        DictationGestureEffect::StartShortcutCapture => {
+            let _ = begin_dictation(app, state, TriggerMode::Hold);
+        }
+        DictationGestureEffect::DiscardFirstTap => {
+            discard_tentative_capture(app, state);
+        }
+        DictationGestureEffect::FinishCapture => {
+            stop_recording_and_transcribe_at(app.clone(), state.clone(), Instant::now());
+        }
+        DictationGestureEffect::LatchHandsFree => {
+            let updated = {
+                let mut inner = state.lock();
+                if let Some(session) = inner.session.as_mut() {
+                    if session.view.stage == SessionStage::Recording {
+                        session.mode = TriggerMode::HandsFree;
+                        session.view.trigger_mode = Some(TriggerMode::HandsFree);
+                        Some(session.view.clone())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some(view) = updated {
+                emit_session(app, &view);
+            }
+        }
+        DictationGestureEffect::CancelCapture => {
+            cancel_active_dictation(app, state);
+        }
+        DictationGestureEffect::ClearPending | DictationGestureEffect::None => {}
     }
+    refresh_indicator_and_tray(app, state);
 }
 
-fn on_escape(app: &AppHandle) {
-    let state = app.state::<Arc<AppState>>().inner().clone();
+fn cancel_active_dictation(app: &AppHandle, state: &Arc<AppState>) {
     let active = {
         let inner = state.lock();
         inner.session.as_ref().map(|s| (s.view.id.clone(), s.view.stage))
     };
-    let Some((id, stage)) = active else {
-        schedule_escape_reconcile(app, &state);
-        state.recording.cancel();
-        hide_overlay(app);
-        return;
-    };
-    if matches!(stage, SessionStage::Recording | SessionStage::Transcribing) {
-        // Esc remains registered while transcribing so a slow local transcription can be
-        // cancelled; setting the session cancel token kills the worker and late results are ignored.
-        state.recording.cancel();
-        let updated = {
-            let mut inner = state.lock();
-            if let Some(session) = inner.session.as_mut().filter(|s| s.view.id == id) {
-                session.cancel.store(true, Ordering::SeqCst);
-                if let Some(token) = session.rewrite_cancel.take() {
-                    token.store(true, Ordering::SeqCst);
+    state.recording.cancel();
+    if let Some((id, stage)) = active {
+        if matches!(stage, SessionStage::Recording | SessionStage::Transcribing | SessionStage::Rendering | SessionStage::Inserting) {
+            let updated = {
+                let mut inner = state.lock();
+                if let Some(session) = inner.session.as_mut().filter(|s| s.view.id == id) {
+                    session.cancel.store(true, Ordering::SeqCst);
+                    if let Some(token) = session.rewrite_cancel.take() {
+                        token.store(true, Ordering::SeqCst);
+                    }
+                    session.view.rewrite_job_id = None;
+                    session.view.stage = SessionStage::Cancelled;
+                    session.view.error = None;
+                    Some(session.view.clone())
+                } else {
+                    None
                 }
-                session.view.rewrite_job_id = None;
-                session.view.stage = SessionStage::Cancelled;
-                session.view.error = None;
-                Some(session.view.clone())
-            } else {
-                None
+            };
+            schedule_escape_reconcile(app, state);
+            if let Some(view) = updated {
+                emit_session(app, &view);
             }
-        };
-        // Derived state now sees Cancelled/cancelled -> deferred unregister on the main thread.
-        schedule_escape_reconcile(app, &state);
-        if let Some(view) = updated {
-            emit_session(app, &view);
-            schedule_overlay_hide(app.clone(), id, view.generation, 700);
-        } else {
-            hide_overlay(app);
+            refresh_indicator_and_tray(app, state);
+            return;
         }
+    }
+    schedule_escape_reconcile(app, state);
+    refresh_indicator_and_tray(app, state);
+}
+
+fn on_shortcut_pressed(app: &AppHandle) {
+    let state = app.state::<Arc<AppState>>().inner().clone();
+    // Deduplicate OS key-repeat events while physically held.
+    if state.hotkey_down.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let at_ms = state.now_ms();
+    handle_gesture_event(app, &state, DictationGestureEvent::ShortcutDown { at_ms });
+}
+
+fn on_shortcut_released(app: &AppHandle) {
+    let state = app.state::<Arc<AppState>>().inner().clone();
+    if !state.hotkey_down.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    let at_ms = state.now_ms();
+    handle_gesture_event(app, &state, DictationGestureEvent::ShortcutUp { at_ms });
+}
+
+fn on_escape(app: &AppHandle) {
+    let state = app.state::<Arc<AppState>>().inner().clone();
+    let at_ms = state.now_ms();
+    let gesture_effect = {
+        let mut g = state.gesture.lock().unwrap_or_else(|p| p.into_inner());
+        g.handle(DictationGestureEvent::Escape { at_ms })
+    };
+    if gesture_effect == DictationGestureEffect::CancelCapture
+        || escape_should_cancel_capture(state.recording.is_recording(), state.is_pipeline_busy())
+    {
+        cancel_active_dictation(app, &state);
     } else {
-        // Stale Escape registration outside capture/transcription: never intercept Esc in apps
-        // or in Review; just remove the global shortcut and hide any leftover overlay.
         schedule_escape_reconcile(app, &state);
-        hide_overlay(app);
+        refresh_indicator_and_tray(app, &state);
     }
 }
 
 fn build_state(paths: HewnPaths) -> Result<Arc<AppState>, String> {
     paths.ensure().map_err(|e| format!("cannot create local data folder: {e}"))?;
-    // Remove any temporary prompt/audio files left by an earlier crash or forced termination.
-    // No capture or worker job is active yet at startup.
     let _ = cleanup_stale_files(&paths.tmp_dir());
     let prefs = load_preferences(&paths).unwrap_or_default();
     let overrides = load_overrides(&paths).unwrap_or_default();
     let mut settings = load_app_settings(&paths).unwrap_or_default();
-    // The desktop currently has one fixed hold-to-talk shortcut per platform.
     settings.shortcut = MAIN_SHORTCUT_ACCELERATOR.into();
     let glossary = load_glossary(&paths).unwrap_or_default();
     let history = if settings.save_history {
-        load_history(&paths, true).unwrap_or_default()
+        load_history_with_settings_report(&paths, &settings, now_unix())
+            .map(|(entries, _)| entries)
+            .unwrap_or_default()
     } else {
         Vec::new()
     };
+    let tmp_dir = paths.tmp_dir();
     Ok(Arc::new(AppState {
         paths,
         inner: Mutex::new(Inner {
@@ -2868,6 +4099,16 @@ fn build_state(paths: HewnPaths) -> Result<Arc<AppState>, String> {
             history,
         }),
         recording: RecordingController::new(),
+        speech_helper: WarmSpeechManager::with_temp_dir(HELPER_IDLE_TIMEOUT, tmp_dir),
+        gesture: Mutex::new(DictationGesture::default()),
+        history_lock: Mutex::new(()),
+        history_epoch: AtomicU64::new(0),
+        history_revision: AtomicU64::new(0),
+        recorded_history_session: Mutex::new(None),
+        pipeline_busy: AtomicBool::new(false),
+        shortcut_epoch: Instant::now(),
+        indicator_visible: AtomicBool::new(false),
+        tray_dictate_item: Mutex::new(None),
         generation: AtomicU64::new(0),
         job_counter: AtomicU64::new(0),
         hotkey_down: AtomicBool::new(false),
@@ -2884,12 +4125,27 @@ fn register_option_shortcut(app: &AppHandle, request_access: bool) -> bool {
     let registered = macos::start_option_shortcut(request_access, move |action| {
         let app = handle.clone();
         let _ = handle.run_on_main_thread(move || {
-            let state = app.state::<Arc<AppState>>();
+            let state = app.state::<Arc<AppState>>().inner().clone();
+            let at_ms = state.now_ms();
             match action {
-                macos::OptionAction::Press if !state.recording.is_recording() => on_shortcut_pressed(&app),
-                macos::OptionAction::Release if state.hotkey_down.load(Ordering::SeqCst) => on_shortcut_released(&app),
-                macos::OptionAction::Cancel if state.hotkey_down.swap(false, Ordering::SeqCst) => on_escape(&app),
-                _ => {}
+                macos::OptionAction::Press => {
+                    handle_gesture_event(&app, &state, DictationGestureEvent::ShortcutDown { at_ms });
+                }
+                macos::OptionAction::Release => {
+                    handle_gesture_event(&app, &state, DictationGestureEvent::ShortcutUp { at_ms });
+                }
+                macos::OptionAction::ComboCancel => {
+                    handle_gesture_event(&app, &state, DictationGestureEvent::ShortcutCombination { at_ms });
+                }
+                macos::OptionAction::OtherInput => {
+                    handle_gesture_event(&app, &state, DictationGestureEvent::OtherInput { at_ms });
+                }
+                macos::OptionAction::Escape => {
+                    on_escape(&app);
+                }
+                macos::OptionAction::Interrupt => {
+                    handle_gesture_event(&app, &state, DictationGestureEvent::Interrupt { at_ms });
+                }
             }
         });
     });
@@ -2963,8 +4219,11 @@ pub fn run() {
             set_app_override_cmd,
             reset_app_override_cmd,
             update_app_settings,
+            get_history_state,
             list_history,
+            delete_history_entry_cmd,
             clear_history,
+            clear_latency_log_cmd,
             add_glossary_term,
             remove_glossary_term,
             import_glossary,
@@ -2989,6 +4248,7 @@ pub fn run() {
             cancel_session,
             insert_session,
             copy_session,
+            copy_text,
             open_data_folder,
         ])
         .setup(move |app| {
@@ -2996,30 +4256,74 @@ pub fn run() {
 
             #[cfg(target_os = "macos")]
             register_option_shortcut(&handle, false);
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "windows")]
             {
                 let registered = handle.global_shortcut().register(main_shortcut).is_ok();
                 state_for_setup.shortcut_registered.store(registered, Ordering::SeqCst);
             }
+            #[cfg(all(unix, not(target_os = "macos")))]
+            {
+                if linux::display_session() == linux::DisplaySession::Wayland {
+                    let p_app = handle.clone();
+                    let r_app = handle.clone();
+                    let reg_state = state_for_setup.clone();
+                    linux::spawn_wayland_global_shortcuts(
+                        move || {
+                            let app_main = p_app.clone();
+                            let _ = p_app.run_on_main_thread(move || on_shortcut_pressed(&app_main));
+                        },
+                        move || {
+                            let app_main = r_app.clone();
+                            let _ = r_app.run_on_main_thread(move || on_shortcut_released(&app_main));
+                        },
+                        move |ok| {
+                            reg_state.shortcut_registered.store(ok, Ordering::SeqCst);
+                        },
+                    );
+                } else {
+                    let registered = handle.global_shortcut().register(main_shortcut).is_ok();
+                    state_for_setup.shortcut_registered.store(registered, Ordering::SeqCst);
+                }
+                let sock_app = handle.clone();
+                linux::spawn_control_listener(move || {
+                    let app_main = sock_app.clone();
+                    let _ = sock_app.run_on_main_thread(move || {
+                        let s = app_main.state::<Arc<AppState>>().inner().clone();
+                        let _ = s.gesture.lock().unwrap_or_else(|p| p.into_inner()).handle(DictationGestureEvent::Reset);
+                        if s.recording.is_recording() {
+                            stop_recording_and_transcribe(app_main.clone(), s);
+                        } else {
+                            let _ = begin_dictation(&app_main, &s, TriggerMode::Toggle);
+                        }
+                    });
+                });
+            }
+            if take_startup_toggle() {
+                let start_app = handle.clone();
+                let _ = handle.run_on_main_thread(move || {
+                    let s = start_app.state::<Arc<AppState>>().inner().clone();
+                    let _ = begin_dictation(&start_app, &s, TriggerMode::Toggle);
+                });
+            }
 
-            // Hidden, non-activating overlay window. It is shown with orderFrontRegardless and
-            // ignores mouse events, so it never becomes key or steals the destination focus.
+            // Quiet 64x26 bottom-centered, click-through, non-activating indicator capsule.
             if app.get_webview_window("overlay").is_none() {
-                let overlay = WebviewWindowBuilder::new(
+                let builder = WebviewWindowBuilder::new(
                     app,
                     "overlay",
                     WebviewUrl::App("index.html?window=overlay".into()),
                 )
                 .title("Afterquill")
-                .inner_size(452.0, 120.0)
+                .inner_size(64.0, 26.0)
                 .decorations(false)
                 .resizable(false)
                 .always_on_top(true)
                 .skip_taskbar(true)
                 .focused(false)
                 .visible(false)
-                .shadow(true)
-                .build()?;
+                .shadow(false)
+                .transparent(true);
+                let overlay = builder.build()?;
                 let _ = overlay.set_ignore_cursor_events(true);
             }
 
@@ -3034,22 +4338,34 @@ pub fn run() {
                 });
             }
 
-            // Tray menu: open, start/stop dictation, quit.
+            // Tray menu: open, start/stop dictation, history, review, quit.
             let open_item = MenuItemBuilder::with_id("open", "Open Afterquill").build(app)?;
-            let dictate_item = MenuItemBuilder::with_id("dictate", format!("Start dictation  {MAIN_SHORTCUT_DISPLAY}")).build(app)?;
+            let dictate_item = MenuItemBuilder::with_id("dictate", format!("Start Dictation  {MAIN_SHORTCUT_DISPLAY}")).build(app)?;
+            let history_item = MenuItemBuilder::with_id("history", "Open History").build(app)?;
+            let review_item = MenuItemBuilder::with_id("review", "Open Review").build(app)?;
             let separator = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItemBuilder::with_id("quit", "Quit Afterquill").build(app)?;
+            *app.state::<Arc<AppState>>().tray_dictate_item.lock().unwrap_or_else(|p| p.into_inner()) = Some(dictate_item.clone());
             let menu = MenuBuilder::new(app)
-                .items(&[&open_item, &dictate_item, &separator, &quit_item])
+                .items(&[&dictate_item, &open_item, &history_item, &review_item, &separator, &quit_item])
                 .build()?;
             let mut tray = TrayIconBuilder::with_id("hewn-tray")
-                .tooltip("Afterquill — local-first dictation")
+                .tooltip("Afterquill — Local-first dictation")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => show_main_window(app),
+                    "history" => {
+                        let _ = app.emit("hewn://navigate", "history");
+                        show_main_window(app);
+                    }
+                    "review" => {
+                        let _ = app.emit("hewn://navigate", "review");
+                        show_main_window(app);
+                    }
                     "dictate" => {
                         let state = app.state::<Arc<AppState>>().inner().clone();
+                        let _ = state.gesture.lock().unwrap_or_else(|p| p.into_inner()).handle(DictationGestureEvent::Reset);
                         if state.recording.is_recording() {
                             stop_recording_and_transcribe(app.clone(), state);
                         } else {
@@ -3059,6 +4375,7 @@ pub fn run() {
                     "quit" => {
                         let state = app.state::<Arc<AppState>>().inner().clone();
                         state.recording.cancel();
+                        state.speech_helper.shutdown();
                         app.exit(0);
                     }
                     _ => {}
@@ -3088,13 +4405,62 @@ mod tests {
     fn test_session() -> ActiveSession {
         ActiveSession {
             view: empty_view("test-session".into(), 1, SessionSource::Typed),
-            #[cfg(target_os = "macos")]
             target: None,
             mode: TriggerMode::Toggle,
+            task: SpeechTask::Transcribe,
+            output_mode: OutputMode::Plain,
             cancel: Arc::new(AtomicBool::new(false)),
             rewrite_cancel: None,
             delivery_claimed: false,
+            release_at: None,
         }
+    }
+
+    #[test]
+    fn failed_clipboard_write_returns_manual_only_without_retrying() {
+        let mut attempts = 0usize;
+        let res = try_clipboard_once_before_paste(|| -> Result<u64, String> {
+            attempts += 1;
+            Err("clipboard locked".into())
+        });
+        assert_eq!(attempts, 1, "automatic delivery must never retry a failed clipboard write");
+        let (receipt, dispatched, dispatch_at) = res.expect_err("must return manual-only receipt");
+        assert!(!dispatched);
+        assert!(dispatch_at.is_none());
+        assert_eq!(receipt.mode, ReceiptMode::ManualOnly);
+        assert_eq!(receipt.outcome, "manualOnly");
+        assert!(!receipt.copied_to_clipboard);
+        assert!(!receipt.pasted);
+        assert!(receipt.manual_paste_required);
+        assert_eq!(receipt.reason, Some(FallbackReason::ClipboardUnavailable));
+
+        // copy_once_receipt must also attempt the write exactly once on failure.
+        let mut copy_attempts = 0usize;
+        let (receipt2, _, _) = copy_once_receipt(FallbackReason::TargetChanged, None, || {
+            copy_attempts += 1;
+            Err("denied".into())
+        });
+        assert_eq!(copy_attempts, 1);
+        assert_eq!(receipt2.mode, ReceiptMode::ManualOnly);
+        assert!(!receipt2.copied_to_clipboard);
+    }
+
+    #[test]
+    fn delivery_paste_gate_fails_closed_when_field_is_unverifiable_or_secure() {
+        assert!(delivery_allows_synthetic_paste(FocusChange::Same, false, true, true));
+        assert!(!delivery_allows_synthetic_paste(FocusChange::Same, false, true, false));
+        assert!(!delivery_allows_synthetic_paste(FocusChange::Same, true, true, true));
+        assert!(!delivery_allows_synthetic_paste(FocusChange::Same, false, false, true));
+        assert!(!delivery_allows_synthetic_paste(FocusChange::TargetChanged, false, true, true));
+        assert!(!delivery_allows_synthetic_paste(FocusChange::CaretMoved, false, true, true));
+        assert!(!delivery_allows_synthetic_paste(FocusChange::Unknown, false, true, true));
+    }
+
+    #[test]
+    fn startup_toggle_flag_is_consumed_once() {
+        request_startup_toggle();
+        assert!(take_startup_toggle());
+        assert!(!take_startup_toggle());
     }
 
     #[test]

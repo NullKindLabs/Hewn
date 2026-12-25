@@ -12,7 +12,7 @@ export function expectedAssets(version) {
   return [
     { os: "macos", arch: "arm64", kind: "dmg", file: `Afterquill_${v}_aarch64.dmg` },
     { os: "macos", arch: "arm64", kind: "app-zip", file: `Afterquill_${v}_aarch64.app.zip` },
-    { os: "windows", arch: "x64", kind: "portable-zip", file: `Afterquill_${v}_x64_portable.zip` },
+    { os: "windows", arch: "x64", kind: "nsis-setup", file: `Afterquill_${v}_x64-setup.exe` },
     { os: "linux", arch: "amd64", kind: "appimage", file: `Afterquill_${v}_amd64.AppImage` },
     { os: "linux", arch: "amd64", kind: "deb", file: `Afterquill_${v}_amd64.deb` },
   ];

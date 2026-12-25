@@ -5,6 +5,7 @@
 //! UI, microphone, network and language models.
 
 pub mod diff;
+pub mod gesture;
 pub mod glossary;
 pub mod insertion;
 pub mod lang;

@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { errorMessage, invoke, isTauriRuntime } from "../lib/bridge";
 import { formatBytes, formatPercent, languageLabel, SPOKEN_LANGUAGE_COUNT, SPOKEN_OPTIONS } from "../lib/format";
+import { deviceLabel, isMacOS, isWayland, pasteShortcut, settingsAppName } from "../lib/platform";
 import type { Bootstrap, ModelKind } from "../lib/types";
 import type { ToastMessage } from "../App";
 import { BrandMark } from "./Artwork";
@@ -17,16 +18,16 @@ interface SetupProps {
 
 const STEPS = ["Welcome", "Permissions", "Local model", "Try it"] as const;
 
-function micStatusLabel(status: string): string {
+function micStatusLabel(status: string, osLabel: string): string {
   switch (status) {
     case "authorized":
       return "Allowed";
     case "notDetermined":
       return "Not asked yet";
     case "denied":
-      return "Denied in System Settings";
+      return `Denied in ${osLabel}`;
     case "restricted":
-      return "Restricted by macOS";
+      return "Restricted by OS";
     default:
       return "Unavailable";
   }
@@ -52,6 +53,12 @@ export default function Setup({ boot, onBootChange, onRefresh, onFinish, onHome,
 
   const micReady = permissions.microphoneAuthorized;
   const axReady = permissions.accessibilityTrusted;
+  const mac = isMacOS(boot.app);
+  const wayland = isWayland(permissions);
+  const paste = pasteShortcut(boot.app);
+  const dev = deviceLabel(boot.app);
+  const sysSettings = settingsAppName(boot.app);
+  const keyLabel = boot.shortcut.display || (mac ? "⌥ Option" : "Ctrl+Shift+Space");
   const ready = speechInstalled && whisperReady && micReady;
 
   const refreshPermissions = async () => {
@@ -191,9 +198,12 @@ export default function Setup({ boot, onBootChange, onRefresh, onFinish, onHome,
       {step === 0 && (
         <section className="welcome-grid" aria-labelledby="welcome-heading">
           <div className="welcome-copy">
-            <h1 id="welcome-heading" className="display-heading">Dictate on your Mac</h1>
+            <h1 id="welcome-heading" className="display-heading">
+              {mac ? "Dictate on your Mac" : "Dictate on your device"}
+            </h1>
             <p className="lede">
-              Hold the shortcut in any app, speak, and release. Afterquill turns your voice into text locally.
+              Hold {keyLabel} in any app, speak, and release — or double-tap for hands-free. Afterquill turns your voice into
+              text locally on {dev}.
             </p>
             <div className="button-row">
               <button className="button primary" onClick={() => setStep(1)}>
@@ -204,18 +214,18 @@ export default function Setup({ boot, onBootChange, onRefresh, onFinish, onHome,
               </button>
             </div>
           </div>
-          <div className="welcome-signal" aria-label="Dictation shortcut: Option">
+          <div className="welcome-signal" aria-label={`Dictation shortcut: ${keyLabel}`}>
             <span className="welcome-mark" aria-hidden="true">
               <BrandMark size={104} />
             </span>
             <div className="welcome-key">
-              <kbd aria-hidden="true">⌥</kbd>
+              <kbd aria-hidden="true">{mac ? "⌥" : "⌃⇧"}</kbd>
               <span>
-                <strong>Hold to talk</strong>
-                <small>Option · release to paste</small>
+                <strong>Hold to talk · double-tap hands-free</strong>
+                <small>{keyLabel} · release to {wayland ? "copy" : "paste"}</small>
               </span>
             </div>
-            <p className="welcome-caption">One quiet shortcut, then your words at the cursor.</p>
+            <p className="welcome-caption">One quiet shortcut, zero cloud calls.</p>
           </div>
         </section>
       )}
@@ -225,20 +235,37 @@ export default function Setup({ boot, onBootChange, onRefresh, onFinish, onHome,
           <p className="eyebrow">Step 2 · Permissions</p>
           <h1 id="perm-heading" className="step-heading">Afterquill permissions</h1>
           <p className="lede narrow">
-            Afterquill only records while you hold the shortcut, and only pastes after re-checking that the same field is still
-            focused. You can grant these now or later.
+            Afterquill only records while you hold the shortcut or lock hands-free, and only pastes after re-checking that the
+            same target is still focused. You can grant these now or later.
           </p>
 
           <div className="permission-list">
             <div className={`permission-row ${boot.shortcut.registered ? "is-ready" : ""}`}>
               <div className="permission-main">
-                <div className="permission-title-line"><h2>Input Monitoring</h2></div>
-                <p>Allows Afterquill to detect when you hold and release Option in another app. If macOS asks you to quit and reopen Afterquill, do that before trying the shortcut.</p>
+                <div className="permission-title-line">
+                  <h2>{mac ? "Input Monitoring" : "Global shortcut"}</h2>
+                  <span className={`status-tag ${boot.shortcut.registered ? "ok" : "needs"}`}>
+                    {boot.shortcut.registered ? "Active" : wayland ? "Desktop shortcut recommended" : "Not registered"}
+                  </span>
+                </div>
+                <p>
+                  {mac
+                    ? "Allows Afterquill to detect when you hold, release, or double-tap Option in another app. If macOS asks you to quit and reopen Afterquill, do that before trying the shortcut."
+                    : wayland
+                      ? "Your Wayland compositor restricts global key hooks. Afterquill tries the XDG GlobalShortcuts portal automatically when available; otherwise bind a desktop shortcut to `afterquill --toggle`, or use the tray or Dictation screen."
+                      : `Registers ${keyLabel} globally for hold-to-talk and double-tap hands-free recording.`}
+                </p>
               </div>
               <div className="permission-actions">
-                {boot.shortcut.registered ? <span className="done-mark">Ready</span> : (
+                {boot.shortcut.registered ? (
+                  <span className="done-mark">Ready</span>
+                ) : mac ? (
                   <button className="button" onClick={enableShortcut} disabled={working === "shortcut"}>
                     Enable Option shortcut
+                  </button>
+                ) : (
+                  <button className="button" onClick={() => void invoke("open_privacy_pane", { pane: "shortcuts" }).catch(() => undefined)}>
+                    Open keyboard settings
                   </button>
                 )}
               </div>
@@ -247,15 +274,15 @@ export default function Setup({ boot, onBootChange, onRefresh, onFinish, onHome,
               <div className="permission-main">
                 <div className="permission-title-line">
                   <h2>Microphone</h2>
-                  <span className={`status-tag ${micReady ? "ok" : "needs"}`}>{micStatusLabel(permissions.microphone)}</span>
+                  <span className={`status-tag ${micReady ? "ok" : "needs"}`}>{micStatusLabel(permissions.microphone, sysSettings)}</span>
                 </div>
                 <p>
-                  Needed to capture your voice while you hold <kbd className="kbd-wide">⌥ Option</kbd>. Audio stays in memory
-                  and the temporary WAV for local transcription is deleted immediately afterward.
+                  Needed to capture your voice while dictating with <kbd className="kbd-wide">{keyLabel}</kbd>. Audio stays in memory
+                  and the private temporary WAV for local transcription is deleted immediately afterward.
                 </p>
                 {permissions.microphone !== "notDetermined" && !micReady && tauri && (
                   <p className="field-hint">
-                    If macOS has stopped asking, enable Afterquill under System Settings › Privacy &amp; Security › Microphone.
+                    Enable microphone access for Afterquill in {sysSettings}, and verify an input device is connected.
                   </p>
                 )}
               </div>
@@ -266,7 +293,7 @@ export default function Setup({ boot, onBootChange, onRefresh, onFinish, onHome,
                   <>
                     {permissions.microphone !== "denied" && permissions.microphone !== "restricted" && (
                       <button className="button primary" onClick={allowMicrophone} disabled={working === "mic"}>
-                        {working === "mic" ? "Asking macOS…" : "Allow microphone"}
+                        {working === "mic" ? "Checking…" : "Allow microphone"}
                       </button>
                     )}
                     {tauri && (
@@ -282,20 +309,23 @@ export default function Setup({ boot, onBootChange, onRefresh, onFinish, onHome,
             <div className={`permission-row ${axReady ? "is-ready" : ""}`}>
               <div className="permission-main">
                 <div className="permission-title-line">
-                  <h2>Accessibility</h2>
-                  <span className={`status-tag ${axReady ? "ok" : "needs"}`}>
-                    {axReady ? "Allowed" : "Not granted yet"}
+                  <h2>{mac ? "Accessibility" : wayland ? "Clipboard delivery (Wayland)" : "Target verification & paste"}</h2>
+                  <span className={`status-tag ${axReady ? "ok" : "neutral"}`}>
+                    {axReady ? "Ready" : wayland ? "Clipboard fallback" : "Not granted yet"}
                   </span>
                 </div>
                 <p>
-                  Lets Afterquill verify the original text field and paste once at your cursor. Without it, Afterquill still transcribes
-                  locally, copies the finished text to your clipboard, and asks you to press <kbd>⌘</kbd><kbd>V</kbd>.
+                  {wayland
+                    ? `Wayland isolates focus and password fields across apps, so Afterquill copies finished text to the clipboard (${permissions.clipboardTool ?? "wl-copy"}) for manual ${paste} — never blind keystrokes.`
+                    : mac
+                      ? `Lets Afterquill verify the original text field and paste once at your cursor. Without it, Afterquill copies the finished text and asks you to press ${paste}.`
+                      : `Verifies the foreground window, process, and focus before sending ${paste} once. Whenever focus cannot be verified or a password field is detected, Afterquill copies to the clipboard instead.`}
                 </p>
               </div>
               <div className="permission-actions">
                 {axReady ? (
                   <span className="done-mark">Ready</span>
-                ) : (
+                ) : mac ? (
                   <>
                     <button className="button primary" onClick={grantAccessibility} disabled={working === "ax"}>
                       {working === "ax" ? "Opening…" : "Grant Accessibility"}
@@ -306,6 +336,8 @@ export default function Setup({ boot, onBootChange, onRefresh, onFinish, onHome,
                       </button>
                     )}
                   </>
+                ) : (
+                  <span className="done-mark">{wayland ? "Safe fallback" : "Automatic"}</span>
                 )}
               </div>
             </div>
@@ -466,34 +498,34 @@ export default function Setup({ boot, onBootChange, onRefresh, onFinish, onHome,
           <p className="eyebrow">Step 4 · Try it</p>
           <h1 id="try-heading" className="step-heading">Hold the shortcut, speak, release.</h1>
           <p className="lede narrow">
-            Open any text field on your Mac — for example, a new TextEdit document — hold the shortcut, speak one sentence,
-            and let go. Afterquill shows a small non-activating overlay while listening, transcribes on this Mac, then pastes the
-            clean transcript at your cursor with no preview or extra click.
+            Open any text field on {dev}, hold {keyLabel}, speak one sentence, and let go — or double-tap for hands-free and
+            tap once more to finish. Afterquill shows a quiet 64 × 26 capsule while listening, transcribes locally, and{" "}
+            {wayland ? `copies the transcript for ${paste}.` : "delivers it safely at your cursor."}
           </p>
 
           <div className="try-card">
-            <div className="shortcut-display" aria-label="Hold Option">
-              <kbd className="kbd-wide">⌥ Option</kbd>
+            <div className="shortcut-display" aria-label={`Hold ${keyLabel}`}>
+              <kbd className="kbd-wide">{keyLabel}</kbd>
             </div>
-            <p className="try-caption">Hold to talk · release to transcribe and paste · <kbd>Esc</kbd> cancels while recording</p>
+            <p className="try-caption">Hold to talk · double-tap for hands-free · <kbd>Esc</kbd> cancels</p>
           </div>
 
           <ul className="check-list">
             <li className={micReady ? "ok" : "needs"}>
               <span className="check-mark" aria-hidden="true">{micReady ? "✓" : "!"}</span>
-              Microphone: {micReady ? "allowed" : "not granted yet — open Setup › Permissions"}
+              Microphone: {micReady ? "allowed" : "not ready yet — check Setup › Permissions"}
             </li>
-            <li className={axReady ? "ok" : "needs"}>
-              <span className="check-mark" aria-hidden="true">{axReady ? "✓" : "!"}</span>
-              Accessibility: {axReady ? "allowed — verified paste at the original cursor" : "not granted yet — finished text copies to the clipboard so you can press ⌘V"}
+            <li className={axReady ? "ok" : "neutral"}>
+              <span className="check-mark" aria-hidden="true">{axReady ? "✓" : "i"}</span>
+              Delivery: {axReady ? `verified target check before ${paste}` : `copies to clipboard for manual ${paste}`}
             </li>
             <li className={speechInstalled && whisperReady ? "ok" : "needs"}>
               <span className="check-mark" aria-hidden="true">{speechInstalled && whisperReady ? "✓" : "!"}</span>
-              Speech model: {speechInstalled ? (whisperReady ? "installed and worker ready" : "installed, but whisper-cli worker missing") : "not installed yet — you can finish setup and download it from Home or Local models"}
+              Speech model: {speechInstalled ? (whisperReady ? "installed and worker ready" : "installed, but whisper-cli worker missing") : "not installed yet — download it from Local models"}
             </li>
             <li className={boot.settings.rewriteEnabled ? "ok" : "neutral"}>
               <span className="check-mark" aria-hidden="true">{boot.settings.rewriteEnabled ? "✓" : "–"}</span>
-              Rewrites: {boot.settings.rewriteEnabled ? "on — each dictation opens Review" : "off — dictation only; turn on in Settings › Dictation"}
+              Rewrites: {boot.settings.rewriteEnabled ? "on — Plain dictations open Review" : "off — dictation only; turn on in Settings › Dictation"}
             </li>
           </ul>
 

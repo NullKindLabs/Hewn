@@ -575,11 +575,17 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration as StdDuration;
 
+    struct SlowGate {
+        cancel_sent: bool,
+        client_finished: bool,
+    }
+
     #[derive(Clone)]
     struct ServerState {
         file_bytes: Vec<u8>,
         bad_bytes: Vec<u8>,
         slow_bytes: Vec<u8>,
+        slow_gate: Option<Arc<(Mutex<SlowGate>, std::sync::Condvar)>>,
         flaky_served_first: bool,
         flaky_saw_range: bool,
         requests: Vec<String>,
@@ -597,6 +603,7 @@ mod tests {
             file_bytes: content.to_vec(),
             bad_bytes: bad,
             slow_bytes: slow,
+            slow_gate: None,
             flaky_served_first: false,
             flaky_saw_range: false,
             requests: Vec::new(),
@@ -706,12 +713,46 @@ mod tests {
                                 );
                             }
                             if path == "/slow" {
-                                for chunk in body.chunks(64 * 1024) {
-                                    if stream.write_all(chunk).is_err() {
-                                        return;
+                                let slow_gate = st.lock().unwrap().slow_gate.clone();
+                                if let Some(gate) = slow_gate {
+                                    // Send the first chunk, wait until the test has observed
+                                    // progress and set `cancel`, then send one wake-up chunk and
+                                    // keep the socket open until the client finishes (no RST, and
+                                    // total bytes stay well below `file.size_bytes`).
+                                    let mut chunks = body.chunks(64 * 1024);
+                                    if let Some(first) = chunks.next() {
+                                        if stream.write_all(first).is_err() {
+                                            return;
+                                        }
+                                        let _ = stream.flush();
                                     }
-                                    let _ = stream.flush();
-                                    std::thread::sleep(StdDuration::from_millis(10));
+                                    let (lock, cvar) = &*gate;
+                                    {
+                                        let guard = lock.lock().unwrap();
+                                        let _ = cvar.wait_timeout_while(
+                                            guard,
+                                            StdDuration::from_secs(5),
+                                            |g| !g.cancel_sent,
+                                        );
+                                    }
+                                    if let Some(second) = chunks.next() {
+                                        let _ = stream.write_all(second);
+                                        let _ = stream.flush();
+                                    }
+                                    let guard = lock.lock().unwrap();
+                                    let _ = cvar.wait_timeout_while(
+                                        guard,
+                                        StdDuration::from_secs(5),
+                                        |g| !g.client_finished,
+                                    );
+                                } else {
+                                    for chunk in body.chunks(64 * 1024) {
+                                        if stream.write_all(chunk).is_err() {
+                                            return;
+                                        }
+                                        let _ = stream.flush();
+                                        std::thread::sleep(StdDuration::from_millis(10));
+                                    }
                                 }
                             } else {
                                 let _ = stream.write_all(body);
@@ -876,30 +917,89 @@ mod tests {
 
     #[test]
     fn cancel_pauses_download_and_keeps_partial_for_resume() {
+        use std::sync::{mpsc, Condvar};
+        use std::time::Instant;
+
         let content: Vec<u8> = (0..(900_000u32)).map(|i| (i % 253) as u8).collect();
-        let (base, _) = spawn_test_server(&content);
+        let (base, state) = spawn_test_server(&content);
+        let gate = Arc::new((
+            Mutex::new(SlowGate {
+                cancel_sent: false,
+                client_finished: false,
+            }),
+            Condvar::new(),
+        ));
+        state.lock().unwrap().slow_gate = Some(gate.clone());
+
         let service = DownloadService::for_loopback_tests();
         let paths = temp_paths("cancel");
         let file = file_entry(&format!("{base}/slow"), &content, &["127.0.0.1"]);
+        let part = paths.part_path(&file.sha256);
         let cancel = Arc::new(AtomicBool::new(false));
         let c2 = cancel.clone();
         let svc = service.clone();
         let p2 = paths.clone();
         let f2 = file.clone();
+        let (started_tx, started_rx) = mpsc::channel();
         let handle = std::thread::spawn(move || {
             let mut events = Vec::new();
-            let res = svc.download_file(&p2, &f2, &["127.0.0.1".to_string()], "job-1", "m", 0, 1, 0, f2.size_bytes, &mut |p| events.push(p), &c2);
+            let mut signaled = false;
+            let res = svc.download_file(
+                &p2,
+                &f2,
+                &["127.0.0.1".to_string()],
+                "job-1",
+                "m",
+                0,
+                1,
+                0,
+                f2.size_bytes,
+                &mut |p| {
+                    if !signaled && p.state == DownloadState::Downloading {
+                        signaled = true;
+                        let _ = started_tx.send(());
+                    }
+                    events.push(p);
+                },
+                &c2,
+            );
             (res, events)
         });
-        std::thread::sleep(StdDuration::from_millis(80));
+        // Wait until the download has entered the read loop and written part of the first chunk
+        // while the server is holding chunk 2 behind `gate`.
+        started_rx
+            .recv_timeout(StdDuration::from_secs(5))
+            .expect("download entered Downloading state");
+        let deadline = Instant::now() + StdDuration::from_secs(5);
+        while std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0) == 0 {
+            assert!(
+                !handle.is_finished(),
+                "download finished before writing any partial bytes"
+            );
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for partial bytes before cancel"
+            );
+            std::thread::sleep(StdDuration::from_millis(5));
+        }
         cancel.store(true, Ordering::SeqCst);
+        {
+            let mut g = gate.0.lock().unwrap();
+            g.cancel_sent = true;
+            gate.1.notify_all();
+        }
         let (res, events) = handle.join().unwrap();
+        {
+            let mut g = gate.0.lock().unwrap();
+            g.client_finished = true;
+            gate.1.notify_all();
+        }
         assert_eq!(res, Err(ModelError::Cancelled));
         assert!(events.iter().any(|e| e.state == DownloadState::Cancelled));
-        let part = paths.part_path(&file.sha256);
         assert!(part.exists(), "partial kept for resume");
-        assert!(std::fs::metadata(&part).unwrap().len() > 0);
-        assert!(std::fs::metadata(&part).unwrap().len() < file.size_bytes);
+        let part_len = std::fs::metadata(&part).unwrap().len();
+        assert!(part_len > 0);
+        assert!(part_len < file.size_bytes);
         let _ = std::fs::remove_dir_all(&paths.root);
     }
 
