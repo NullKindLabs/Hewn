@@ -12,9 +12,13 @@ use hewn_core::translate::{build_translation_prompt, TRANSLATE_DEADLINE_MS};
 use hewn_core::SpokenLanguage;
 use serde::Serialize;
 
-use crate::models::{active_model_for, is_large_speech_model, speech_model_for, InstalledModel};
+use crate::models::{
+    active_model_for, is_large_speech_model, speech_model_for, standard_speech_model, supports_english_translation,
+    InstalledModel,
+};
 use crate::paths::HewnPaths;
 use crate::speech_helper::{transcribe_speech, WarmSpeechManager};
+use crate::speech_windows;
 use crate::store::load_glossary;
 use crate::workers::{
     translate_with_llama, SpeechTask, TranscriptionOutput, TranscriptionTimings, WorkerError, LLAMA_BIN,
@@ -88,7 +92,19 @@ pub fn transcribe_dictation(
         if translate_after { SpeechTask::Transcribe } else { task }
     };
     let mut speech_task = task_for(language, &model);
-    let mut output = run_speech_model(workers, &model, wav, language, speech_task)?;
+    let mut output = match run_speech_model(workers, &model, wav, language, speech_task) {
+        // The large model can run out of time or memory. A rough transcript is better than none,
+        // and the languages that need the large model then open in Review.
+        Err(error) if is_large_speech_model(&model) && worth_retrying(&error) => {
+            let standard = standard_speech_model(workers.paths)
+                .filter(|m| task == SpeechTask::Transcribe || supports_english_translation(m));
+            let Some(standard) = standard else { return Err(error) };
+            model = standard;
+            speech_task = task;
+            run_speech_model(workers, &model, wav, language, speech_task)?
+        }
+        result => result?,
+    };
 
     if language == SpokenLanguage::Auto && !is_large_speech_model(&model) {
         // Auto starts on the fast model. Repeat with the large one when it hears a language it
@@ -98,9 +114,26 @@ pub fn transcribe_dictation(
             .and_then(|heard| speech_model_for(workers.paths, heard))
             .filter(is_large_speech_model);
         if let (Some(heard), Some(large)) = (heard, better) {
-            speech_task = task_for(heard, &large);
-            output = run_speech_model(workers, &large, wav, language, speech_task)?;
-            model = large;
+            let large_task = task_for(heard, &large);
+            match run_speech_model(workers, &large, wav, language, large_task) {
+                Ok(better) => (output, model, speech_task) = (better, large, large_task),
+                Err(WorkerError::Cancelled) => return Err(WorkerError::Cancelled),
+                // Keep the words that the standard model already heard.
+                Err(_) => {}
+            }
+        }
+        // The first pass could not know that this language needs short windows.
+        let heard = output.detected_language.as_deref().and_then(SpokenLanguage::from_bcp47);
+        if let Some(heard) = heard.filter(|h| !is_large_speech_model(&model) && h.fills_speech_windows()) {
+            if speech_task == SpeechTask::Transcribe {
+                match run_in_windows(workers, &model, wav, heard) {
+                    Ok(Some(complete)) => {
+                        output = TranscriptionOutput { detected_language: output.detected_language, ..complete }
+                    }
+                    Err(WorkerError::Cancelled) => return Err(WorkerError::Cancelled),
+                    Ok(None) | Err(_) => {}
+                }
+            }
         }
     }
 
@@ -126,6 +159,9 @@ pub fn transcribe_dictation(
         translation_error: None,
     };
     if speech_task != task && spoken != SpokenLanguage::En {
+        if let Some((_, helper)) = workers.helper.as_ref().filter(|_| short_of_memory()) {
+            helper.release();
+        }
         let started = Instant::now();
         match translate_text(workers, &result.text, spoken, SpokenLanguage::En) {
             Ok(english) => result.source_text = Some(std::mem::replace(&mut result.text, english)),
@@ -140,6 +176,78 @@ pub fn transcribe_dictation(
     Ok(result)
 }
 
+/// Transcribe a long recording in pieces. `None` when it is short enough for one pass.
+fn run_in_windows(
+    workers: &DictationWorkers,
+    model: &InstalledModel,
+    wav: &Path,
+    language: SpokenLanguage,
+) -> Result<Option<TranscriptionOutput>, WorkerError> {
+    let windows = speech_windows::split(wav).map_err(|e| WorkerError::TempFile(e.to_string()))?;
+    let deadline = Instant::now() + speech_timeout(workers, model);
+    let mut language = language;
+    let mut whole: Option<TranscriptionOutput> = None;
+    for (_, window) in &windows {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(WorkerError::TimedOut);
+        }
+        match run_once(workers, model, window, language, SpeechTask::Transcribe, left) {
+            Ok(part) => {
+                // Later windows must not switch to a similar language.
+                if language == SpokenLanguage::Auto {
+                    language = part.detected_language.as_deref().and_then(SpokenLanguage::from_bcp47).unwrap_or(language);
+                }
+                match whole.as_mut() {
+                    Some(whole) => {
+                        whole.text.push(' ');
+                        whole.text.push_str(&part.text);
+                        whole.elapsed_ms += part.elapsed_ms;
+                        whole.timings.worker_ms += part.timings.worker_ms;
+                        whole.timings.fallback_from_helper |= part.timings.fallback_from_helper;
+                    }
+                    None => whole = Some(part),
+                }
+            }
+            // A cough or a noise between two sentences.
+            Err(WorkerError::InvalidOutput(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    if !windows.is_empty() && whole.is_none() {
+        return Err(WorkerError::InvalidOutput("no speech was recognized; nothing was inserted".into()));
+    }
+    Ok(whole)
+}
+
+fn speech_timeout(workers: &DictationWorkers, model: &InstalledModel) -> Duration {
+    if is_large_speech_model(model) {
+        workers.timeout.max(LARGE_MODEL_TIMEOUT)
+    } else {
+        workers.timeout
+    }
+}
+
+fn worth_retrying(error: &WorkerError) -> bool {
+    // No sandbox and no speech stay the same with another model.
+    !matches!(error, WorkerError::Cancelled | WorkerError::Isolation(_) | WorkerError::InvalidOutput(_))
+}
+
+/// The large speech model (2.5 GB) and the translation model (4.6 GB) do not both fit in 8 GB.
+/// Unloading the first makes the next dictation start slower, so only do it when needed.
+fn short_of_memory() -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: sysconf has no preconditions. It returns -1 on failure.
+        let (pages, size) = unsafe { (libc::sysconf(libc::_SC_PHYS_PAGES), libc::sysconf(libc::_SC_PAGESIZE)) };
+        pages <= 0 || size <= 0 || (pages as u64).saturating_mul(size as u64) < 12 << 30
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
 fn run_speech_model(
     workers: &DictationWorkers,
     model: &InstalledModel,
@@ -147,14 +255,27 @@ fn run_speech_model(
     language: SpokenLanguage,
     task: SpeechTask,
 ) -> Result<TranscriptionOutput, WorkerError> {
+    // The large model on Auto runs only after the standard one heard a language that needs it.
+    let needs_windows = language.fills_speech_windows() || (language == SpokenLanguage::Auto && is_large_speech_model(model));
+    if task == SpeechTask::Transcribe && needs_windows {
+        if let Some(output) = run_in_windows(workers, model, wav, language)? {
+            return Ok(output);
+        }
+    }
+    run_once(workers, model, wav, language, task, speech_timeout(workers, model))
+}
+
+fn run_once(
+    workers: &DictationWorkers,
+    model: &InstalledModel,
+    wav: &Path,
+    language: SpokenLanguage,
+    task: SpeechTask,
+    timeout: Duration,
+) -> Result<TranscriptionOutput, WorkerError> {
     let model_path = model
         .primary_path(workers.paths)
         .map_err(|e| WorkerError::NotAvailable(e.to_string()))?;
-    let timeout = if is_large_speech_model(model) {
-        workers.timeout.max(LARGE_MODEL_TIMEOUT)
-    } else {
-        workers.timeout
-    };
     transcribe_speech(
         &workers.whisper_cli,
         workers.helper.as_ref().map(|(bin, _)| bin.as_path()),

@@ -680,6 +680,12 @@ impl WarmSpeechManager {
         }
     }
 
+    /// Release without waiting for a transcription that is still running. For UI threads.
+    pub fn release_in_background(&self) {
+        let manager = Self { inner: self.inner.clone() };
+        thread::spawn(move || manager.release());
+    }
+
     pub fn shutdown(&self) {
         self.inner.shutdown.store(true, Ordering::SeqCst);
         let _ = self.release();

@@ -205,6 +205,13 @@ impl SpokenLanguage {
         }
     }
 
+    /// Whisper cannot write 30 seconds of speech in these scripts in one pass, because they need
+    /// many tokens for each word.
+    pub fn fills_speech_windows(self) -> bool {
+        use SpokenLanguage::*;
+        matches!(self, Hi | Kn | Bn | Ta | Te | Ml | Mr | Gu | Pa | Ne)
+    }
+
     /// Languages the small speech model mishears, where the large one is worth its extra seconds.
     /// Auto stays on the small model, which detects the language as well and answers faster.
     pub fn prefers_large_speech_model(self) -> bool {

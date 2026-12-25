@@ -48,7 +48,7 @@ use hewn_runtime::download::{
 use hewn_runtime::latency::{append_latency_record, clear_latency_log, LatencyRecord};
 use hewn_runtime::models::{
     active_model_for, check_entry_compatibility, import_model, list_installed, load_installed,
-    remove_model, rollback_model, speech_model_for, supports_english_translation, verify_model,
+    model_files_present, remove_model, rollback_model, speech_model_for, supports_english_translation, verify_model,
     InstalledModel, ENGLISH_TRANSLATION_MODEL_ID,
 };
 use hewn_runtime::paths::HewnPaths;
@@ -818,20 +818,11 @@ fn reset_app_override_cmd(state: State<'_, Arc<AppState>>, app_id: String) -> Re
 }
 
 fn rewrite_ready(state: &AppState) -> Option<InstalledModel> {
-    active_model_for(&state.paths, ModelKind::Rewrite).filter(|m| model_files_ok(state, m))
+    active_model_for(&state.paths, ModelKind::Rewrite).filter(|m| model_files_present(&state.paths, m))
 }
 
 fn speech_ready(state: &AppState, language: SpokenLanguage) -> Option<InstalledModel> {
-    speech_model_for(&state.paths, language).filter(|m| model_files_ok(state, m))
-}
-
-fn model_files_ok(state: &AppState, model: &InstalledModel) -> bool {
-    !model.files.is_empty()
-        && model.files.iter().all(|f| {
-            std::fs::metadata(state.paths.blob_path(&f.blob_sha256))
-                .map(|m| m.len() == f.size_bytes)
-                .unwrap_or(false)
-        })
+    speech_model_for(&state.paths, language).filter(|m| model_files_present(&state.paths, m))
 }
 
 fn lock_history(state: &AppState) -> Result<MutexGuard<'_, ()>, String> {
@@ -933,7 +924,7 @@ fn update_app_settings(
     drop(_history_guard);
 
     if release_helper {
-        state.speech_helper.release();
+        state.speech_helper.release_in_background();
     }
     if appearance_changed {
         emit_appearance(&app, settings.theme, settings.accent);
@@ -2951,10 +2942,10 @@ fn handle_asr_success(
         && rewrite_ready(&state).is_some()
         && discover_desktop_llama().is_some();
     // Matches PR #8 DeliveryPolicy.swift: garbled speech and Beta languages never auto-paste.
-    let route = if warnings_require_review(&render.warnings)
-        && render.status != RenderStatus::Failed
-        && render.errors.is_empty()
-    {
+    // The user must always see that their words were not translated.
+    let translation_failed = render.warnings.iter().any(|w| w.code == RenderWarningCode::TranslationFailed);
+    let rendered = render.status != RenderStatus::Failed && render.errors.is_empty();
+    let route = if translation_failed || (rendered && warnings_require_review(&render.warnings)) {
         DeliveryRoute::OpenReview { run_rewrite: false }
     } else {
         decide_delivery_route(
@@ -4383,6 +4374,8 @@ pub fn run() {
                     "quit" => {
                         let state = app.state::<Arc<AppState>>().inner().clone();
                         state.recording.cancel();
+                        // Shutdown waits for the running transcription, so stop that first.
+                        cancel_previous_session(&state);
                         state.speech_helper.shutdown();
                         app.exit(0);
                     }

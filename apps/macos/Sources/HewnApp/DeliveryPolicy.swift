@@ -47,6 +47,10 @@ func decideDeliveryRoute(
     outputMode: OutputMode = .plain,
     reviewBeforeInsert: Bool = false
 ) -> DeliveryRoute {
+    // The user must always see that their words were not translated.
+    if renderResult.warnings.contains(where: { $0.code == "translationFailed" }) {
+        return .openReview(runRewrite: false)
+    }
     if renderResult.status == "failed" || !renderResult.errors.isEmpty {
         let reason = renderResult.errors.first?.message
             ?? "Rendering failed. Transcript copied; review in Afterquill if needed."

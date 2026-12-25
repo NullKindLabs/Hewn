@@ -7,11 +7,16 @@ use crate::rewrite::estimate_tokens;
 
 /// Context for one translation, including the prompt and the output.
 pub const TRANSLATE_CONTEXT_TOKENS: usize = 4096;
-/// A full 120 second dictation stays well below this.
-pub const TRANSLATE_DEADLINE_MS: u64 = 60_000;
+/// Generous, because a slow CPU needs most of it for a full 120 second dictation.
+pub const TRANSLATE_DEADLINE_MS: u64 = 180_000;
 const MIN_OUTPUT_TOKENS: usize = 96;
 /// Control markers of the Gemma 4 chat format. Never allowed inside user text.
-const MARKERS: [&str; 6] = ["<|turn>", "<turn|>", "<|channel>", "<channel|>", "<|think|>", "<bos>"];
+const MARKERS: [&str; 16] = [
+    "<|turn>", "<turn|>", "<|channel>", "<channel|>", "<|think|>", "<bos>", "<eos>", "<|tool>", "<tool|>",
+    "<|tool_call>", "<tool_call|>", "<|tool_response>", "<tool_response|>", "<|image|>", "<|audio|>", "<|video|>",
+];
+/// llama-completion prints this only when the model finished by itself.
+const END_OF_TEXT: &str = "[end of text]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TranslationPrompt {
@@ -28,6 +33,8 @@ pub enum TranslationError {
     SameLanguage,
     #[error("this text is too long to translate at once; translate a shorter part")]
     TooLong,
+    #[error("the translation was cut off; translate a shorter part")]
+    CutOff,
     #[error("the local translation model did not return usable {0} text; try again or use the original")]
     Unusable(&'static str),
 }
@@ -59,9 +66,12 @@ pub fn build_translation_prompt(
         system.push_str(&format!(" Copy these terms unchanged when they appear: {}.", terms.join("; ")));
     }
     let input = estimate_tokens(&system) + estimate_tokens(&text) + 16;
-    // A translation can need more tokens than its source, but not without limit.
-    let output = (estimate_tokens(&text) * 2).max(MIN_OUTPUT_TOKENS);
-    if input + output > TRANSLATE_CONTEXT_TOKENS {
+    // The estimate is far too high for Indic scripts: Gemma needs about 0.4 tokens for each
+    // Kannada character, not 1. So the output gets what is left, and a translation that still
+    // does not fit is reported as cut off. The limit stops a model that repeats itself.
+    let wanted = (text.chars().count() * 2).max(MIN_OUTPUT_TOKENS);
+    let output = wanted.min(TRANSLATE_CONTEXT_TOKENS.saturating_sub(input));
+    if output < wanted / 4 {
         return Err(TranslationError::TooLong);
     }
     Ok(TranslationPrompt {
@@ -84,10 +94,13 @@ fn without_markers(text: &str) -> String {
 pub fn check_translation(raw: &str, target: SpokenLanguage) -> Result<String, TranslationError> {
     let unusable = || TranslationError::Unusable(target.display_name());
     let mut text = raw.trim();
+    if !text.is_empty() && !text.contains(END_OF_TEXT) {
+        return Err(TranslationError::CutOff);
+    }
     if let Some((_, answer)) = text.rsplit_once("<channel|>") {
         text = answer;
     }
-    for end in MARKERS.iter().chain(&["[end of text]"]) {
+    for end in MARKERS.iter().chain(&[END_OF_TEXT]) {
         if let Some((before, _)) = text.split_once(end) {
             text = before;
         }
@@ -142,16 +155,31 @@ mod tests {
     }
 
     #[test]
+    fn a_full_length_dictation_can_be_translated() {
+        // 120 seconds of Kannada is about 1,650 characters, and 120 seconds of English 1,900.
+        let kannada = "ನಾಳೆ ಸಭೆ ಇದೆ. ".repeat(130);
+        assert!(kannada.chars().count() > 1_650);
+        let prompt = build_translation_prompt(&kannada, Kn, En, &[]).unwrap();
+        assert!(prompt.max_output_tokens >= 800, "{}", prompt.max_output_tokens);
+        let english = "We will meet tomorrow. ".repeat(85);
+        assert!(build_translation_prompt(&english, En, Ml, &[]).unwrap().max_output_tokens >= 1_900);
+    }
+
+    #[test]
     fn output_must_be_plain_text_in_the_target_script() {
-        let ok = |raw: &str, target| check_translation(raw, target).unwrap();
-        assert_eq!(ok("The train is late. [end of text]\n", En), "The train is late.");
+        let done = |raw: &str| format!("{raw} [end of text]\n");
+        let ok = |raw: &str, target| check_translation(&done(raw), target).unwrap();
+        assert_eq!(ok("The train is late.", En), "The train is late.");
         assert_eq!(ok("<|channel>thought\n<channel|>Le train est en retard.<turn|>", Fr), "Le train est en retard.");
         assert_eq!(ok("ನನಗೆ laptop ಬೇಕು", Kn), "ನನಗೆ laptop ಬೇಕು");
         assert_eq!(ok("Visual Studio Code खोलें", Hi), "Visual Studio Code खोलें");
         assert_eq!(ok("会議は木曜日の午後3時です。", Ja), "会議は木曜日の午後3時です。");
         let looping = "ൂട".repeat(60);
-        for (raw, target) in [("", En), ("[end of text]", En), (looping.as_str(), Ml), ("The train is late.", Hi), ("ರೈಲು ತಡವಾಗಿದೆ", En), ("123", En)] {
-            assert!(check_translation(raw, target).is_err(), "{raw}");
+        for (raw, target) in [("", En), (looping.as_str(), Ml), ("The train is late.", Hi), ("ರೈಲು ತಡವಾಗಿದೆ", En), ("123", En)] {
+            assert_eq!(check_translation(&done(raw), target), Err(TranslationError::Unusable(target.display_name())), "{raw}");
         }
+        assert!(check_translation("", En).is_err());
+        // Half a sentence must never look like a finished translation.
+        assert_eq!(check_translation("I won't be\n", En), Err(TranslationError::CutOff));
     }
 }

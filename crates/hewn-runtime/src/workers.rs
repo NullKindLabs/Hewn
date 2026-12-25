@@ -975,6 +975,7 @@ struct LlamaRequest<'a> {
 
 /// Run llama.cpp CPU-only. The formatted prompt is written to a 0600 temporary file (removed on
 /// drop) and passed with `-f`, so transcript text never appears in process argv / `ps` output.
+/// `--no-escape` keeps a typed `C:\new` as it is, and stops `\x3c` from becoming a control marker.
 fn run_llama(
     llama_cli: &Path,
     model_path: &Path,
@@ -1007,7 +1008,7 @@ fn run_llama(
     args.extend(request.sampling.iter().map(|s| s.to_string()));
     args.extend(["-t".into(), worker_threads().to_string()]);
     args.extend(
-        ["-ngl", "0", "--offline", "--no-display-prompt", "--simple-io", "--no-warmup", "-no-cnv"]
+        ["-ngl", "0", "--offline", "--no-escape", "--no-display-prompt", "--simple-io", "--no-warmup", "-no-cnv"]
             .map(String::from),
     );
     for stop in request.stops {

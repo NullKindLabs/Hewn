@@ -458,7 +458,7 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
                 save_app_settings(&handle.paths, &settings).map_err(|e| e.to_string())?;
             }
             if !settings.warm_speech_helper {
-                handle.speech_helper.release();
+                handle.speech_helper.release_in_background();
             }
             Ok(serde_json::to_value(settings).map_err(|e| e.to_string())?)
         }
@@ -1445,16 +1445,20 @@ mod tests {
         let whisper = "#!/bin/sh
 case \"$*\" in *'-l auto'*) echo 'auto-detected language: kn (p = 0.9)' >&2 ;; esac
 case \"$*\" in
+  *bbbbbbbb*) [ -e 'BREAK' ] && exit 1 ;;
+esac
+case \"$*\" in
   *' -tr'*) echo 'Whisper English' ;;
   *bbbbbbbb*) echo 'ನಾಳೆ ಸಭೆ ಇದೆ' ;;
   *) echo 'small transcript' ;;
 esac
-";
+"
+        .replace("BREAK", &root.join("break-large").display().to_string());
         let llama = format!(
-            "#!/bin/sh\n[ -e '{}' ] && exit 1\necho 'The meeting is tomorrow.'\n",
+            "#!/bin/sh\n[ -e '{}' ] && exit 1\necho 'The meeting is tomorrow. [end of text]'\n",
             root.join("break-llama").display()
         );
-        for (worker, script) in [(WHISPER_BIN, whisper), (LLAMA_BIN, llama.as_str())] {
+        for (worker, script) in [(WHISPER_BIN, whisper.as_str()), (LLAMA_BIN, llama.as_str())] {
             let path = root.join("worker").join(worker);
             std::fs::write(&path, script).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1509,6 +1513,20 @@ esac
         assert_eq!(kept["text"], "ನಾಳೆ ಸಭೆ ಇದೆ");
         assert_eq!(kept["task"], "transcribe");
         assert!(kept["translationError"].is_string());
+
+        // A failed large model falls back to the standard one, so the words are never lost.
+        std::fs::write(root.join("break-large"), b"").unwrap();
+        for language in ["kn", "auto"] {
+            let rough = dictate(&handle, language, "transcribe");
+            assert_eq!(rough["text"], "small transcript", "{language}");
+            assert_eq!(rough["modelId"], "whisper-small-q5_1");
+            let english = dictate(&handle, language, "translateToEnglish");
+            assert_eq!((&english["text"], &english["task"]), (&json!("Whisper English"), &json!("translateToEnglish")));
+            assert!(english.get("sourceText").is_none());
+        }
+        std::fs::remove_file(root.join("break-large")).unwrap();
+        std::fs::remove_file(handle.paths.blob_path(&"b".repeat(64))).unwrap();
+        assert_eq!(dictate(&handle, "kn", "transcribe")["text"], "small transcript");
         let _ = std::fs::remove_dir_all(&root);
 
         // One model alone: a translator needs a transcript it can trust.

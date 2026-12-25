@@ -242,7 +242,23 @@ pub fn is_large_speech_model(model: &InstalledModel) -> bool {
 /// Speech model for one dictation: the large one, when installed, for languages that need it;
 /// otherwise the normal active model.
 pub fn speech_model_for(paths: &HewnPaths, language: SpokenLanguage) -> Option<InstalledModel> {
-    select_speech_model(&list_installed(paths), language)
+    let mut models = list_installed(paths);
+    // A damaged large model must not stop dictation that the standard one can do.
+    models.retain(|m| !is_large_speech_model(m) || model_files_present(paths, m));
+    select_speech_model(&models, language)
+}
+
+/// The model to use when the large one fails.
+pub fn standard_speech_model(paths: &HewnPaths) -> Option<InstalledModel> {
+    active_model_for(paths, ModelKind::Speech).filter(|m| !is_large_speech_model(m) && model_files_present(paths, m))
+}
+
+/// Whether every file of an installed model is on disk with the right size.
+pub fn model_files_present(paths: &HewnPaths, model: &InstalledModel) -> bool {
+    !model.files.is_empty()
+        && model.files.iter().all(|f| {
+            std::fs::metadata(paths.blob_path(&f.blob_sha256)).is_ok_and(|m| m.len() == f.size_bytes)
+        })
 }
 
 fn select_speech_model(models: &[InstalledModel], language: SpokenLanguage) -> Option<InstalledModel> {
@@ -256,13 +272,17 @@ fn select_speech_model(models: &[InstalledModel], language: SpokenLanguage) -> O
 
 /// Select the active model for a kind without letting user imports silently replace the
 /// curated default. Curated installs always take precedence (preferring Afterquill's defaults, then
-/// the newest catalog sequence). If only user imports exist, the earliest-installed import stays
+/// the newest catalog sequence). The large speech model is an addition for some languages, so it
+/// becomes active only when there is no other speech model. If only user imports exist, the earliest-installed import stays
 /// active so importing another file does not change which model dictation uses.
 pub fn select_active_model(models: &[InstalledModel], kind: ModelKind) -> Option<InstalledModel> {
     let mut curated: Vec<&InstalledModel> = models
         .iter()
         .filter(|m| m.kind == kind && m.source == ModelSource::Curated)
         .collect();
+    if models.iter().any(|m| m.kind == kind && !is_large_speech_model(m)) {
+        curated.retain(|m| !is_large_speech_model(m));
+    }
     let preferred_id = match kind {
         ModelKind::Speech => "whisper-small-q5_1",
         ModelKind::Rewrite => "smollm2-360m-instruct-q4km",
@@ -975,6 +995,10 @@ mod tests {
         // Alone, it serves every language.
         let large_only = [models.last().unwrap().clone()];
         assert_eq!(speech(&large_only, SpokenLanguage::En), LARGE_SPEECH_MODEL_ID);
+        // Next to an imported model, it still serves only the languages that need it.
+        let with_import = [large_only[0].clone(), candidate("imported-x", "Mine", ModelSource::Imported, ModelKind::Speech, 1)];
+        assert_eq!(speech(&with_import, SpokenLanguage::En), "imported-x");
+        assert_eq!(speech(&with_import, SpokenLanguage::Kn), LARGE_SPEECH_MODEL_ID);
         models.pop();
         assert_eq!(speech(&models, SpokenLanguage::Kn), "whisper-small-q5_1");
 

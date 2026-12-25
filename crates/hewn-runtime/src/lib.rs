@@ -10,6 +10,7 @@ pub mod latency;
 pub mod models;
 pub mod paths;
 pub mod speech_helper;
+pub mod speech_windows;
 pub mod store;
 pub mod temp;
 #[cfg(target_os = "windows")]
