@@ -67,9 +67,16 @@ An AI assistant (Claude) compared each result with the intended meaning. No nati
 - Number words are the clearest translation fault. "Fifteen hundred rupees" became 115 rupees, even from correct Kannada text.
 - The standard model turned a Hindi "fever" into "hungry". This is why Hindi to English now opens in Review unless Whisper Large is installed.
 - Gemma 4 E4B scored 18 of 24 for Kannada but needs about 7.8 GB of memory instead of 4.6 GB, and takes about twice as long.
+- **Gap:** Telugu and Tamil speech through Whisper Large and then Gemma 4 is not measured. The app uses this path when both models are installed. We only have the scores for English made directly by Whisper Large: 0.94 for Telugu and 0.81 for Tamil. So we do not know yet which path is better.
 - Typed text translated between 19 language pairs was right for 17. One Malayalam result was a loop, which the app rejects, and one Kannada result contained a broken word.
 
 A short Kannada dictation takes about 2.5 seconds from recording to English on an M4 Pro, and 5 to 7 seconds when the models are not in memory yet.
+
+## Long recordings
+
+Whisper writes at most about 220 tokens for each 30 seconds of audio and drops the rest without a warning. Indic scripts need many tokens for each word, so a dictation could lose words after 15 to 20 seconds. The published alpha.5 has this fault, for example in Hindi.
+
+The app now cuts long recordings in Hindi, Kannada, Bengali, Tamil, Telugu, Malayalam, Marathi, Gujarati, Punjabi and Nepali at quiet points and joins the text. The length of the pieces is still being tuned. This applies when speech is written down, not when Whisper makes English directly.
 
 ## Decoding
 
@@ -77,4 +84,17 @@ The warm speech helper used a faster greedy search than `whisper-cli`, so it was
 
 ## Still to do
 
-Test with real speakers and a real microphone before any language leaves Beta.
+- Test with real speakers and a real microphone. No other language leaves Beta before that.
+- Measure Telugu and Tamil speech through Gemma 4.
+- Test the optional models on Windows, on Linux and on a computer with 8 GB of memory.
+
+### The exception: Kannada text
+
+Kannada text already leaves Beta when Whisper Large is installed, so it can be pasted without a review. This is a decision, not a test result with real speakers.
+
+- **Why:** the user reads their own language at the cursor and can see a mistake.
+- **What we measured:** a character error rate of 0.09 over 24 synthetic sentences. Small spelling mistakes are common.
+- **Weak point:** number words.
+- **Not confirmed:** we have not tested it with real speakers.
+
+Kannada to English is different, because the user may not notice a wrong translation. It always opens in Review.

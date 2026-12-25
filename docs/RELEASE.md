@@ -9,7 +9,7 @@ For version `<v>` (from tag `v<v>`, e.g. tag `v0.1.0-preview.1` → version `0.1
 | Platform | Assets | Gate |
 | --- | --- | --- |
 | macOS | `Afterquill_<v>_aarch64.dmg`, `Afterquill_<v>_aarch64.app.zip` | Apple silicon only in alpha. Universal/Intel and Developer ID + notarization are stable gates. |
-| Windows | `Afterquill_<v>_x64-setup.exe` (NSIS per-user installer with bundled static CPU-only workers; downloads WebView2 bootstrapper if absent) | Authenticode signing, real Windows CI/VM UIA & AppContainer checks, elevated-app input, clean image — stable gates. |
+| Windows | `Afterquill_<v>_x64-setup.exe` (NSIS per-user installer with bundled static CPU-only workers; downloads WebView2 bootstrapper if absent) | The AppContainer test passes in CI. Authenticode signing, UI Automation checks on a real PC or VM, elevated-app input, clean image — stable gates. |
 | Linux | `Afterquill_<v>_amd64.AppImage`, `Afterquill_<v>_amd64.deb` (`.deb` requires `bubblewrap` in `Depends`; AppImage gives install guidance when host `bubblewrap` is missing) | X11 AT-SPI2 + GNOME/KDE Wayland portal/clipboard capability matrix; clean install/launch/removal — stable gates. |
 | Aggregate | `SHA256SUMS.txt` | Listed hashes must match every expected asset. |
 
@@ -17,7 +17,7 @@ For version `<v>` (from tag `v<v>`, e.g. tag `v0.1.0-preview.1` → version `0.1
 
 ## Workflow contract (`.github/workflows/release.yml`)
 
-- Trigger: push of tags matching `v*` only; no pull-request job ever receives release credentials.
+- Trigger: push of tags matching `v*`. A manual run builds everything but does not publish. No pull-request job ever receives release credentials.
 - `meta`: validates SemVer-ish tag and derives version, tag and prerelease flag.
 - `build-macos`: runs on `macos-26` (arm64); installs Rust + cmake; caches/builds the static self-contained workers (`scripts/bundle-workers.sh`, including the optional warm helper, deployment target 11.0); runs `cargo test --workspace` and native macOS delivery policy tests; builds `Afterquill.app`, DMG and ZIP via `apps/macos/scripts/build-dmg.sh`; uploads macOS artifacts.
 - `build-linux`: runs on `ubuntu-22.04` (amd64); installs GTK/WebKit/ALSA/X11/XTest/`bubblewrap`/`cmake` deps; runs `cargo test --workspace` (incl. live `bwrap` isolation tests); caches/builds static CPU-only workers (`scripts/bundle-workers-linux.sh`); builds frontend + Tauri tests; packages `AppImage` and `.deb` via `tauri.linux.conf.json`; verifies bundled workers inside `.deb`; stages contract filenames and uploads Linux artifacts.
@@ -35,8 +35,14 @@ Model packs and weights are **not** release assets and never go inside app insta
 5. Real microphone and TextEdit/Windows/Linux insertion checks including focus theft, secure fields, clipboard contention, delayed paste, cancellation during inference and memory exhaustion; hands-free double-tap boundaries/chords and History consent/retention/delete flows.
 6. Developer ID signing, hardened runtime, notarization, stable bundle id and permission persistence across upgrades (macOS); Authenticode and installer gates (Windows); X11/GNOME Wayland/KDE Wayland matrix (Linux).
 7. Speech-quality pilot gates for all five languages and both script switches; mixed-script modes stay experimental until they pass.
-8. Apple silicon latency benchmark evidence for the default warm helper: 30% lower warm median release-to-paste on 2–5 s speech with no p95 regression, output parity and passing resource/isolation/reliability checks. The helper and opt-in numeric diagnostics remain off by default until then.
+8. Apple silicon latency benchmark evidence for the default warm helper: 30% lower warm median release-to-paste on 2–5 s speech with no p95 regression, output parity and passing resource/isolation/reliability checks. This evidence is still missing, although the helper is already on by default. The numeric diagnostics stay off by default.
 
 ## Current artifact status
 
-No Afterquill `.app`/DMG was built in the current Linux authoring pass. `apps/macos/scripts/build-dmg.sh` produces `Afterquill.app` with the generated `icon.icns`; `scripts/brand-assets.test.mjs` verifies the approved SVG sources, generated PNG/ICNS/ICO icon set, plist/package references and stable identifiers. Run `./apps/macos/scripts/build-dmg.sh` on Apple silicon and verify signatures, Gatekeeper behavior, bundled workers/helper, and DMG mount/install before publishing.
+Status on 25 December 2026:
+
+- The newest published release is `v0.1.0-alpha.5`, for macOS only.
+- The tag `v0.1.0-alpha.6` was not published. Its Windows and Linux jobs passed, but its macOS job was cancelled before any step ran.
+- `v0.1.0-alpha.7` is planned as the first release with Windows and Linux packages.
+- The CI run on commit `42cf142`, 25 December 2026, passed on macOS, Windows and Linux, including the Windows installer and both Linux packages.
+- `scripts/brand-assets.test.mjs` checks the icon sources, the generated icons and the package references. Before publishing, still check signatures, Gatekeeper behavior and installation from the actual files.

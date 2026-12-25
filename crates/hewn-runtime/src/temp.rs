@@ -97,7 +97,8 @@ pub fn cleanup_stale_files(dir: &Path) -> usize {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        let is_ours = ["capture-", "prompt-", "import-"]
+        // `hewn-rec-` is the macOS app's recording, `window-` a piece of a long recording.
+        let is_ours = ["capture-", "hewn-rec-", "window-", "prompt-", "import-"]
             .iter()
             .any(|prefix| name.starts_with(prefix));
         if !is_ours {
@@ -151,12 +152,16 @@ mod tests {
     fn stale_worker_files_are_cleaned_without_touching_other_files() {
         let dir = temp_dir("cleanup");
         fs::write(dir.join("capture-old.wav"), b"audio").unwrap();
+        fs::write(dir.join("hewn-rec-old.wav"), b"audio").unwrap();
+        fs::write(dir.join("window-old.wav"), b"audio").unwrap();
         fs::write(dir.join("prompt-old.txt"), b"prompt").unwrap();
         fs::write(dir.join("import-old.tmp"), b"partial").unwrap();
         fs::write(dir.join("keep.txt"), b"user file").unwrap();
         let removed = cleanup_stale_files(&dir);
-        assert_eq!(removed, 3);
+        assert_eq!(removed, 5);
         assert!(!dir.join("capture-old.wav").exists());
+        assert!(!dir.join("hewn-rec-old.wav").exists());
+        assert!(!dir.join("window-old.wav").exists());
         assert!(!dir.join("prompt-old.txt").exists());
         assert!(!dir.join("import-old.tmp").exists());
         assert!(dir.join("keep.txt").exists());

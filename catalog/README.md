@@ -28,7 +28,7 @@ cargo run -q -p hewn-cli -- catalog sign \
 # 3. Verify what the build embeds:
 cargo run -q -p hewn-cli -- catalog verify
 # 4. Rebuild the app (catalog is embedded at compile time):
-cd apps/desktop && npx tauri build --bundles app,dmg
+./apps/macos/scripts/build-dmg.sh
 ```
 
 Generate a new key pair, outside the repository:
@@ -54,7 +54,7 @@ Download URLs (allowlisted hosts only). The two newer models are pinned to an up
 - `https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/2a8538c2e2d4687953a86c422c7c623cfd022880/gemma-4-E2B-it-Q4_0.gguf`
 - `https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF/resolve/main/SmolLM2-360M-Instruct-Q4_K_M.gguf`
 
-Weights are not bundled in the app or DMG. `requiredStorageBytes` adds working headroom beyond the download; `recommendedRamBytes` values are provisional and have not been validated on the 8 GB reference machine. Rewrite model quality (especially Hinglish/Kanglish) is unbenchmarked and labelled experimental.
+Weights are not bundled in the app or DMG. `requiredStorageBytes` adds working headroom beyond the download; `recommendedRamBytes` values are provisional and have not been validated on the 8 GB reference machine. Gemma 4 used about 4.6 GB of memory while translating on an Apple M4 Pro, the only computer it was tested on. Rewrite model quality (especially Hinglish/Kanglish) is unbenchmarked and labelled experimental.
 
 ## Language packs
 
