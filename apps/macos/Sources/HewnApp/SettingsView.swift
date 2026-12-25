@@ -439,6 +439,7 @@ struct SettingsView: View {
                         installed: state.installedModels.first(where: { $0.id == entry.id }),
                         progress: state.activeDownloads[entry.id],
                         busy: state.isBusyModelOp,
+                        workerAvailable: entry.kind == "speech" ? state.workerStatus.whisperAvailable : state.workerStatus.llamaAvailable,
                         onDownload: { state.downloadModel(entry.id) },
                         onCancel: { state.cancelDownload() },
                         onImport: entry.isDefault == true ? { state.importModelPrompt(kind: entry.kind) } : nil,
@@ -791,6 +792,7 @@ struct ModelCardView: View {
     let installed: InstalledModel?
     let progress: DownloadProgressEvent?
     let busy: Bool
+    let workerAvailable: Bool
     let onDownload: () -> Void
     let onCancel: () -> Void
     /// Nil for optional models, which only come from the signed catalog.
@@ -800,6 +802,10 @@ struct ModelCardView: View {
     let onRemove: () -> Void
 
     private var isRequired: Bool { entry.kind == "speech" && entry.isDefault == true }
+    private var badge: (text: String, tone: StatusBadge.Tone) {
+        guard installed != nil else { return isRequired ? ("Required", .warn) : ("Optional", .neutral) }
+        return workerAvailable ? ("Offline ready", .ok) : ("Worker missing", .warn)
+    }
 
     var body: some View {
         GlassCard {
@@ -810,8 +816,8 @@ struct ModelCardView: View {
                             Text(entry.displayName)
                                 .font(.system(size: 14.5, weight: .semibold))
                             StatusBadge(
-                                text: installed != nil ? "Offline ready" : (isRequired ? "Required" : "Optional"),
-                                tone: installed != nil ? .ok : (isRequired ? .warn : .neutral)
+                                text: badge.text,
+                                tone: badge.tone
                             )
                         }
                         Text("\(formatBytes(entry.downloadSizeBytes)) · \(entry.licenseName) · \(entry.modelVersion)")

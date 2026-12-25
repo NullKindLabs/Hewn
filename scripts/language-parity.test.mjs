@@ -35,7 +35,7 @@ test("Swift SpokenLanguage cases and labels match the picker", () => {
   assert.deepEqual(names.map(([, code, label]) => [code, label]), labels);
 });
 
-test("Swift and Rust agree on which languages must open in Review", () => {
+test("Swift, TypeScript and Rust agree on which languages must open in Review", () => {
   const swift = extract(read("apps/macos/Sources/HewnApp/Models.swift"),
     /var isExperimental: Bool\s*\{[\s\S]*?case ([^:]+): return true/);
   const rust = extract(read("crates/hewn-core/src/lang.rs"),
@@ -44,6 +44,8 @@ test("Swift and Rust agree on which languages must open in Review", () => {
   const rustCodes = [...rust.matchAll(/\w+/g)].map(([code]) => code.toLowerCase());
   assert.ok(rustCodes.length > 0);
   assert.deepEqual(swiftCodes, rustCodes);
+  const desktop = extract(read("apps/desktop/src/lib/format.ts"), /const BETA_LANGUAGES[^=]+= \[([^\]]+)\]/);
+  assert.deepEqual([...desktop.matchAll(/"(\w+)"/g)].map(([, code]) => code), rustCodes);
 });
 
 test("Swift and Rust agree on the special models and what the large one fixes", () => {

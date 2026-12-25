@@ -96,10 +96,11 @@ final class AppState: ObservableObject {
     }
 
     var speechModelInstalled: InstalledModel? {
-        // Same order as the backend: the default model, then another curated one, then an import.
+        // Same order as the backend: the default model, then an import. The large model is an
+        // addition for some languages, so it comes last.
         let speech = installedModels.filter { $0.kind == "speech" }
         return speech.first { $0.id == defaultSpeechModelId }
-            ?? speech.first { !$0.id.hasPrefix("imported-") }
+            ?? speech.first { $0.id != largeSpeechModelId }
             ?? speech.first
     }
 
@@ -1371,7 +1372,9 @@ final class AppState: ObservableObject {
                 task: task,
                 speech: session.triggerMode != "typed"
             )
+            let notTranslated = session.renderResult?.warnings.filter { $0.code == "translationFailed" } ?? []
             session.renderResult = result
+            session.renderResult?.warnings.insert(contentsOf: notTranslated, at: 0)
             session.rewriteReview = nil
             session.acceptedHunkIds = []
             activeSession = session

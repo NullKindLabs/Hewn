@@ -112,13 +112,14 @@ func languageGuidance(
         return LanguageGuidance(note: "The standard speech model gets Kannada wrong. The large one writes it well. Until you add it, results open in Review and are never pasted for you.", needsModel: true)
     }
     if spoken == .ta && !hasLargeSpeech {
-        return LanguageGuidance(note: "English made directly from Tamil speech is often wrong, so it opens in Review. The large speech model and the local translation model together do better.", needsModel: true)
+        return LanguageGuidance(note: "English made directly from Tamil speech can be wrong, so it opens in Review. The large speech model makes fewer mistakes.", needsModel: true)
     }
     if !hasLargeSpeech {
-        return LanguageGuidance(note: "\(name) is experimental, and the standard speech model is often wrong. The large one can do better. Results always open in Review and are never pasted for you.", needsModel: true)
+        let quality = spoken == .bn || spoken == .te ? "the standard speech model is often wrong" : "we have not tested it"
+        return LanguageGuidance(note: "\(name) is experimental, and \(quality). The large speech model can do better. Results always open in Review and are never pasted for you.", needsModel: true)
     }
     if toEnglish && !hasTranslator {
-        return LanguageGuidance(note: "English made directly from \(name) speech is often wrong. With the local translation model, Afterquill writes your \(name) down first and then translates it. Translations open in Review.", needsModel: true)
+        return LanguageGuidance(note: "English made directly from \(name) speech can be wrong. With the local translation model, Afterquill writes your \(name) down first and then translates it. Translations open in Review.", needsModel: true)
     }
     if toEnglish {
         return LanguageGuidance(note: "Afterquill writes your \(name) down first, then translates it on this Mac. Numbers and small words can still come out wrong, so the English opens in Review.")

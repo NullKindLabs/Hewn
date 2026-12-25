@@ -2919,7 +2919,7 @@ fn handle_asr_success(
         if let Some(reason) = &output.translation_error {
             render.add_review_warnings(vec![RenderWarning {
                 code: RenderWarningCode::TranslationFailed,
-                message: format!("Afterquill could not translate this, so here is what you said. ({reason})"),
+                message: format!("Afterquill could not translate this, so here is what you said. Reason: {reason}."),
                 source_range: None,
             }]);
         }
@@ -3578,7 +3578,7 @@ fn rerender_session(
     let detection_unknown = session.view.detection_unknown;
     let terms: Vec<String> = inner.glossary.terms();
     drop(inner);
-    let render = render_transcript(&RenderInput {
+    let mut render = render_transcript(&RenderInput {
         text: original, // immutable ASR text; distinct from rendered output
         preferences: prefs.clone(),
         metadata: RecognitionMetadata {
@@ -3595,6 +3595,10 @@ fn rerender_session(
         return Err("This dictation session is no longer active.".into());
     };
     session.view.preferences = Some(prefs);
+    if let Some(previous) = session.view.render.take() {
+        let not_translated = previous.warnings.into_iter().filter(|w| w.code == RenderWarningCode::TranslationFailed);
+        render.add_review_warnings(not_translated.collect());
+    }
     session.view.render = Some(render);
     session.view.rewrite = None;
     session.view.rewrite_job_id = None;

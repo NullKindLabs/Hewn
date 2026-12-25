@@ -306,6 +306,7 @@ struct SetupView: View {
                         installed: installed,
                         progress: progress,
                         busy: state.isBusyModelOp,
+                        workerAvailable: entry.kind == "speech" ? state.workerStatus.whisperAvailable : state.workerStatus.llamaAvailable,
                         onDownload: { state.downloadModel(entry.id) },
                         onCancel: { state.cancelDownload() },
                         onImport: entry.isDefault == true ? { state.importModelPrompt(kind: entry.kind) } : nil,

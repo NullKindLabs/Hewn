@@ -1234,7 +1234,7 @@
             "x86_64"
           ],
           "contextTokens": 4096,
-          "description": "Optional translation model. It translates Review drafts between any two languages, and turns Kannada and other hard languages into English after they are written down. Always read the result: it can get numbers and small words wrong. Uses about 4.6 GB of memory while it works.",
+          "description": "Optional translation model. It turns Kannada and other hard languages into English after they are written down. In the Mac app it also translates Review drafts between any two languages. Always read the result: it can get numbers and small words wrong. Uses about 4.6 GB of memory while it works.",
           "displayName": "Gemma 4 E2B (translation, Q4_0)",
           "downloadSizeBytes": 2841481184,
           "experimental": true,
@@ -1358,7 +1358,7 @@
       "sequence": 2
     },
     "keyId": "afterquill-2026",
-    "payloadSha256": "80268a20709045f70f591daf0b4079c5186728f3959cbf06c7f1566eecb23a1c"
+    "payloadSha256": "c2efd91344ba7afeebe708b652da4efe4071046b1bc68aa56cdd49821fd63f14"
   },
   "installed": [
     {

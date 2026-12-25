@@ -101,6 +101,13 @@ struct DictationView: View {
                 .controlSize(.large)
                 .disabled(isWriting)
                 .fixedSize()
+                // Esc needs a permission that some people do not give, and the large speech
+                // model can take minutes on a slow Mac.
+                if state.activeSession?.stage == .transcribing {
+                    Button("Cancel") { state.cancelActiveDictation() }
+                        .controlSize(.large)
+                        .fixedSize()
+                }
             }
             Text(guidance)
                 .font(.system(size: 13))

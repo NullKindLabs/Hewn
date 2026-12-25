@@ -289,6 +289,16 @@ pub enum WorkerError {
     InvalidOutput(String),
 }
 
+impl WorkerError {
+    /// The reason in words for the user, without the internal prefix.
+    pub fn reason(&self) -> String {
+        match self {
+            WorkerError::InvalidOutput(reason) => reason.clone(),
+            other => other.to_string(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ProcessOutput {
     pub stdout: String,

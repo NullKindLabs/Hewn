@@ -160,7 +160,7 @@ fn prepare_render_preferences(
 fn ensure_translation_model(task: SpeechTask, model: &InstalledModel) -> Result<(), String> {
     if task == SpeechTask::TranslateToEnglish && !supports_english_translation(model) {
         return Err(format!(
-            "Translate to English is only supported with the curated {ENGLISH_TRANSLATION_MODEL_ID} speech model; installed model {} is transcription-only. Install {ENGLISH_TRANSLATION_MODEL_ID} in Local models or choose Plain transcription.",
+            "Translate to English needs a Whisper model from the Afterquill catalog; the installed model {} can only transcribe. Install {ENGLISH_TRANSLATION_MODEL_ID} in Local models or choose Plain transcription.",
             model.id
         ));
     }
@@ -730,7 +730,7 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
             handle.worker_cancel.store(false, Ordering::SeqCst);
             let llama_cli = handle.find_llama().ok_or_else(|| "Bundled llama-completion worker is missing".to_string())?;
             let text = translate_locally(&handle.paths, &llama_cli, &req.text, req.source, req.target, &handle.worker_cancel)
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| e.reason())?;
             Ok(json!({ "text": text }))
         }
 

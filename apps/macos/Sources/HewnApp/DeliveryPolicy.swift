@@ -15,7 +15,7 @@ let mustReviewWarningCodes: Set<String> = ["garbledTranscript", "experimentalLan
 func translationFailedWarning(_ reason: String) -> RenderWarning {
     RenderWarning(
         code: "translationFailed",
-        message: "Afterquill could not translate this, so here is what you said. Use Translate draft to try again. (\(reason))"
+        message: "Afterquill could not translate this, so here is what you said. Reason: \(reason)."
     )
 }
 

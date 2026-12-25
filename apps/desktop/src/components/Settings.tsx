@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { ToastMessage } from "../App";
 import { errorMessage, invoke, isTauriRuntime } from "../lib/bridge";
-import { mainSpeechModel, DEFAULT_SPEECH_MODEL_ID, LARGE_SPEECH_MODEL_ID, formatBytes, formatPercent, languageLabel, outputModeLabel, SPOKEN_LANGUAGE_COUNT, SPOKEN_OPTIONS } from "../lib/format";
+import { isBetaLanguage, mainSpeechModel, DEFAULT_SPEECH_MODEL_ID, LARGE_SPEECH_MODEL_ID, formatBytes, formatPercent, languageLabel, outputModeLabel, SPOKEN_LANGUAGE_COUNT, SPOKEN_OPTIONS } from "../lib/format";
 import {
   applyingOutputModeToggle,
   deviceLabel,
@@ -319,7 +319,7 @@ const MODEL_KIND_LABEL: Record<ModelKind, string> = {
 };
 const MODEL_KIND_NOUN: Record<ModelKind, string> = { speech: "speech", rewrite: "rewrite", translate: "translation" };
 
-function spokenHelp(code: SpokenLanguage, dev: string): string {
+function spokenHelp(code: SpokenLanguage, dev: string, beta: boolean): string {
   switch (code) {
     case "auto":
       return `The recognizer detects the language on ${dev}. English words are always allowed. If it reports a language outside the supported ones, Afterquill keeps the text and asks for review instead of substituting English.`;
@@ -334,7 +334,9 @@ function spokenHelp(code: SpokenLanguage, dev: string): string {
     case "kn":
       return "Guides recognition toward Kannada and still allows English words. Install Whisper Large in Local models: the standard model gets Kannada wrong, so results without it open in Review. If native Kannada is on but the recognizer returns Latin text, Afterquill flags it for review and never guesses a conversion.";
     default:
-      return `Guides recognition toward ${languageLabel(code)} and still allows English words. This language has no script switch of its own.`;
+      return `Guides recognition toward ${languageLabel(code)} and still allows English words.${
+        beta ? " This language is in Beta: results always open in Review. Whisper Large in Local models can do better." : ""
+      }`;
   }
 }
 
@@ -554,13 +556,18 @@ function LanguagesSection({
                 <span className="radio-dot" aria-hidden="true" />
                 <span className="option-radio-text">
                   <strong>{opt.label}</strong>
-                  {opt.native && <span className="option-native" lang={opt.value}>{opt.native}</span>}
+                  {opt.native && (
+                    <span className="option-native">
+                      <bdi lang={opt.value}>{opt.native}</bdi>
+                      {isBetaLanguage(opt.value, boot.models.installed) && " · Beta"}
+                    </span>
+                  )}
                 </span>
               </button>
             );
           })}
         </div>
-        <p className="field-hint">{spokenHelp(prefs.spokenLanguage, dev)}</p>
+        <p className="field-hint">{spokenHelp(prefs.spokenLanguage, dev, isBetaLanguage(prefs.spokenLanguage, boot.models.installed))}</p>
       </section>
 
       <section className="setting-block" aria-labelledby="writing-heading">

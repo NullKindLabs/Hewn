@@ -46,6 +46,14 @@ export function mainSpeechModel(installed: InstalledModel[]): InstalledModel | u
   return installed.find((m) => m.id === DEFAULT_SPEECH_MODEL_ID) ?? installed.find((m) => m.kind === "speech");
 }
 
+/** Mirrors `speech_is_reliable` and `large_speech_is_reliable` in hewn-core. */
+const BETA_LANGUAGES: SpokenLanguage[] = ["kn", "bn", "te", "ml", "mr", "gu", "pa", "ur", "ne"];
+
+export function isBetaLanguage(code: SpokenLanguage, installed: InstalledModel[]): boolean {
+  const large = installed.some((m) => m.id === LARGE_SPEECH_MODEL_ID);
+  return BETA_LANGUAGES.includes(code) && !(large && code === "kn");
+}
+
 export const SPOKEN_OPTIONS = (Object.keys(SPOKEN_LANGUAGES) as SpokenLanguage[]).map((value) => ({
   value,
   ...SPOKEN_LANGUAGES[value],
