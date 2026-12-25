@@ -88,7 +88,9 @@ Rules:\n\
 - Output only the rewritten text: no preamble, no explanation, no quotes, and no Markdown fences.\n\
 - Keep the transcript's script choices; never introduce characters from another script.\n",
     );
-    if preferences.hi_script == ScriptPreference::Romanized {
+    if preferences.hi_script == ScriptPreference::Romanized
+        && !preferences.spoken_language.is_non_hindi_devanagari()
+    {
         prompt.push_str("- Hindi is written in Latin script (Hinglish). Never output Devanagari characters.\n");
     }
     if preferences.kn_script == ScriptPreference::Romanized {
@@ -221,6 +223,12 @@ mod tests {
         assert!(p.system.contains("release notes; Alex"));
         assert!(!p.system.contains("Kannada characters"));
         assert_eq!(p.user, "bhai kal meeting hai at 5 PM with Alex");
+
+        // Marathi drafts stay in Devanagari, so the Hinglish rule must not apply to them.
+        let mut marathi = prefs(ScriptPreference::Romanized, ScriptPreference::Native);
+        marathi.spoken_language = SpokenLanguage::Mr;
+        let m = build_rewrite_prompt("मी उद्या येतो", &marathi, &[]).unwrap();
+        assert!(!m.system.contains("Never output Devanagari"));
         assert!(p.max_output_tokens <= DEFAULT_MAX_OUTPUT_TOKENS);
         assert!(p.estimated_tokens <= REWRITE_CONTEXT_CAP_TOKENS);
     }

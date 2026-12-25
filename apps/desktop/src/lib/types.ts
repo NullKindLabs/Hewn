@@ -1,6 +1,10 @@
 // TypeScript mirror of the Rust command/view structs (camelCase JSON).
 
-export type SpokenLanguage = "auto" | "en" | "es" | "fr" | "hi" | "kn";
+export type SpokenLanguage =
+  | "auto"
+  | "en" | "es" | "fr" | "hi" | "kn"
+  | "bn" | "ta" | "te" | "ml" | "mr" | "gu" | "pa" | "ur" | "ne"
+  | "de" | "it" | "pt" | "ja" | "ko" | "zh" | "ar" | "ru";
 export type ScriptPreference = "native" | "romanized";
 export type ThemePreference = "system" | "light" | "dark";
 export type ModelKind = "speech" | "rewrite";

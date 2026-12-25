@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { ToastMessage } from "../App";
 import { errorMessage, invoke, isTauriRuntime } from "../lib/bridge";
-import { formatBytes, formatPercent, formatTime, languageLabel } from "../lib/format";
+import { formatBytes, formatPercent, formatTime, languageLabel, SPOKEN_LANGUAGE_COUNT, SPOKEN_OPTIONS } from "../lib/format";
 import { applyTheme } from "../lib/theme";
 import type {
   AppOverride,
@@ -210,19 +210,10 @@ function DictationSection({ boot, onBootChange, onToast }: Pick<SettingsProps, "
 // Languages
 // ---------------------------------------------------------------------------------------------
 
-const SPOKEN_OPTIONS: Array<{ value: SpokenLanguage; label: string; native?: string }> = [
-  { value: "auto", label: "Auto" },
-  { value: "en", label: "English" },
-  { value: "es", label: "Spanish", native: "Español" },
-  { value: "fr", label: "French", native: "Français" },
-  { value: "hi", label: "Hindi", native: "हिन्दी" },
-  { value: "kn", label: "Kannada", native: "ಕನ್ನಡ" },
-];
-
 function spokenHelp(code: SpokenLanguage): string {
   switch (code) {
     case "auto":
-      return "The recognizer detects the language on this Mac. English words are always allowed. If it reports a language outside the five supported ones, Afterquill keeps the text and asks for review instead of substituting English.";
+      return "The recognizer detects the language on this Mac. English words are always allowed. If it reports a language outside the supported ones, Afterquill keeps the text and asks for review instead of substituting English.";
     case "en":
       return "Guides recognition toward English. Existing Latin text, accents, emoji and punctuation are preserved.";
     case "es":
@@ -233,6 +224,8 @@ function spokenHelp(code: SpokenLanguage): string {
       return "Guides recognition toward Hindi and still allows English words. If native Devanagari is on but the recognizer returns Latin text, Afterquill flags it for review and never guesses a conversion.";
     case "kn":
       return "Guides recognition toward Kannada and still allows English words. If native Kannada is on but the recognizer returns Latin text, Afterquill flags it for review and never guesses a conversion.";
+    default:
+      return `Guides recognition toward ${languageLabel(code)} and still allows English words. This language has no script switch of its own.`;
   }
 }
 
@@ -414,9 +407,9 @@ function LanguagesSection({
     <div className="settings-section">
       <header className="section-head">
         <p className="eyebrow">Languages</p>
-        <h1>Five spoken languages. Two independent script switches.</h1>
+        <h1>{SPOKEN_LANGUAGE_COUNT} spoken languages. Two independent script switches.</h1>
         <p className="lede narrow">
-          Exactly English, Spanish, French, Hindi and Kannada are offered. Choosing Hinglish or Kanglish changes only how the
+          Pick one language or leave detection on Auto. Choosing Hinglish or Kanglish changes only how the
           same local speech model's Hindi or Kannada text is written — never a second model, never a translation.
         </p>
       </header>
@@ -439,7 +432,7 @@ function LanguagesSection({
                 <span className="radio-dot" aria-hidden="true" />
                 <span className="option-radio-text">
                   <strong>{opt.label}</strong>
-                  {opt.native && <span className="option-native">{opt.native}</span>}
+                  {opt.native && <span className="option-native" lang={opt.value}>{opt.native}</span>}
                 </span>
               </button>
             );
@@ -967,7 +960,7 @@ function ModelsSection({ boot, onBootChange, onRefreshModels, onToast }: Pick<Se
         <section className="setting-block" aria-labelledby="packs-heading">
           <h2 id="packs-heading">Language packs in this build</h2>
           <p>
-            Capabilities are gated per pack exactly by the five rows below, using the shared speech model. Mixed-script modes
+            Capabilities are gated per pack exactly by the rows below, using the shared speech model. Mixed-script modes
             stay labelled experimental until speech evaluations pass — deterministic rendering tests alone do not promote them.
           </p>
           <ul className="pack-list">
@@ -1276,7 +1269,7 @@ function PrivacySection({
           </div>
           <div>
             <dt>Shared speech model</dt>
-            <dd>One multilingual speech model serves all five language rows and both script switches. Switching scripts never downloads a second model or text model.</dd>
+            <dd>One multilingual speech model serves all {SPOKEN_LANGUAGE_COUNT} spoken languages and both script switches. Switching scripts never downloads a second model or text model.</dd>
           </div>
         </dl>
         <div className="button-row">

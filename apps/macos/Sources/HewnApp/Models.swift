@@ -7,6 +7,36 @@ enum SpokenLanguage: String, Codable, CaseIterable, Identifiable, Sendable {
     case fr
     case hi
     case kn
+    case bn
+    case ta
+    case te
+    case ml
+    case mr
+    case gu
+    case pa
+    case ur
+    case ne
+    case de
+    case it
+    case pt
+    case ja
+    case ko
+    case zh
+    case ar
+    case ru
+    var supportsTranslationToEnglish: Bool { self != .en }
+
+    /// Mirrors `SpokenLanguage::speech_is_reliable` in hewn-core, which decides what goes to Review.
+    /// scripts/language-parity.test.mjs keeps the two lists equal.
+    var isExperimental: Bool {
+        switch self {
+        case .kn, .bn, .te, .ml, .mr, .gu, .pa, .ur, .ne: return true
+        default: return false
+        }
+    }
+
+    /// Picker label. Says up front which languages the current speech model struggles with.
+    var pickerLabel: String { isExperimental ? "\(displayName) (experimental)" : displayName }
 
     var id: String { rawValue }
 
@@ -18,6 +48,23 @@ enum SpokenLanguage: String, Codable, CaseIterable, Identifiable, Sendable {
         case .fr: return "French"
         case .hi: return "Hindi"
         case .kn: return "Kannada"
+        case .bn: return "Bengali"
+        case .ta: return "Tamil"
+        case .te: return "Telugu"
+        case .ml: return "Malayalam"
+        case .mr: return "Marathi"
+        case .gu: return "Gujarati"
+        case .pa: return "Punjabi"
+        case .ur: return "Urdu"
+        case .ne: return "Nepali"
+        case .de: return "German"
+        case .it: return "Italian"
+        case .pt: return "Portuguese"
+        case .ja: return "Japanese"
+        case .ko: return "Korean"
+        case .zh: return "Chinese"
+        case .ar: return "Arabic"
+        case .ru: return "Russian"
         }
     }
 }

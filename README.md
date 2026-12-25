@@ -31,7 +31,7 @@ The app/DMG are ad-hoc signed (`-`) for alpha use and are not Developer ID notar
 - **Double-tap `⌥ Option`** (two quick clean taps) toggles into **hands-free** recording. The first short tap is discarded without transcription or paste; the microphone is stopped during the gap; the second tap starts fresh capture and its release locks recording on. One more clean Option tap finishes and transcribes once; Esc cancels. Chords/other input do not accidentally latch or stop; monitor interruption, capture loss and the 120 s limit reset safely. Click-started sessions stay controllable from Home and the tray menu (recording dot and Stop item) and never show the shortcut indicator.
 - The large overlay HUD is replaced by a **64 × 26 pt** bottom-centered, click-through, non-activating dark capsule. It is visible only while a shortcut-held or hands-free capture is active and disappears synchronously on release, Escape, chord, capture loss, timeout or cancellation. A single soft-white continuous line with two rising strokes is drawn in SwiftUI Canvas from smoothed local RMS (fast attack, slower decay; current sample at the center, ~75 ms delayed sample at the shoulders). Quiet speech shrinks the stroke to a thin thread; Reduce Motion draws the approved static shape. Nothing is drawn or polled while hidden.
 - There is **no text, spinner, check, cross or result window**, and automatic dictation does not raise toasts. Delivery receipts, honest fallback instructions and errors stay accessible inside Afterquill (Dictation receipt/notice and Review). Explicit user actions (Copy, model operations, etc.) keep their toasts.
-- Home keeps its in-app 75-particle Pixel Swarm as a recording status graphic; the menu bar shows a red recording dot and changes the dictation item to stop while capture is active.
+- Home draws a voice-responsive quill while recording; the menu bar shows a red recording dot and changes the dictation item to stop while capture is active.
 
 ### Safe delivery, clipboard and history
 
@@ -39,6 +39,16 @@ The app/DMG are ad-hoc signed (`-`) for alpha use and are not Developer ID notar
 - Before an automatic paste, Afterquill reads the field baseline immediately before posting, computes the exact expected post-paste text in UTF-16 caret units, rejects a no-op expectation, and requires the field to equal that expected text exactly before counting the paste as confirmed. Writing the transcript to the clipboard is attempted once; if that write fails, Afterquill does not retry automatically and reports a manual-copy fallback instead. Afterquill does not automatically restore the previous clipboard: macOS offers no ownership-conditioned pasteboard replace primitive, so after a confirmed paste the transcript remains on your clipboard and the receipt says so explicitly. Explicit Copy in Review writes the selected text once on your request.
 - **History** is a dedicated sidebar destination backed by the existing opt-in local store. It supports search over transcripts and source apps, newest-first date groups, expandable reading, copy, individual delete and confirmed clear-all, with helpful off/empty/no-match states. Only completed dictations are saved once: paste, clipboard fallback, hands-free and approved Review insert/copy; cancelled sessions and typed-preview tests are never saved. New opt-ins default to **7-day retention**; existing opted-in users keep all existing entries (`Keep all`) until they explicitly choose 7 days, so an upgrade never silently purges history. Turning history off deletes it. Transcript text and source app name only — audio is never saved, and nothing is written before consent or before the paste is dispatched.
 - Local rewrites remain **opt-in** (off by default, and need an installed rewrite model plus a local `llama-completion` worker). When enabled, Review always opens and nothing inserts without an explicit Insert/Copy choice.
+
+### Dictation and translation
+
+In **Settings → Languages**, choose Auto or a spoken language. Choose **Same language** to transcribe, or **Translate to English** with the curated Whisper Small model. For English dictation, select English and Same language.
+
+The language picker includes English, Spanish, French, Hindi, Kannada, Bengali, Tamil, Telugu, Malayalam, Marathi, Gujarati, Punjabi, Urdu, Nepali, German, Italian, Portuguese, Japanese, Korean, Chinese, Arabic and Russian. Accuracy varies. Kannada, Bengali, Telugu, Malayalam, Marathi, Gujarati, Punjabi, Urdu and Nepali are marked **Beta**: the shipped speech model fails on them or they are untested. Kannada does not produce usable text or English yet. See the [language benchmark](docs/verification/language-benchmark.md).
+
+Beta languages, Tamil to English, and any transcript that looks garbled always open in Review. Afterquill never pastes them automatically.
+
+Enable **Review before inserting** to check a draft first. On macOS 26 or later, choose **Translate draft** in Review and select a source and target supported by the installed Apple translation packs. If a pair is unavailable, try dictating into English first and translating that draft. Review the result before choosing Copy or Insert.
 
 ### Appearance
 
@@ -66,14 +76,14 @@ Afterquill shows live Microphone and Accessibility states in Setup, Home and Pri
 3. Local models: download the required shared speech model (190.1 MB, MIT, `ggerganov/whisper.cpp`, SHA-256 pinned) and optionally import/download the optional rewrite model (270.6 MB, Apache-2.0, `SmolLM2-360M-Instruct-Q4_K_M`, SHA-256 pinned). Nothing downloads without pressing Download.
 4. Try it: hold `⌥ Option` in TextEdit or any text field, or double-tap for hands-free. Typed text on Dictation exercises the real offline renderer and Review without using the microphone.
 
-The native app uses the approved **Smoked Glass** design foundations with the Afterquill quill-A mark: an ambient indigo-dusk scene, translucent smoked-glass window, quiet sidebar (**Dictation, History, Languages, Local models, Settings, Setup**) and compact shortcut/status rows. Earlier Ardia-style sketches/screenshots remain historical under `docs/design/`. The browser-only React/Tauri preview keeps its own purple/periwinkle palette and is updated for Afterquill visible branding only.
+The native app uses a voice-responsive quill, matte ink and paper surfaces, and a compact recording indicator. The React preview uses a separate visual system.
 
 ## What is implemented
 
 ### Rust core (`crates/hewn-core`, no network access)
 - Versioned global preferences (`spokenLanguage`, `hiScript`, `knScript`, explicit mutually exclusive `outputMode`) plus per-app overrides that inherit unset fields; resolved once per session from the destination app.
 - Versioned app settings with persisted `theme`, `accent` (Graphite/Petrol/Purple), explicit `historyRetention`, default-on `warmSpeechHelper` and opt-in `latencyDiagnostics` flags, history, rewrite and shortcut settings. Older files decode with safe defaults.
-- Deterministic offline renderer for exactly five spoken languages (Auto + English, Spanish, French, Hindi, Kannada), independent Hindi/Kannada native↔Romanized switches, protected-span detection (URLs, emails, numbers, identifiers, known names, glossary terms), source→output mappings, versioned Hindi/Kannada conversational lexicons, validation/fallback on missing packs, unsupported characters, residual script or protected-span mutation, and review warnings for ambiguous/unexpected scripts.
+- Deterministic offline renderer for 22 spoken language choices plus Auto, independent Hindi/Kannada native↔Romanized switches, protected-span detection (URLs, emails, numbers, identifiers, known names, glossary terms), source→output mappings, versioned Hindi/Kannada conversational lexicons, validation/fallback on missing packs, unsupported characters, residual script or protected-span mutation, and review warnings for ambiguous/unexpected scripts.
 - Rewrite prompt builder with a 2,048-token cap including reserved output tokens, ChatML/Llama 3 prompt formats, output cleanup, and rewrite validation: token diff hunks, per-hunk accept/reject assembly, changed/added/dropped names, numbers, dates/times, URLs, emails, identifiers and protected terms, plus script violations. Rewrites always require explicit commit.
 - Insertion policy: direct paste only when the original target and caret are verified; otherwise clipboard copy/manual paste. Secure fields, stale sessions and changed targets are never auto-pasted.
 - Signed catalog verification (Ed25519), semantic catalog validation, glossary validation/export rules (terms and notes only).
@@ -139,7 +149,7 @@ Rebuild the self-contained workers with `brew install cmake` then `./scripts/bun
 - Catalog envelope: `catalog/catalog.json` (schema 1, sequence 1). Ed25519 signature over canonical compact JSON of the payload. Runtime embeds the payload bytes, the public key and key id in `crates/hewn-runtime/src/catalog.rs`.
 - The current key (`hewn-dev-2026`) is a **development key** stored at `catalog/keys/dev-signing-key.json` for reproducible prototype builds. It is not a production release key. Rotate it into protected CI secrets before any public release. See `catalog/README.md`.
 - Curated models:
-  - `whisper-small-q5_1` — `ggml-small-q5_1.bin`, 190,085,487 bytes, MIT, `ggerganov/whisper.cpp`, SHA-256 `ae85e4a9…0411bb`. One shared model serves all five languages and both script switches.
+  - `whisper-small-q5_1` — `ggml-small-q5_1.bin`, 190,085,487 bytes, MIT, `ggerganov/whisper.cpp`, SHA-256 `ae85e4a9…0411bb`. One shared model serves all spoken languages and both script switches.
   - `smollm2-360m-instruct-q4km` — `SmolLM2-360M-Instruct-Q4_K_M.gguf`, 270,590,880 bytes, Apache-2.0, `bartowski/SmolLM2-360M-Instruct-GGUF`, SHA-256 `2fa3f013…bac9c2`. Optional rewrite model, labelled experimental.
 - Language packs in the catalog expose exactly the five rows (en, es, fr, hi, kn). Hindi and Kannada mixed-script modes are labelled **experimental** until speech-pilot gates pass; deterministic rendering tests alone do not promote them.
 
@@ -170,7 +180,7 @@ docs/                   verification, privacy, release, design/history, screensh
 
 ## Contracts and limits
 
-- Only English, Spanish, French, Hindi and Kannada are exposed. The macOS preview additionally offers explicit opt-in one-pass English-only translation using the curated Whisper Small model.
+- The signed model catalog still describes the original five language packs, so Local models says "five dictation languages". The new inputs use the shared multilingual model without installing separate packs.
 - Curated weights are not bundled in installers. The bundled workers are MIT-licensed whisper.cpp and llama.cpp built statically from pinned upstream commits (no Homebrew dylibs, no dynamic ggml backend lookup). The packaged desktop app resolves workers only inside its own `Contents/Resources` tree and ignores `HEWN_*` environment variables and `PATH`; the CLI retains dev-only override discovery for verification.
 - The warm helper is enabled by default. Native Apple silicon measurements of latency, transcript quality and resource use are pending.
-- Ad-hoc signing is for local preview only. No release was published. Windows/Linux packaging, installed-build gates, clean-machine checks, upgrade tests and speech-quality pilots remain unverified.
+- Alpha releases are ad-hoc signed and not notarized. Windows/Linux packaging, installed-build gates, clean-machine checks, upgrade tests and speech-quality pilots remain unverified.

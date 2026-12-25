@@ -142,12 +142,18 @@ jobs:
           Offline, local-first desktop dictation by NullKind Labs.
 
           ### Highlights
-          - Native macOS **SwiftUI + AppKit** interface with a translucent glass sidebar, crisp solid workspace (Dark / Light / System) and persisted **Graphite / Petrol / Purple** accent choices.
+          - Redesigned native macOS interface: a voice-responsive quill, ink and paper surfaces (Dark / Light / System), and **Graphite / Petrol / Purple** accent choices.
           - Tiny bottom-centered, click-through, voice-responsive recording indicator shown only while the shortcut or hands-free capture is active.
           - Hold **⌥ Option** to dictate and release to paste once, or double-tap Option for hands-free recording finished by one clean tap or Esc.
           - Optional local **History** with search, date grouping, copy/delete/clear and seven-day retention for new opt-ins (existing opted-in history is kept).
-          - Supports English, Spanish, French, and Hindi with **Hinglish** (Romanized Latin) transliteration, plus explicit opt-in English translation.
-          - Zero telemetry and network-denied inference workers (macOS Seatbelt sandbox). Opt-in local latency diagnostics and an experimental warm helper remain off by default.
+          - Choose from 22 spoken languages, write in the same language, or translate to English. Hindi can also be written as **Hinglish**.
+          - **Translate draft** in Review writes between languages with Apple's on-device language packs (macOS 26 or later).
+          - Results from **Beta** languages, and transcripts that look garbled, open in Review and are never pasted automatically.
+          - Zero telemetry and network-denied inference workers (macOS Seatbelt sandbox). Local latency diagnostics are off by default.
+
+          ### Known limits
+          - **Kannada, Bengali and Telugu do not work reliably** with the current speech model. Malayalam, Marathi, Gujarati, Punjabi, Urdu and Nepali are untested. All nine are marked Beta. Tamil works better as Tamil text than as English.
+          - Language quality was checked with synthetic voices only, not with real speakers.
 
           ### Install notes (unsigned preview)
           - These binaries are **ad-hoc signed** and not yet Developer ID notarized. If macOS Gatekeeper blocks launch, right-click **Afterquill.app → Open** or allow it in **System Settings → Privacy & Security**.

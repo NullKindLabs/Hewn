@@ -6,6 +6,7 @@ import {
   describeProtectedChange,
   describeScriptViolation,
   quoted,
+  SPOKEN_OPTIONS,
 } from "../lib/format";
 import type {
   Bootstrap,
@@ -32,15 +33,6 @@ const decoder = new TextDecoder();
 
 type Tab = "original" | "rendered" | "rewrite";
 
-const SPOKEN: Array<{ value: SpokenLanguage; label: string }> = [
-  { value: "auto", label: "Auto" },
-  { value: "en", label: "English" },
-  { value: "es", label: "Spanish" },
-  { value: "fr", label: "French" },
-  { value: "hi", label: "Hindi" },
-  { value: "kn", label: "Kannada" },
-];
-
 function RewriteDiff({
   review,
   onToggle,
@@ -63,7 +55,7 @@ function RewriteDiff({
     parts.push({ type: "plain", text: decoder.decode(renderedBytes.subarray(cursor)) });
   }
   return (
-    <p className="draft-text rewrite-text">
+    <p className="draft-text rewrite-text" dir="auto">
       {parts.map((part, idx) => {
         if (part.type === "plain") return <span key={idx}>{part.text}</span>;
         if (!part.text) return null;
@@ -489,7 +481,7 @@ export default function Review({ boot, session, onSession, onClose, onOpenModels
                 disabled={busy !== null}
                 onChange={(e) => void rerender({ spokenLanguage: e.target.value as SpokenLanguage })}
               >
-                {SPOKEN.map((s) => (
+                {SPOKEN_OPTIONS.map((s) => (
                   <option key={s.value} value={s.value}>{s.label}</option>
                 ))}
               </select>
@@ -529,7 +521,7 @@ export default function Review({ boot, session, onSession, onClose, onOpenModels
                     <span>Original recognition text</span>
                     <span className="reading-note">Immutable · kept for fallback and comparison</span>
                   </div>
-                  <p className="draft-text" lang="und">{session.originalAsr ?? ""}</p>
+                  <p className="draft-text" lang="und" dir="auto">{session.originalAsr ?? ""}</p>
                   {renderFailed && (
                     <p className="reading-foot">Rendering failed validation, so this original is the safe text to insert or copy.</p>
                   )}
@@ -548,7 +540,7 @@ export default function Review({ boot, session, onSession, onClose, onOpenModels
                           : `Hindi: ${prefs?.hiScript === "romanized" ? "Hinglish" : "native"} · Kannada: ${prefs?.knScript === "romanized" ? "Kanglish" : "native"}`}
                     </span>
                   </div>
-                  <p className="draft-text" lang="und">
+                  <p className="draft-text" lang="und" dir="auto">
                     {render.mappings.length > 0
                       ? render.mappings.map((m, i) => {
                           if (m.kind === "protected") {

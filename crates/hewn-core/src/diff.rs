@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::lang::{
     is_devanagari_letter, is_devanagari_mark, is_kannada_letter, is_kannada_mark,
-    ScriptPreference,
+    is_other_native_mark, ScriptPreference,
 };
 use crate::prefs::ResolvedPreferences;
 
@@ -180,11 +180,11 @@ static ALNUM_RE: LazyLock<Regex> =
 static VERSION_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\bv?[0-9]+(?:\.[0-9]+){2,}(?:[-+][A-Za-z0-9.\-]+)?\b").unwrap());
 static DATETIME_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:[0-9]{1,4}[-/][0-9]{1,2}[-/][0-9]{1,4}|[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?:\s?(?:am|pm))?)\b")
+    Regex::new(r"(?i)\b(?:\d{1,4}[-/]\d{1,2}[-/]\d{1,4}|\d{1,2}:\d{2}(?::\d{2})?(?:\s?(?:am|pm))?)\b")
         .unwrap()
 });
 static NUMBER_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[₹$€£]?[0-9]+(?:[.,][0-9]+)*%?").unwrap());
+    LazyLock::new(|| Regex::new(r"[₹$€£]?\d+(?:[.,]\d+)*%?").unwrap());
 static NAME_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b[A-Z][a-z]{1,}\b|\b[A-Z]{2,}(?:[A-Z0-9]*)\b").unwrap()
 });
@@ -276,14 +276,14 @@ fn push_term_matches(text: &str, terms: &[String], out: &mut Vec<ValueSpan>) {
         for m in re.find_iter(text) {
             if first_alnum {
                 if let Some(prev) = text[..m.start()].chars().next_back() {
-                    if prev.is_alphanumeric() {
+                    if crate::lang::continues_word(prev) {
                         continue;
                     }
                 }
             }
             if last_alnum {
                 if let Some(next) = text[m.end()..].chars().next() {
-                    if next.is_alphanumeric() {
+                    if crate::lang::continues_word(next) {
                         continue;
                     }
                 }
@@ -622,7 +622,9 @@ pub fn check_script_violations(
 ) -> Vec<ScriptViolation> {
     let mut violations = Vec::new();
 
-    if preferences.hi_script == ScriptPreference::Romanized {
+    // Marathi and Nepali drafts keep Devanagari even when Hinglish is on.
+    let non_hindi = preferences.spoken_language.is_non_hindi_devanagari();
+    if preferences.hi_script == ScriptPreference::Romanized && !non_hindi {
         push_script_run_violations(
             rendered,
             rewrite,
@@ -639,7 +641,7 @@ pub fn check_script_violations(
             rendered_values,
             rewrite_values,
             "devanagari",
-            "Hindi",
+            if non_hindi { preferences.spoken_language.display_name() } else { "Hindi" },
             is_devanagari_letter,
             &mut violations,
         );
@@ -690,6 +692,7 @@ fn is_word_char(c: char) -> bool {
         || c == '\u{2019}'
         || is_devanagari_mark(c)
         || is_kannada_mark(c)
+        || is_other_native_mark(c)
         || matches!(c as u32, 0x0300..=0x036F)
 }
 
@@ -1216,6 +1219,16 @@ mod tests {
         assert!(review.script_violations.iter().any(|v| v.script == "devanagari"));
         let fixed = validate_rewrite("नमस्ते दोस्त", "नमस्ते दोस्त!", &prefs, &[]);
         assert!(fixed.script_violations.is_empty());
+    }
+
+    #[test]
+    fn marathi_drafts_keep_devanagari_with_hinglish_enabled() {
+        let mut prefs = prefs(ScriptPreference::Romanized, ScriptPreference::Native);
+        prefs.spoken_language = SpokenLanguage::Mr;
+        let kept = validate_rewrite("मी उद्या येतो", "मी उद्या येतो.", &prefs, &[]);
+        assert!(kept.script_violations.is_empty(), "{:?}", kept.script_violations);
+        let dropped = validate_rewrite("मी उद्या येतो", "mi udya yeto", &prefs, &[]);
+        assert!(dropped.script_violations.iter().any(|v| v.message.contains("native Marathi draft")));
     }
 
     #[test]

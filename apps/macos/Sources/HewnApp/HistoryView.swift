@@ -52,7 +52,7 @@ struct HistoryView: View {
                 .tracking(-0.5)
             Text("Completed dictations kept locally on this Mac. Transcript text and source app only — audio is never saved.")
                 .font(.system(size: 13.5))
-                .foregroundStyle(.secondary)
+                .quietInk()
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
                 StatusBadge(
@@ -64,7 +64,7 @@ struct HistoryView: View {
                 if state.appSettings.saveHistory {
                     Text("\(state.history.count) saved")
                         .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .quietInk()
                 }
             }
             .padding(.top, 2)
@@ -78,11 +78,11 @@ struct HistoryView: View {
                     .font(.system(size: 14, weight: .semibold))
                 Text("Turn it on to keep a searchable local record of completed dictations. New opt-ins keep history for seven days by default; you can choose Keep all, delete individual entries, or clear everything.")
                     .font(.system(size: 12.5))
-                    .foregroundStyle(.secondary)
+                    .quietInk()
                     .fixedSize(horizontal: false, vertical: true)
                 Text("Only transcript text and the source app name are stored. Audio is never saved, cancelled sessions are never stored, and nothing is written before you opt in.")
                     .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    .quietInk()
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
                     HewnPrimaryButton("Turn on 7-day history") {
@@ -105,7 +105,7 @@ struct HistoryView: View {
                     .font(.system(size: 14, weight: .semibold))
                 Text("Completed dictations appear here automatically — including hands-free recordings, clipboard fallbacks and approved Review inserts. Cancelled sessions are never saved.")
                     .font(.system(size: 12.5))
-                    .foregroundStyle(.secondary)
+                    .quietInk()
                     .fixedSize(horizontal: false, vertical: true)
                 HewnPrimaryButton("Go to Dictation") {
                     state.destination = .dictation
@@ -118,7 +118,7 @@ struct HistoryView: View {
     private var searchBar: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
+                .quietInk()
             TextField("Search transcripts or source apps", text: $searchText)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityLabel("Search history transcripts or source apps")
@@ -133,13 +133,13 @@ struct HistoryView: View {
         GlassCard(cornerRadius: 14) {
             HStack(spacing: 12) {
                 Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
+                    .quietInk()
                 VStack(alignment: .leading, spacing: 2) {
                     Text("No matching dictations")
                         .font(.system(size: 13.5, weight: .semibold))
                     Text("Nothing in the saved transcripts or source app names matches “\(searchText)”.")
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .quietInk()
                 }
                 Spacer()
                 Button("Clear search") { searchText = "" }
@@ -156,7 +156,7 @@ struct HistoryView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(HistoryQuery.dayTitle(group.day))
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .quietInk()
                 .textCase(.uppercase)
                 .tracking(0.6)
             GlassCard(cornerRadius: 14) {
@@ -198,7 +198,7 @@ struct HistoryView: View {
                         Text(timestamp)
                     }
                     .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .quietInk()
                 }
                 Spacer(minLength: 8)
                 HStack(spacing: 6) {
@@ -237,7 +237,7 @@ struct HistoryView: View {
                  ? "Saved transcripts are deleted automatically after seven days."
                  : "Saved transcripts stay until you delete them or turn history off.")
                 .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
+                .quietInk()
             Spacer()
             Button(role: .destructive) {
                 showClearConfirmation = true

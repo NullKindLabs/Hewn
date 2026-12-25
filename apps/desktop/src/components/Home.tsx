@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { ToastMessage } from "../App";
 import { errorMessage, invoke, isTauriRuntime } from "../lib/bridge";
-import { formatBytes, formatTime, languageLabel } from "../lib/format";
+import { formatBytes, formatTime, languageLabel, SPOKEN_LANGUAGE_COUNT } from "../lib/format";
 import type { Bootstrap, SessionView, SettingsSection } from "../lib/types";
 
 interface HomeProps {
@@ -172,7 +172,7 @@ export default function Home(props: HomeProps) {
 
   const speechValue = speech && whisperReady ? speech.displayName : speech ? "Worker missing" : "Not installed";
   const speechDetail = speech && whisperReady
-    ? `Installed on this Mac · ${formatBytes(speech.downloadSizeBytes)} · one model serves all five languages.`
+    ? `Installed on this Mac · ${formatBytes(speech.downloadSizeBytes)} · one model serves all ${SPOKEN_LANGUAGE_COUNT} languages.`
     : speech
       ? "Installed, but the bundled whisper-cli worker was not found. Re-check or reinstall Afterquill."
       : "Required before recording can start. Nothing downloads until you press Download.";
@@ -434,6 +434,7 @@ export default function Home(props: HomeProps) {
           <label className="sr-only" htmlFor="typed-input">Text to render</label>
           <textarea
             id="typed-input"
+            dir="auto"
             className="typed-input"
             rows={3}
             value={typed}
@@ -485,7 +486,7 @@ export default function Home(props: HomeProps) {
                     {formatTime(entry.createdAtUnix)}
                     {entry.appName ? ` · ${entry.appName}` : ""}
                   </span>
-                  <p>{entry.text}</p>
+                  <p dir="auto">{entry.text}</p>
                 </li>
               ))}
             </ul>

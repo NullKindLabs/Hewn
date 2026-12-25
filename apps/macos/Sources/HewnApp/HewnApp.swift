@@ -223,9 +223,14 @@ struct RootView: View {
             }
 
             if let toast = state.toast {
+                // Setup keeps its Continue button bottom-trailing, so its toasts sit at the top.
+                let inSetup = state.destination == .setup
                 toastView(toast, isDark: isDark)
                     .padding(20)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .padding(.top, inSetup ? 40 : 0)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: inSetup ? .topTrailing : .bottomTrailing)
+                    .allowsHitTesting(false)
+                    .transition(.move(edge: inSetup ? .top : .bottom).combined(with: .opacity))
             }
         }
         .background(Color.clear)
@@ -274,7 +279,7 @@ struct RootView: View {
                     .frame(width: 7, height: 7)
                 Text(state.speechModelInstalled != nil ? "Offline ready" : "Model needed")
                     .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                    .quietInk()
             }
             .padding(.horizontal, 12)
             .padding(.top, 6)
@@ -338,6 +343,7 @@ struct RootView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     @ViewBuilder
@@ -346,7 +352,7 @@ struct RootView: View {
             VStack(spacing: 12) {
                 Text("Could not start Afterquill runtime")
                     .font(.system(size: 18, weight: .semibold))
-                Text(err).foregroundStyle(.secondary)
+                Text(err).quietInk()
             }
             .padding(32)
         } else {
@@ -373,7 +379,7 @@ struct RootView: View {
                 if let detail = toast.detail {
                     Text(detail)
                         .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .quietInk()
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
