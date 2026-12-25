@@ -511,6 +511,8 @@ struct AppState {
     inner: Mutex<Inner>,
     recording: RecordingController,
     speech_helper: WarmSpeechManager,
+    /// Set on quit, so that quitting does not wait for a model that is still loading.
+    helper_prepare_cancel: AtomicBool,
     gesture: Mutex<DictationGesture>,
     history_lock: Mutex<()>,
     history_epoch: AtomicU64,
@@ -821,8 +823,8 @@ fn rewrite_ready(state: &AppState) -> Option<InstalledModel> {
     active_model_for(&state.paths, ModelKind::Rewrite).filter(|m| model_files_present(&state.paths, m))
 }
 
-fn speech_ready(state: &AppState, language: SpokenLanguage) -> Option<InstalledModel> {
-    speech_model_for(&state.paths, language).filter(|m| model_files_present(&state.paths, m))
+fn speech_ready(state: &AppState, language: SpokenLanguage, task: SpeechTask) -> Option<InstalledModel> {
+    speech_model_for(&state.paths, language, task).filter(|m| model_files_present(&state.paths, m))
 }
 
 fn lock_history(state: &AppState) -> Result<MutexGuard<'_, ()>, String> {
@@ -2436,13 +2438,12 @@ fn prepare_speech_helper_if_enabled(state: &Arc<AppState>, model: &InstalledMode
     let model_id = model.id.clone();
     let s = state.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let cancel = AtomicBool::new(false);
         let _ = s.speech_helper.prepare(
             &helper_bin,
             &model_id,
             &model_path,
             HELPER_PREPARE_TIMEOUT,
-            &cancel,
+            &s.helper_prepare_cancel,
         );
     });
 }
@@ -2480,8 +2481,8 @@ fn begin_dictation(app: &AppHandle, state: &Arc<AppState>, mode: TriggerMode) ->
         let resolved = resolve_preferences(&inner.prefs, &inner.overrides, app_id.as_deref());
         (app_id, app_name, resolved)
     };
-    let speech = speech_ready(state, resolved.spoken_language);
     let (output_mode, task) = speech_task_for_prefs(&resolved);
+    let speech = speech_ready(state, resolved.spoken_language, task);
 
     let Some(speech_model) = speech else {
         let view = install_error_session(
@@ -2731,7 +2732,7 @@ fn stop_recording_and_transcribe_at(app: AppHandle, state: Arc<AppState>, releas
     state.pipeline_busy.store(true, Ordering::SeqCst);
     schedule_escape_reconcile(&app, &state);
 
-    let Some(model) = speech_ready(&state, language) else {
+    let Some(model) = speech_ready(&state, language, task) else {
         state.pipeline_busy.store(false, Ordering::SeqCst);
         fail_active_session(&app, &state, &id, generation, "missingSpeechModel", "The speech model is no longer available. Open Local models to reinstall it; the audio was not sent anywhere.".into(), NextAction::OpenModels, true, None);
         return;
@@ -2762,7 +2763,8 @@ fn stop_recording_and_transcribe_at(app: AppHandle, state: Arc<AppState>, releas
         let cancel_worker = cancel.clone();
         let result = tauri::async_runtime::spawn_blocking(move || {
             if let Err(e) = write_wav_16k(&wav_path, &buffer.samples, buffer.sample_rate) {
-                return (Err(WorkerError::InvalidOutput(e)), None, None, None);
+                let error = if buffer.samples.is_empty() { WorkerError::NoSpeech } else { WorkerError::TempFile(e) };
+                return (Err(error), None, None, None);
             }
             let _wav_guard = TempGuard::new(&wav_path);
             let wav_done_ms = release_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
@@ -2815,7 +2817,7 @@ fn stop_recording_and_transcribe_at(app: AppHandle, state: Arc<AppState>, releas
                 let (code, msg) = match &err {
                     WorkerError::Cancelled => return,
                     WorkerError::TimedOut => ("asrTimeout", "Local transcription timed out and was stopped. Try a shorter phrase.".to_string()),
-                    WorkerError::InvalidOutput(m) => ("noSpeech", format!("{m}. Hold {MAIN_SHORTCUT_DISPLAY} while you speak and release when done.")),
+                    WorkerError::NoSpeech => ("noSpeech", format!("{err}. Hold {MAIN_SHORTCUT_DISPLAY} while you speak and release when done.")),
                     other => ("asrFailed", format!("Local transcription failed: {other}. Nothing was sent anywhere; try again.")),
                 };
                 fail_active_session(&app_task, &state_task, &id_task, generation, code, msg, NextAction::RetryDictation, true, None);
@@ -2923,6 +2925,13 @@ fn handle_asr_success(
                 source_range: None,
             }]);
         }
+        if let Some(reason) = &output.needs_review {
+            render.add_review_warnings(vec![RenderWarning {
+                code: RenderWarningCode::IncompleteTranscript,
+                message: reason.clone(),
+                source_range: None,
+            }]);
+        }
         let render_ms = started.elapsed().as_millis() as u64;
         session.view.original_asr = Some(original);
         session.view.source_text = output.source_text.clone();
@@ -2942,10 +2951,10 @@ fn handle_asr_success(
         && rewrite_ready(&state).is_some()
         && discover_desktop_llama().is_some();
     // Matches PR #8 DeliveryPolicy.swift: garbled speech and Beta languages never auto-paste.
-    // The user must always see that their words were not translated.
-    let translation_failed = render.warnings.iter().any(|w| w.code == RenderWarningCode::TranslationFailed);
+    // The user must always see that their words were not translated, or that some are missing.
+    let dictation_problem = render.warnings.iter().any(|w| w.code.is_about_dictation());
     let rendered = render.status != RenderStatus::Failed && render.errors.is_empty();
-    let route = if translation_failed || (rendered && warnings_require_review(&render.warnings)) {
+    let route = if dictation_problem || (rendered && warnings_require_review(&render.warnings)) {
         DeliveryRoute::OpenReview { run_rewrite: false }
     } else {
         decide_delivery_route(
@@ -3596,8 +3605,7 @@ fn rerender_session(
     };
     session.view.preferences = Some(prefs);
     if let Some(previous) = session.view.render.take() {
-        let not_translated = previous.warnings.into_iter().filter(|w| w.code == RenderWarningCode::TranslationFailed);
-        render.add_review_warnings(not_translated.collect());
+        render.add_review_warnings(previous.warnings.into_iter().filter(|w| w.code.is_about_dictation()).collect());
     }
     session.view.render = Some(render);
     session.view.rewrite = None;
@@ -4103,6 +4111,7 @@ fn build_state(paths: HewnPaths) -> Result<Arc<AppState>, String> {
         }),
         recording: RecordingController::new(),
         speech_helper: WarmSpeechManager::with_temp_dir(HELPER_IDLE_TIMEOUT, tmp_dir),
+        helper_prepare_cancel: AtomicBool::new(false),
         gesture: Mutex::new(DictationGesture::default()),
         history_lock: Mutex::new(()),
         history_epoch: AtomicU64::new(0),
@@ -4378,8 +4387,9 @@ pub fn run() {
                     "quit" => {
                         let state = app.state::<Arc<AppState>>().inner().clone();
                         state.recording.cancel();
-                        // Shutdown waits for the running transcription, so stop that first.
+                        // Shutdown waits for the running transcription or loading model, so stop those first.
                         cancel_previous_session(&state);
+                        state.helper_prepare_cancel.store(true, Ordering::SeqCst);
                         state.speech_helper.shutdown();
                         app.exit(0);
                     }

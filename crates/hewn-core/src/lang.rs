@@ -206,7 +206,7 @@ impl SpokenLanguage {
     }
 
     /// Whisper cannot write 30 seconds of speech in these scripts in one pass, because they need
-    /// many tokens for each word.
+    /// many tokens for each word. Keep in step with writes_many_tokens in hewn-whisper-helper.cpp.
     pub fn fills_speech_windows(self) -> bool {
         use SpokenLanguage::*;
         matches!(self, Hi | Kn | Bn | Ta | Te | Ml | Mr | Gu | Pa | Ne)

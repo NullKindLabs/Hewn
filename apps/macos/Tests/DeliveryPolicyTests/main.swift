@@ -201,16 +201,18 @@ for mode in [OutputMode.plain, .translateToEnglish, .hinglish] {
 
 // MARK: - Speech that must be read before it is pasted
 
-expect(
-    decideDeliveryRoute(
-        wantsRewrite: false,
-        renderResult: makeRender(status: "failed", warnings: [translationFailedWarning("test")]),
-        outputMode: .plain
-    ) == .openReview(runRewrite: false),
-    "a failed translation opens Review even when rendering failed too"
-)
+for warning in [translationFailedWarning("test"), incompleteTranscriptWarning("test")] {
+    expect(
+        decideDeliveryRoute(
+            wantsRewrite: false,
+            renderResult: makeRender(status: "failed", warnings: [warning]),
+            outputMode: .plain
+        ) == .openReview(runRewrite: false),
+        "\(warning.code) opens Review even when rendering failed too"
+    )
+}
 
-for code in ["garbledTranscript", "experimentalLanguage", translationFailedWarning("test").code] {
+for code in ["garbledTranscript", "experimentalLanguage", "translationFailed", "incompleteTranscript"] {
     for mode in [OutputMode.plain, .translateToEnglish, .hinglish] {
         let doubtful = makeRender(
             status: "needsReview",

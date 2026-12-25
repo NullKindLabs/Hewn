@@ -9,7 +9,11 @@ enum DeliveryRoute: Equatable, Sendable {
 }
 
 /// Renderer warning codes that never allow an automatic paste.
-let mustReviewWarningCodes: Set<String> = ["garbledTranscript", "experimentalLanguage", "translationFailed"]
+let mustReviewWarningCodes = dictationWarningCodes.union(["garbledTranscript", "experimentalLanguage"])
+
+/// Warnings about the dictation, not the rendering. A new rendering must keep them, and even a
+/// failed one must open Review.
+let dictationWarningCodes: Set<String> = ["translationFailed", "incompleteTranscript"]
 
 /// The user asked for English but got their own words back. They must see that before it is used.
 func translationFailedWarning(_ reason: String) -> RenderWarning {
@@ -17,6 +21,11 @@ func translationFailedWarning(_ reason: String) -> RenderWarning {
         code: "translationFailed",
         message: "Afterquill could not translate this, so here is what you said. Reason: \(reason)."
     )
+}
+
+/// Some words are missing, or a weaker model had to write them.
+func incompleteTranscriptWarning(_ reason: String) -> RenderWarning {
+    RenderWarning(code: "incompleteTranscript", message: reason)
 }
 
 /// Whether Review may insert or copy its text now.
@@ -47,8 +56,8 @@ func decideDeliveryRoute(
     outputMode: OutputMode = .plain,
     reviewBeforeInsert: Bool = false
 ) -> DeliveryRoute {
-    // The user must always see that their words were not translated.
-    if renderResult.warnings.contains(where: { $0.code == "translationFailed" }) {
+    // The user must always see that their words were not translated, or that some are missing.
+    if renderResult.warnings.contains(where: { dictationWarningCodes.contains($0.code) }) {
         return .openReview(runRewrite: false)
     }
     if renderResult.status == "failed" || !renderResult.errors.isEmpty {

@@ -249,6 +249,7 @@ fn worker_error_kind(error: &WorkerError) -> &'static str {
         WorkerError::Failed { .. } => "failed",
         WorkerError::TempFile(_) => "temp_file",
         WorkerError::InvalidOutput(_) => "invalid_output",
+        WorkerError::NoSpeech => "no_speech",
     }
 }
 
@@ -656,7 +657,11 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
                 Some(value) => serde_json::from_value(value.clone()).map_err(|e| e.to_string())?,
                 None => SpokenLanguage::Auto,
             };
-            let Some(model) = speech_model_for(&handle.paths, language) else {
+            let task = match args.get("task") {
+                Some(value) => serde_json::from_value(value.clone()).map_err(|e| e.to_string())?,
+                None => SpeechTask::default(),
+            };
+            let Some(model) = speech_model_for(&handle.paths, language, task) else {
                 return Ok(json!({ "prepared": false, "worker": "cli", "reason": "no_model" }));
             };
             let Ok(model_path) = model.primary_path(&handle.paths) else {
@@ -687,15 +692,16 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
         }
 
         "release_speech_helper" => {
-            let released = handle.speech_helper.release();
-            Ok(json!({ "released": released }))
+            // In the background: a running transcription would block the caller, the UI thread.
+            handle.speech_helper.release_in_background();
+            Ok(json!({ "released": true }))
         }
 
         "transcribe_wav" => {
             let req: TranscribeArgs = serde_json::from_value(args).map_err(|e| e.to_string())?;
             let task = req.task.unwrap_or_default();
             handle.worker_cancel.store(false, Ordering::SeqCst);
-            let model = speech_model_for(&handle.paths, req.language)
+            let model = speech_model_for(&handle.paths, req.language, task)
                 .ok_or("No local speech model is installed. Download or import one in Local models.")?;
             ensure_translation_model(task, &model)?;
             let whisper_cli = handle
@@ -729,7 +735,7 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
             let req: TranslateArgs = serde_json::from_value(args).map_err(|e| e.to_string())?;
             handle.worker_cancel.store(false, Ordering::SeqCst);
             let llama_cli = handle.find_llama().ok_or_else(|| "Bundled llama-completion worker is missing".to_string())?;
-            let text = translate_locally(&handle.paths, &llama_cli, &req.text, req.source, req.target, &handle.worker_cancel)
+            let text = translate_locally(&handle.paths, &llama_cli, Some(&handle.speech_helper), &req.text, req.source, req.target, &handle.worker_cancel)
                 .map_err(|e| e.reason())?;
             Ok(json!({ "text": text }))
         }
@@ -869,7 +875,7 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
                 &handle.download_cancel,
             )
             .map_err(|e| e.to_string())?;
-            handle.speech_helper.release();
+            handle.speech_helper.release_in_background();
             Ok(json!({
                 "installed": installed,
                 "installedModels": list_installed(&handle.paths),
@@ -886,7 +892,7 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
                 other => return Err(format!("unsupported model kind: {other}")),
             }
             .map_err(|e| e.to_string())?;
-            handle.speech_helper.release();
+            handle.speech_helper.release_in_background();
             Ok(json!({
                 "installed": installed,
                 "installedModels": list_installed(&handle.paths),
@@ -905,7 +911,7 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
         "rollback_model" => {
             let model_id = args.get("modelId").and_then(Value::as_str).ok_or("missing modelId")?;
             let rolled = rollback_model(&handle.paths, model_id).map_err(|e| e.to_string())?;
-            handle.speech_helper.release();
+            handle.speech_helper.release_in_background();
             Ok(json!({
                 "rolledBack": rolled,
                 "installedModels": list_installed(&handle.paths),
@@ -915,7 +921,7 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
         "remove_model" => {
             let model_id = args.get("modelId").and_then(Value::as_str).ok_or("missing modelId")?;
             remove_model(&handle.paths, model_id).map_err(|e| e.to_string())?;
-            handle.speech_helper.release();
+            handle.speech_helper.release_in_background();
             Ok(json!({ "installedModels": list_installed(&handle.paths) }))
         }
 

@@ -162,6 +162,16 @@ pub enum RenderWarningCode {
     GarbledTranscript,
     /// English was asked for, but this is still the spoken language.
     TranslationFailed,
+    /// Some of the recording was not transcribed, or a weaker model had to do it.
+    IncompleteTranscript,
+}
+
+impl RenderWarningCode {
+    /// About the dictation, not the rendering: a new rendering must keep the warning, and even a
+    /// failed one must open Review.
+    pub fn is_about_dictation(self) -> bool {
+        matches!(self, RenderWarningCode::TranslationFailed | RenderWarningCode::IncompleteTranscript)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -495,9 +495,6 @@ final class AppState: ObservableObject {
         var next = appSettings
         next.warmSpeechHelper = enabled
         saveAppSettings(next)
-        if !enabled {
-            bridge?.releaseSpeechHelper()
-        }
     }
 
     func setLatencyDiagnostics(_ enabled: Bool) {
@@ -853,17 +850,17 @@ final class AppState: ObservableObject {
                 task: task
             )
             refreshIndicatorVisibility()
-            prepareSpeechHelperIfEnabled(language: resolved.spokenLanguage)
+            prepareSpeechHelperIfEnabled(language: resolved.spokenLanguage, task: task)
         } catch {
             activeSession = errorSession(error.localizedDescription)
             refreshIndicatorVisibility()
         }
     }
 
-    private func prepareSpeechHelperIfEnabled(language: SpokenLanguage) {
+    private func prepareSpeechHelperIfEnabled(language: SpokenLanguage, task: SpeechTask) {
         guard appSettings.warmSpeechHelper, let bridge else { return }
         Task.detached {
-            _ = try? bridge.prepareTranscription(language: language)
+            _ = try? bridge.prepareTranscription(language: language, task: task)
         }
     }
 
@@ -933,6 +930,9 @@ final class AppState: ObservableObject {
                         task: transcription.task ?? task,
                         speech: true
                     )
+                    if let reason = transcription.reviewReason {
+                        renderResult.warnings.insert(incompleteTranscriptWarning(reason), at: 0)
+                    }
                     if let reason = transcription.translationError {
                         renderResult.warnings.insert(translationFailedWarning(reason), at: 0)
                     }
@@ -1372,9 +1372,9 @@ final class AppState: ObservableObject {
                 task: task,
                 speech: session.triggerMode != "typed"
             )
-            let notTranslated = session.renderResult?.warnings.filter { $0.code == "translationFailed" } ?? []
+            let aboutDictation = session.renderResult?.warnings.filter { dictationWarningCodes.contains($0.code) } ?? []
             session.renderResult = result
-            session.renderResult?.warnings.insert(contentsOf: notTranslated, at: 0)
+            session.renderResult?.warnings.insert(contentsOf: aboutDictation, at: 0)
             session.rewriteReview = nil
             session.acceptedHunkIds = []
             activeSession = session

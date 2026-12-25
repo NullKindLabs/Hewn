@@ -213,8 +213,9 @@ final class HewnBridge: @unchecked Sendable {
         )
     }
 
-    func prepareTranscription(language: SpokenLanguage) throws -> HelperPrepareResponse {
-        try invoke("prepare_transcription", argsData: encodeJSON(["language": language]))
+    func prepareTranscription(language: SpokenLanguage, task: SpeechTask) throws -> HelperPrepareResponse {
+        struct Args: Encodable { let language: SpokenLanguage; let task: SpeechTask }
+        return try invoke("prepare_transcription", argsData: encodeJSON(Args(language: language, task: task)))
     }
 
     /// Translate text with the local translation model.

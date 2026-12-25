@@ -13,6 +13,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <string>
@@ -161,6 +162,41 @@ bool valid_language_code(const std::string & language) {
     });
 }
 
+// Keep in step with SpokenLanguage::fills_speech_windows in crates/hewn-core/src/lang.rs.
+bool writes_many_tokens(const std::string & language) {
+    static const char * const languages[] = {"hi", "kn", "bn", "ta", "te", "ml", "mr", "gu", "pa", "ne"};
+    return std::any_of(std::begin(languages), std::end(languages), [&](const char * l) { return language == l; });
+}
+
+// The tokens of the last segment.
+std::vector<whisper_token> last_tokens(whisper_state * state) {
+    std::vector<whisper_token> tokens;
+    const int segment = whisper_full_n_segments_from_state(state) - 1;
+    for (int i = 0; segment >= 0 && i < whisper_full_n_tokens_from_state(state, segment); ++i) {
+        tokens.push_back(whisper_full_get_token_id_from_state(state, segment, i));
+    }
+    return tokens;
+}
+
+// Whether Whisper stopped because its text was full, and not because the speech ended.
+bool is_cut_off(whisper_context * ctx, const std::vector<whisper_token> & tokens) {
+    return static_cast<int>(tokens.size()) >= whisper_n_text_ctx(ctx) / 2 - 8 && tokens.back() != whisper_token_eot(ctx);
+}
+
+// Whether the text ends with the same words three times. Short repeats, such as "no, no, no", are
+// real speech.
+bool ends_in_loop(whisper_context * ctx, std::vector<whisper_token> tokens) {
+    if (!tokens.empty() && tokens.back() == whisper_token_eot(ctx)) {
+        tokens.pop_back();
+    }
+    for (size_t length = 8; length * 3 <= tokens.size(); ++length) {
+        if (std::equal(tokens.end() - 2 * length, tokens.end(), tokens.end() - 3 * length)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 struct StateGuard {
     whisper_state * state = nullptr;
     ~StateGuard() {
@@ -302,6 +338,16 @@ int main() {
                 wparams.audio_ctx = 0;
                 wparams.suppress_blank = true;
                 wparams.suppress_nst = false;
+                if (writes_many_tokens(language)) {
+                    // Whisper takes a low variety of tokens for a repetition loop and starts again
+                    // at a higher temperature, which is slow and drops or invents words. In these
+                    // scripts every second token is the same one, so normal text is below the
+                    // default. ends_in_loop finds the longer loops that this lets through.
+                    wparams.entropy_thold = 1.8f;
+                    // A text that does not fit is no loop either. Stop just before the limit where
+                    // Whisper would try it five more times; Afterquill splits the audio instead.
+                    wparams.max_tokens = whisper_n_text_ctx(ctx) / 2 - 6;
+                }
 
                 auto started = std::chrono::steady_clock::now();
                 int rc = whisper_full_with_state(
@@ -323,6 +369,10 @@ int main() {
                     if (segment != nullptr) {
                         text += segment;
                     }
+                }
+                const std::vector<whisper_token> tokens = last_tokens(state_guard.state);
+                if (is_cut_off(ctx, tokens) || (writes_many_tokens(language) && ends_in_loop(ctx, tokens))) {
+                    text += "\xEF\xBF\xBD"; // U+FFFD. dictation.rs then tries shorter windows.
                 }
                 std::string detected_language;
                 if (language == "auto") {

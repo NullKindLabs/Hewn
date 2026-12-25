@@ -822,9 +822,9 @@ impl WarmSpeechManager {
                             let raw = reply.text.unwrap_or_default();
                             let text = clean_whisper_text(&raw);
                             if text.is_empty() {
-                                WorkerError::InvalidOutput(
-                                    "no speech was recognized; nothing was inserted".into(),
-                                )
+                                // The helper is healthy, so keep it for the next dictation.
+                                proc.last_used = Instant::now();
+                                return Err(WorkerError::NoSpeech);
                             } else {
                                 let detected = reply
                                     .detected_language
@@ -968,7 +968,8 @@ pub fn transcribe_speech(
     ) {
         Ok(output) => Ok(output),
         Err(WorkerError::Cancelled) => Err(WorkerError::Cancelled),
-        Err(error @ WorkerError::Isolation(_)) => Err(error),
+        // Another run would hear the same silence.
+        Err(error @ (WorkerError::Isolation(_) | WorkerError::NoSpeech)) => Err(error),
         Err(WorkerError::NotAvailable(_)) => {
             let _ = manager.release();
             if cancel.load(Ordering::SeqCst) {
@@ -1155,6 +1156,50 @@ mod tests {
             WorkerError::NotAvailable(_) | WorkerError::Isolation(_) | WorkerError::InvalidOutput(_)
         ));
         manager.shutdown();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn silence_keeps_the_helper_and_does_not_run_the_cli() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("hewn-helper-silence-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let model = dir.join("model.bin");
+        std::fs::write(&model, b"model").unwrap();
+        let script = dir.join("mock-helper");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+while IFS= read -r line; do
+  id=${line#*\"id\":}; id=${id%%[,\}]*}
+  case "$line" in
+    *'"type":"load"'*) echo "{\"type\":\"ready\",\"id\":$id,\"ok\":true,\"modelLoadMs\":1}" ;;
+    *) echo "{\"type\":\"result\",\"id\":$id,\"ok\":true,\"text\":\"[BLANK_AUDIO]\"}" ;;
+  esac
+done
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let manager = WarmSpeechManager::new(Duration::from_secs(10));
+        for _ in 0..2 {
+            let result = transcribe_speech(
+                Path::new("/nonexistent/whisper-cli"),
+                Some(&script),
+                Some(&manager),
+                "m",
+                &model,
+                &dir.join("a.wav"),
+                SpokenLanguage::Auto,
+                SpeechTask::Transcribe,
+                Duration::from_secs(10),
+                &AtomicBool::new(false),
+            );
+            assert_eq!(result.unwrap_err(), WorkerError::NoSpeech);
+            assert!(manager.has_process(), "silence must not stop the helper");
+        }
+        manager.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

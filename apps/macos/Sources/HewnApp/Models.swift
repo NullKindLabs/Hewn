@@ -503,6 +503,8 @@ struct TranscriptionResponse: Codable, Sendable {
     /// The transcript behind a translation made by the local translation model.
     var sourceText: String? = nil
     var translationError: String? = nil
+    /// Why the user must read `text` first, for example because some words are missing.
+    var reviewReason: String? = nil
 }
 
 struct HelperPrepareResponse: Codable, Sendable {

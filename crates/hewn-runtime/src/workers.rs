@@ -287,6 +287,8 @@ pub enum WorkerError {
     TempFile(String),
     #[error("local worker returned unusable output: {0}")]
     InvalidOutput(String),
+    #[error("no speech was recognized; nothing was inserted")]
+    NoSpeech,
 }
 
 impl WorkerError {
@@ -841,6 +843,10 @@ pub fn whisper_args(
     if task == SpeechTask::TranslateToEnglish {
         args.push("-tr".into());
     }
+    if language.fills_speech_windows() {
+        // The same as in hewn-whisper-helper.cpp: Whisper takes normal text for a repetition loop.
+        args.extend(["-et".into(), "1.8".into()]);
+    }
     args
 }
 
@@ -912,9 +918,7 @@ pub(crate) fn transcribe_wav_cli_with_task(
     let detected_language = parse_detected_language(&output.stderr);
     let text = clean_whisper_text(&output.stdout);
     if text.is_empty() {
-        return Err(WorkerError::InvalidOutput(
-            "no speech was recognized; nothing was inserted".into(),
-        ));
+        return Err(WorkerError::NoSpeech);
     }
     let timings = cli_timings_from_output(&output, fallback_from_helper);
     Ok(TranscriptionOutput {
@@ -1086,6 +1090,9 @@ mod tests {
         let auto_translated = whisper_args(model, wav, SpokenLanguage::Auto, SpeechTask::TranslateToEnglish, 4);
         assert_eq!(whisper_lang_for(&auto_translated), Some("auto"));
         assert_eq!(auto_translated.iter().filter(|a| a.as_str() == "-tr").count(), 1);
+
+        assert!(!fr.contains(&"-et".into()));
+        assert!(whisper_args(model, wav, SpokenLanguage::Kn, SpeechTask::Transcribe, 4).ends_with(&["-et".into(), "1.8".into()]));
 
         for language in SpokenLanguage::ALL {
             for (task, tr) in [(SpeechTask::Transcribe, 0), (SpeechTask::TranslateToEnglish, 1)] {
@@ -1429,7 +1436,8 @@ whisper_print_timings:       total time =    310.00 ms
         let failing = dir.join("failing-wrapper");
         std::fs::write(&failing, "#!/bin/sh\necho 'sandbox setup denied' >&2\nexit 71\n").unwrap();
         std::fs::set_permissions(&failing, std::fs::Permissions::from_mode(0o755)).unwrap();
-        match run_process_via_wrapper(&failing, WORKER_SANDBOX_PROFILE, true_bin, &no_args, Duration::from_secs(2), &cancel).unwrap_err() {
+        // Generous, because macOS checks each new script, one at a time, before it runs.
+        match run_process_via_wrapper(&failing, WORKER_SANDBOX_PROFILE, true_bin, &no_args, Duration::from_secs(20), &cancel).unwrap_err() {
             WorkerError::Failed { status, stderr } => {
                 assert!(status.contains("71") || status.contains("exit status"), "status: {status}");
                 assert!(stderr.contains("sandbox setup denied"), "stderr: {stderr}");
@@ -1453,7 +1461,7 @@ whisper_print_timings:       total time =    310.00 ms
             WORKER_SANDBOX_PROFILE,
             &dir.join("no-such-worker-program"),
             &no_args,
-            Duration::from_secs(2),
+            Duration::from_secs(20),
             &cancel,
         )
         .unwrap_err();

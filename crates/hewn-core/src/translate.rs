@@ -94,13 +94,14 @@ fn without_markers(text: &str) -> String {
 pub fn check_translation(raw: &str, target: SpokenLanguage) -> Result<String, TranslationError> {
     let unusable = || TranslationError::Unusable(target.display_name());
     let mut text = raw.trim();
-    if !text.is_empty() && !text.contains(END_OF_TEXT) {
-        return Err(TranslationError::CutOff);
+    if !text.is_empty() {
+        // Only at the end: the text itself can contain these words.
+        text = text.strip_suffix(END_OF_TEXT).ok_or(TranslationError::CutOff)?;
     }
     if let Some((_, answer)) = text.rsplit_once("<channel|>") {
         text = answer;
     }
-    for end in MARKERS.iter().chain(&[END_OF_TEXT]) {
+    for end in MARKERS {
         if let Some((before, _)) = text.split_once(end) {
             text = before;
         }
@@ -181,5 +182,7 @@ mod tests {
         assert!(check_translation("", En).is_err());
         // Half a sentence must never look like a finished translation.
         assert_eq!(check_translation("I won't be\n", En), Err(TranslationError::CutOff));
+        assert_eq!(check_translation("It prints [end of text] and then", En), Err(TranslationError::CutOff));
+        assert_eq!(ok("It prints [end of text] and stops.", En), "It prints [end of text] and stops.");
     }
 }

@@ -16,6 +16,7 @@ use crate::gguf::{inspect_gguf, validate_whisper_bin};
 use crate::paths::{safe_model_id, HewnPaths};
 use crate::store::{atomic_write, now_unix};
 use crate::temp::{unique_temp_path, TempGuard};
+use crate::workers::SpeechTask;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -239,13 +240,13 @@ pub fn is_large_speech_model(model: &InstalledModel) -> bool {
     model.id == LARGE_SPEECH_MODEL_ID && model.source == ModelSource::Curated
 }
 
-/// Speech model for one dictation: the large one, when installed, for languages that need it;
-/// otherwise the normal active model.
-pub fn speech_model_for(paths: &HewnPaths, language: SpokenLanguage) -> Option<InstalledModel> {
+/// Speech model for one dictation: the large one, when installed, for languages that need it and
+/// for English translation that the active model cannot do; otherwise the normal active model.
+pub fn speech_model_for(paths: &HewnPaths, language: SpokenLanguage, task: SpeechTask) -> Option<InstalledModel> {
     let mut models = list_installed(paths);
     // A damaged large model must not stop dictation that the standard one can do.
     models.retain(|m| !is_large_speech_model(m) || model_files_present(paths, m));
-    select_speech_model(&models, language)
+    select_speech_model(&models, language, task)
 }
 
 /// The model to use when the large one fails.
@@ -261,13 +262,16 @@ pub fn model_files_present(paths: &HewnPaths, model: &InstalledModel) -> bool {
         })
 }
 
-fn select_speech_model(models: &[InstalledModel], language: SpokenLanguage) -> Option<InstalledModel> {
-    if language.prefers_large_speech_model() {
+fn select_speech_model(models: &[InstalledModel], language: SpokenLanguage, task: SpeechTask) -> Option<InstalledModel> {
+    let active = select_active_model(models, ModelKind::Speech);
+    let cannot_translate =
+        task == SpeechTask::TranslateToEnglish && !active.as_ref().is_some_and(supports_english_translation);
+    if language.prefers_large_speech_model() || cannot_translate {
         if let Some(large) = models.iter().find(|m| is_large_speech_model(m)) {
             return Some(large.clone());
         }
     }
-    select_active_model(models, ModelKind::Speech)
+    active
 }
 
 /// Select the active model for a kind without letting user imports silently replace the
@@ -985,7 +989,7 @@ mod tests {
 
         // The optional large model never takes over, except for languages that need it.
         models.push(candidate(LARGE_SPEECH_MODEL_ID, "Whisper Large", ModelSource::Curated, ModelKind::Speech, 40));
-        let speech = |models: &[InstalledModel], language| select_speech_model(models, language).unwrap().id;
+        let speech = |models: &[InstalledModel], language| select_speech_model(models, language, SpeechTask::Transcribe).unwrap().id;
         for language in [SpokenLanguage::En, SpokenLanguage::Fr, SpokenLanguage::Ja, SpokenLanguage::Auto] {
             assert_eq!(speech(&models, language), "whisper-small-q5_1", "{language:?}");
         }
@@ -999,6 +1003,15 @@ mod tests {
         let with_import = [large_only[0].clone(), candidate("imported-x", "Mine", ModelSource::Imported, ModelKind::Speech, 1)];
         assert_eq!(speech(&with_import, SpokenLanguage::En), "imported-x");
         assert_eq!(speech(&with_import, SpokenLanguage::Kn), LARGE_SPEECH_MODEL_ID);
+        // An imported model cannot write English from other languages, so the large one does it.
+        let english = |models: &[InstalledModel], language| {
+            select_speech_model(models, language, SpeechTask::TranslateToEnglish).unwrap().id
+        };
+        for language in [SpokenLanguage::Fr, SpokenLanguage::Auto] {
+            assert_eq!(english(&with_import, language), LARGE_SPEECH_MODEL_ID, "{language:?}");
+            assert_eq!(english(&with_import[1..], language), "imported-x", "{language:?}");
+            assert_eq!(english(&models, language), "whisper-small-q5_1", "{language:?}");
+        }
         models.pop();
         assert_eq!(speech(&models, SpokenLanguage::Kn), "whisper-small-q5_1");
 
