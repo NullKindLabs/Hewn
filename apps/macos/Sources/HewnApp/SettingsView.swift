@@ -215,10 +215,8 @@ struct SettingsView: View {
             outputSection(spoken: spoken, mode: mode, ink: ink)
             VStack(alignment: .leading, spacing: 6) {
                 Toggle("Review before inserting", isOn: $reviewBeforeInsert)
-                if #available(macOS 26, *) {
-                    Text("Choose Translate draft in Review to write in another language using downloaded language packs.")
-                        .font(.callout).quietInk()
-                }
+                Text("Choose Translate draft in Review to write in another language.")
+                    .font(.callout).quietInk()
             }
             appOverridesSection
         }
@@ -247,34 +245,40 @@ struct SettingsView: View {
                 spacing: 2
             ) {
                 ForEach(SpokenLanguage.allCases) { language in
-                    LanguageCell(language: language, isSelected: language == spoken, ink: ink) {
+                    LanguageCell(
+                        language: language,
+                        isExperimental: language.isExperimental(withLargeModel: state.hasLargeSpeechModel),
+                        isSelected: language == spoken,
+                        ink: ink
+                    ) {
                         state.selectSpokenLanguage(language)
                     }
                 }
             }
 
-            if let note = languageNote(spoken: spoken, mode: mode) {
-                Text(note)
-                    .font(.system(size: 12))
-                    .quietInk()
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 4)
+            if spoken == .auto {
+                languageNote("Auto detects the language from your voice. If it guesses wrong, choose the language yourself. Results in an experimental language open in Review first.")
+            } else if let guidance = languageGuidance(
+                spoken: spoken,
+                mode: mode,
+                hasLargeSpeech: state.hasLargeSpeechModel,
+                hasTranslator: state.hasTranslationModel
+            ) {
+                languageNote(guidance.note)
+                if guidance.needsModel {
+                    Button("Open Local models") { state.settingsTab = .models }
+                        .controlSize(.small)
+                }
             }
         }
     }
 
-    private func languageNote(spoken: SpokenLanguage, mode: OutputMode) -> String? {
-        switch spoken {
-        case .auto:
-            return "Auto detects the language from your voice. If it guesses wrong, choose the language yourself. Results in an experimental language open in Review first."
-        case .kn, .bn, .te:
-            return "\(spoken.displayName) is experimental. The current speech model got it wrong in our tests, in both \(spoken.displayName) and English. Results always open in Review and are never pasted for you."
-        case .ta where mode == .translateToEnglish:
-            return "Tamil text works, but English translated from Tamil was often wrong in our tests. Translations open in Review first."
-        default:
-            guard spoken.isExperimental else { return nil }
-            return "\(spoken.displayName) is experimental and has not been tested yet. Results always open in Review and are never pasted for you."
-        }
+    private func languageNote(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 12))
+            .quietInk()
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, 4)
     }
 
     private func outputSection(spoken: SpokenLanguage, mode: OutputMode, ink: Color) -> some View {
@@ -295,7 +299,7 @@ struct SettingsView: View {
                 OutputChoiceRow(
                     title: "Translate to English",
                     detail: spoken != .en
-                        ? "Writes the meaning in English. The original wording is not kept. Dictation translates only to English."
+                        ? "Writes the meaning in English. For other languages, use Translate draft in Review."
                         : "You already speak English, so there is nothing to translate.",
                     isSelected: mode == .translateToEnglish,
                     ink: ink
@@ -365,7 +369,7 @@ struct SettingsView: View {
                     Picker("Speak", selection: $newOverrideLang) {
                         Text("Inherit").tag(SpokenLanguage?.none)
                         ForEach(SpokenLanguage.allCases) { language in
-                            Text(language.pickerLabel).tag(SpokenLanguage?.some(language))
+                            Text(language.pickerLabel(withLargeModel: state.hasLargeSpeechModel)).tag(SpokenLanguage?.some(language))
                         }
                     }
                     .frame(maxWidth: 190)
@@ -435,9 +439,10 @@ struct SettingsView: View {
                         installed: state.installedModels.first(where: { $0.id == entry.id }),
                         progress: state.activeDownloads[entry.id],
                         busy: state.isBusyModelOp,
+                        workerAvailable: entry.kind == "speech" ? state.workerStatus.whisperAvailable : state.workerStatus.llamaAvailable,
                         onDownload: { state.downloadModel(entry.id) },
                         onCancel: { state.cancelDownload() },
-                        onImport: { state.importModelPrompt(kind: entry.kind) },
+                        onImport: entry.isDefault == true ? { state.importModelPrompt(kind: entry.kind) } : nil,
                         onVerify: { state.verifyModel(entry.id) },
                         onRollback: { state.rollbackModel(entry.id) },
                         onRemove: { state.removeModel(entry.id) }
@@ -690,6 +695,7 @@ struct SettingsView: View {
 /// One entry in the language index. Selection thickens the rule beneath it, like an ink stroke.
 private struct LanguageCell: View {
     let language: SpokenLanguage
+    let isExperimental: Bool
     let isSelected: Bool
     let ink: Color
     let action: () -> Void
@@ -728,7 +734,7 @@ private struct LanguageCell: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(language.displayName)
                     .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
-                Text(language.isExperimental ? "\(nativeName) · Beta" : nativeName)
+                Text(isExperimental ? "\(nativeName) · Beta" : nativeName)
                     .font(.system(size: 11.5))
                     .quietInk()
             }
@@ -742,7 +748,8 @@ private struct LanguageCell: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(language == .auto ? "Auto, detect the language for me" : language.pickerLabel)
+        .accessibilityLabel(language == .auto ? "Auto, detect the language for me"
+            : isExperimental ? "\(language.displayName) (experimental)" : language.displayName)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
@@ -785,12 +792,20 @@ struct ModelCardView: View {
     let installed: InstalledModel?
     let progress: DownloadProgressEvent?
     let busy: Bool
+    let workerAvailable: Bool
     let onDownload: () -> Void
     let onCancel: () -> Void
-    let onImport: () -> Void
+    /// Nil for optional models, which only come from the signed catalog.
+    let onImport: (() -> Void)?
     let onVerify: () -> Void
     let onRollback: () -> Void
     let onRemove: () -> Void
+
+    private var isRequired: Bool { entry.kind == "speech" && entry.isDefault == true }
+    private var badge: (text: String, tone: StatusBadge.Tone) {
+        guard installed != nil else { return isRequired ? ("Required", .warn) : ("Optional", .neutral) }
+        return workerAvailable ? ("Offline ready", .ok) : ("Worker missing", .warn)
+    }
 
     var body: some View {
         GlassCard {
@@ -801,11 +816,11 @@ struct ModelCardView: View {
                             Text(entry.displayName)
                                 .font(.system(size: 14.5, weight: .semibold))
                             StatusBadge(
-                                text: installed != nil ? "Offline ready" : (entry.kind == "speech" ? "Required" : "Optional"),
-                                tone: installed != nil ? .ok : (entry.kind == "speech" ? .warn : .neutral)
+                                text: badge.text,
+                                tone: badge.tone
                             )
                         }
-                        Text("\(formatBytes(entry.downloadSizeBytes)) · \(entry.licenseName) · v\(entry.modelVersion)")
+                        Text("\(formatBytes(entry.downloadSizeBytes)) · \(entry.licenseName) · \(entry.modelVersion)")
                             .font(.system(size: 12))
                             .quietInk()
                     }
@@ -838,9 +853,11 @@ struct ModelCardView: View {
                             HewnPrimaryButton("Download", action: onDownload)
                                 .controlSize(.small)
                                 .disabled(busy)
-                            Button("Import local file…", action: onImport)
-                                .controlSize(.small)
-                                .disabled(busy)
+                            if let onImport {
+                                Button("Import local file…", action: onImport)
+                                    .controlSize(.small)
+                                    .disabled(busy)
+                            }
                         } else {
                             Button("Verify", action: onVerify).controlSize(.small).disabled(busy)
                             Button("Rollback", action: onRollback).controlSize(.small).disabled(busy)

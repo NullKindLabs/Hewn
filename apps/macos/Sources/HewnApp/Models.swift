@@ -35,8 +35,16 @@ enum SpokenLanguage: String, Codable, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// Picker label. Says up front which languages the current speech model struggles with.
-    var pickerLabel: String { isExperimental ? "\(displayName) (experimental)" : displayName }
+    /// The large speech model fixes Kannada, but not the other experimental languages.
+    /// Mirrors `SpokenLanguage::large_speech_is_reliable` in hewn-core.
+    func isExperimental(withLargeModel large: Bool) -> Bool {
+        isExperimental && !(large && self == .kn)
+    }
+
+    /// Picker label. Says up front which languages the installed speech model struggles with.
+    func pickerLabel(withLargeModel large: Bool) -> String {
+        isExperimental(withLargeModel: large) ? "\(displayName) (experimental)" : displayName
+    }
 
     var id: String { rawValue }
 
@@ -67,6 +75,62 @@ enum SpokenLanguage: String, Codable, CaseIterable, Identifiable, Sendable {
         case .ru: return "Russian"
         }
     }
+}
+
+/// Curated models with a special role. Mirrors hewn-runtime `models.rs`.
+let defaultSpeechModelId = "whisper-small-q5_1"
+let largeSpeechModelId = "whisper-large-v3-q5_0"
+
+/// What to expect from one language with the installed models, and the model that would help.
+struct LanguageGuidance: Equatable, Sendable {
+    var note: String
+    var needsModel: Bool = false
+}
+
+func languageGuidance(
+    spoken: SpokenLanguage,
+    mode: OutputMode,
+    hasLargeSpeech: Bool,
+    hasTranslator: Bool
+) -> LanguageGuidance? {
+    let name = spoken.displayName
+    let toEnglish = mode == .translateToEnglish
+    if spoken == .hi {
+        guard !hasLargeSpeech else { return nil }
+        return LanguageGuidance(
+            note: toEnglish
+                ? "The standard speech model got about half of our Hindi to English tests wrong, so results open in Review. The large one got most of them right."
+                : "The standard speech model makes many Hindi spelling mistakes. The large one makes far fewer.",
+            needsModel: true
+        )
+    }
+    guard spoken.isExperimental || (toEnglish && spoken == .ta) else { return nil }
+    if spoken == .kn && toEnglish && !hasLargeSpeech {
+        return LanguageGuidance(note: "Kannada to English needs two optional models: the large speech model and the local translation model. Until you add them the English is usually wrong, so results open in Review.", needsModel: true)
+    }
+    if spoken == .kn && !hasLargeSpeech {
+        return LanguageGuidance(note: "The standard speech model gets Kannada wrong. The large one writes it well. Until you add it, results open in Review and are never pasted for you.", needsModel: true)
+    }
+    if spoken == .ta && !hasLargeSpeech {
+        return LanguageGuidance(note: "English made directly from Tamil speech can be wrong, so it opens in Review. The large speech model makes fewer mistakes.", needsModel: true)
+    }
+    if !hasLargeSpeech {
+        let quality = spoken == .bn || spoken == .te ? "the standard speech model is often wrong" : "we have not tested it"
+        return LanguageGuidance(note: "\(name) is experimental, and \(quality). The large speech model can do better. Results always open in Review and are never pasted for you.", needsModel: true)
+    }
+    if toEnglish && [.ta, .te, .bn].contains(spoken) {
+        return LanguageGuidance(note: "English made from \(name) speech is often wrong, even with the large speech model. It always opens in Review, so read it before you use it.")
+    }
+    if toEnglish && !hasTranslator {
+        return LanguageGuidance(note: "English made directly from \(name) speech can be wrong. With the local translation model, Afterquill writes your \(name) down first and then translates it. Translations open in Review.", needsModel: true)
+    }
+    if toEnglish {
+        return LanguageGuidance(note: "Afterquill writes your \(name) down first, then translates it on this Mac. Numbers and small words can still come out wrong, so the English opens in Review.")
+    }
+    if spoken == .kn {
+        return LanguageGuidance(note: "Kannada uses the large speech model. Expect a few small spelling mistakes.")
+    }
+    return LanguageGuidance(note: "\(name) is experimental, even with the large speech model. Results always open in Review and are never pasted for you.")
 }
 
 enum ScriptPreference: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -334,6 +398,7 @@ struct ModelEntry: Codable, Equatable, Identifiable, Sendable {
     var downloadSizeBytes: UInt64
     var description: String?
     var statusNote: String?
+    var isDefault: Bool?
     var contextTokens: Int?
     var files: [ModelFileInfo]?
 
@@ -435,8 +500,14 @@ struct TranscriptionResponse: Codable, Sendable {
     var detectedLanguage: String?
     var elapsedMs: UInt64
     var modelId: String
+    /// What `text` really is. A translation that failed comes back as a transcription.
     var task: SpeechTask? = nil
     var timings: TranscriptionTimings? = nil
+    /// The transcript behind a translation made by the local translation model.
+    var sourceText: String? = nil
+    var translationError: String? = nil
+    /// Why the user must read `text` first, for example because some words are missing.
+    var reviewReason: String? = nil
 }
 
 struct HelperPrepareResponse: Codable, Sendable {
@@ -558,6 +629,8 @@ struct ActiveSession: Equatable, Sendable {
     var receipt: DeliveryReceipt?
     var errorMessage: String?
     var task: SpeechTask? = nil
+    /// Speech model that wrote the transcript.
+    var modelId: String? = nil
 }
 
 // MARK: - Output mode resolution

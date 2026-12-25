@@ -1,8 +1,30 @@
 # Afterquill verification record
 
-> **Product name:** the app is now **Afterquill** with the approved quill-A mark. Stable internal identifiers, crate names, bundle ID `dev.nullkind.hewn`, local data folder, stored preferences/history/models are preserved; the repository path is now `NullKindLabs/afterquill` (old `NullKindLabs/Hewn` links redirect). Older entries below are historical pre-Afterquill records from macOS runs and are clearly separated from the current Linux authoring-host verification; they do not validate the new features in this branch.
+> **Product name:** the app is now **Afterquill** with the approved quill-A mark. Stable internal identifiers, crate names, bundle ID `dev.nullkind.hewn`, local data folder, stored preferences/history/models are preserved; the repository path is now `NullKindLabs/afterquill` (old `NullKindLabs/Hewn` links redirect). Older entries below are historical pre-Afterquill records from macOS runs and do not validate newer features.
 
-## Current pass — Afterquill preview implementation (Linux authoring host)
+## Kannada, translation and long dictations (25 December 2026)
+
+**Passed in CI** (CI run on commit `42cf142`, 25 December 2026; run 51782459775):
+
+| Check | macOS | Windows | Linux |
+| --- | --- | --- | --- |
+| Rust: core | 102 | 102 | 102 |
+| Rust: app bridge | 16 | 11 | 12 |
+| Rust: runtime, with network isolation | 63, 1 ignored | 57 | 59 |
+| Tauri app library | not run | 12 | 17 |
+| Native Swift tests | 387 | n/a | n/a |
+| Contrast checks | not run | 62 of 62 | 62 of 62 |
+| Build | Swift app | NSIS installer | AppImage and `.deb` |
+
+The commits from `57a6cb1` on came after this run and need their own. `57a6cb1` adds the fallback to the standard speech model, the cuts in long recordings and the report of a cut-off translation.
+
+**Checked by hand on an Apple M4 Pro:** Whisper Large and Gemma 4, with synthetic voices. Results are in [`verification/language-benchmark.md`](verification/language-benchmark.md).
+
+**Not tested:** real speakers, a real microphone, the two optional models on Windows or Linux, an 8 GB Mac, macOS before 26, and installing the Windows and Linux packages on real computers.
+
+## Earlier pass: Afterquill preview implementation (Linux authoring host)
+
+This section describes an older state of the code. The test counts and gaps below are from that pass.
 
 **Scope implemented on `feat/quiet-dictation-accents`:** persisted Graphite/Petrol/Purple accent picker independent of Light/Dark using approved prototype colors on primary buttons and the held indicator; replacement of the large overlay HUD with the 64 × 26 pt bottom-centered click-through non-activating voice-responsive indicator (Canvas, fast-attack/slower-decay RMS, current center + ~75 ms delayed shoulders, static Shape under Reduce Motion, no text/spinner/check/cross/result window, synchronous hide, no automatic dictation toasts); single-Option hold plus double-tap hands-free gesture state machine with deterministic timing tests, first-tap discard, no gap capture, clean-tap finish, Esc cancel, chord/other-input/restart/chord/interrupt/capture-loss/120 s limit handling, click-mode preservation and menu-bar recording presentation; dedicated opt-in local dictation History with search, date grouping, expand/read, copy, individual delete, confirmed clear-all, off/empty states, seven-day retention for new opt-ins and Keep-all preservation for legacy opted-in users, once-only recording across paste/clipboard/hands-free/approved Review, and no cancelled sessions; opt-in numeric-only local latency diagnostics and a paired CLI/helper benchmark harness; optional experimental warm speech helper built from the pinned whisper.cpp source, enabled by default, sandboxed/fail-closed, with fresh per-request state, invalidation and one-time CLI fallback; and the Afterquill rename with approved icon/mark assets, generated native ICNS/ICO/PNG icon set, favicon, menu-bar template and desktop visible branding.
 

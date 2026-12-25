@@ -4,11 +4,10 @@
 
 use hewn_core::packs::{verify_catalog_envelope, CatalogError, VerifiedCatalog};
 
-/// Development catalog key id. Production releases should rotate this and keep the secret in
-/// protected release CI, never in the app or repository.
-pub const CATALOG_KEY_ID: &str = "hewn-dev-2026";
-/// Hex-encoded Ed25519 public key for the embedded catalog (dev key; see catalog/README.md).
-pub const CATALOG_PUBLIC_KEY_HEX: &str = "0eb3dad8a4274eab6350b6b92246505b22d6c19dac3b6ab223d2650c25384314";
+/// Catalog key id. The secret key is kept by the maintainers, never in the app or repository.
+pub const CATALOG_KEY_ID: &str = "afterquill-2026";
+/// Hex-encoded Ed25519 public key for the embedded catalog (see catalog/README.md).
+pub const CATALOG_PUBLIC_KEY_HEX: &str = "cc5972a6d7aa074cd4a09c0fbad6dd763793e272bfc55257e241b97412aca0b9";
 /// Signed catalog envelope shipped with the app.
 pub const EMBEDDED_CATALOG_JSON: &str = include_str!("../../../catalog/catalog.json");
 

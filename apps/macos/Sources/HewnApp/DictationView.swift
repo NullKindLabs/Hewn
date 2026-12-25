@@ -101,6 +101,13 @@ struct DictationView: View {
                 .controlSize(.large)
                 .disabled(isWriting)
                 .fixedSize()
+                // Esc needs a permission that some people do not give, and the large speech
+                // model can take minutes on a slow Mac.
+                if state.activeSession?.stage == .transcribing {
+                    Button("Cancel") { state.cancelActiveDictation() }
+                        .controlSize(.large)
+                        .fixedSize()
+                }
             }
             Text(guidance)
                 .font(.system(size: 13))
@@ -236,7 +243,7 @@ struct DictationView: View {
                         Text(SpokenLanguage.auto.displayName).tag(SpokenLanguage.auto)
                         Divider()
                         ForEach(SpokenLanguage.allCases.filter { $0 != .auto }) { language in
-                            Text(language.pickerLabel).tag(language)
+                            Text(language.pickerLabel(withLargeModel: state.hasLargeSpeechModel)).tag(language)
                         }
                     }
                     .pickerStyle(.menu)

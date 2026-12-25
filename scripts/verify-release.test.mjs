@@ -97,3 +97,15 @@ test("malformed checksum lines and empty assets are rejected", async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("release notes only expand the version and the checksums", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const notes = /<<EOF\n([\s\S]*?)\n\s*EOF\n/.exec(workflow)?.[1];
+  assert.ok(notes?.includes("### Highlights"));
+  // The heredoc is unquoted: any other backtick or dollar sign would run in the publish job.
+  const rest = notes
+    .replace(/\\[\\`$]/g, "")
+    .replaceAll("${VERSION}", "")
+    .replace("$(cat release/SHA256SUMS.txt)", "");
+  assert.deepEqual(rest.split("\n").filter((line) => /[`$]/.test(line)), []);
+});

@@ -289,7 +289,7 @@ fn cmd_catalog(p: &Parsed) -> i32 {
                 "keyId": key_id,
                 "publicKeyHex": public,
                 "secretKeyHex": secret,
-                "warning": "Development catalog signing key. Never ship this file or reuse it for production releases."
+                "warning": "Afterquill catalog signing key. Never commit, share or ship this file."
             });
             let path = PathBuf::from(out);
             if let Some(parent) = path.parent() {

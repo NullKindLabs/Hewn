@@ -159,6 +159,7 @@ final class HewnBridge: @unchecked Sendable {
         knScript: ScriptPreference? = nil,
         detectedLanguage: String? = nil,
         modelId: String? = nil,
+        textTranslated: Bool = false,
         preferences: ResolvedPreferences? = nil,
         task: SpeechTask? = nil,
         speech: Bool = false
@@ -171,6 +172,7 @@ final class HewnBridge: @unchecked Sendable {
             let knScript: ScriptPreference?
             let detectedLanguage: String?
             let modelId: String?
+            let textTranslated: Bool
             let preferences: ResolvedPreferences?
             let task: SpeechTask?
             let speech: Bool
@@ -186,6 +188,7 @@ final class HewnBridge: @unchecked Sendable {
                     knScript: knScript,
                     detectedLanguage: detectedLanguage,
                     modelId: modelId,
+                    textTranslated: textTranslated,
                     preferences: preferences,
                     task: task,
                     speech: speech
@@ -210,8 +213,17 @@ final class HewnBridge: @unchecked Sendable {
         )
     }
 
-    func prepareTranscription() throws -> HelperPrepareResponse {
-        try invoke("prepare_transcription")
+    func prepareTranscription(language: SpokenLanguage, task: SpeechTask) throws -> HelperPrepareResponse {
+        struct Args: Encodable { let language: SpokenLanguage; let task: SpeechTask }
+        return try invoke("prepare_transcription", argsData: encodeJSON(Args(language: language, task: task)))
+    }
+
+    /// Translate text with the local translation model.
+    func translateText(_ text: String, source: SpokenLanguage, target: SpokenLanguage) throws -> String {
+        struct Args: Encodable { let text: String; let source: SpokenLanguage; let target: SpokenLanguage }
+        struct Out: Decodable { let text: String }
+        let out: Out = try invoke("translate_text", argsData: encodeJSON(Args(text: text, source: source, target: target)))
+        return out.text
     }
 
     func releaseSpeechHelper() {

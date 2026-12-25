@@ -21,16 +21,17 @@ use hewn_core::prefs::{
     resolve_preferences, AppOverride, AppSettings, GlobalPreferences, ResolvedPreferences,
 };
 use hewn_core::render::{
-    baseline_mappings, render_transcript, speech_quality_warnings, LexiconVersions, PackVersions, RecognitionMetadata,
-    RenderInput, RenderResult, RenderStatus,
+    baseline_mappings, render_transcript, speech_quality_warnings, LexiconVersions, PackVersions,
+    RecognitionMetadata, RenderInput, RenderResult, RenderStatus,
 };
 use hewn_core::rewrite::{build_rewrite_prompt, PromptTemplate, REWRITE_DEADLINE_MS};
 use hewn_runtime::catalog::embedded_catalog;
+use hewn_runtime::dictation::{speech_path, transcribe_dictation, translate_locally, DictationWorkers};
 use hewn_runtime::download::{fetch_catalog_model, DownloadProgress, DownloadService};
 use hewn_runtime::models::{
     active_model_for, check_entry_compatibility, import_rewrite_model, import_speech_model,
-    list_installed, remove_model, rollback_model, supports_english_translation, verify_model,
-    InstalledModel, ENGLISH_TRANSLATION_MODEL_ID,
+    list_installed, remove_model, rollback_model, speech_model_for,
+    supports_english_translation, verify_model, InstalledModel, ENGLISH_TRANSLATION_MODEL_ID,
 };
 use hewn_runtime::paths::HewnPaths;
 use hewn_runtime::store::{
@@ -40,12 +41,12 @@ use hewn_runtime::store::{
     save_preferences, set_app_override,
 };
 use hewn_runtime::speech_helper::{
-    transcribe_speech, WarmSpeechManager, HELPER_BIN, HELPER_IDLE_TIMEOUT, HELPER_PREPARE_TIMEOUT,
+    WarmSpeechManager, HELPER_BIN, HELPER_IDLE_TIMEOUT, HELPER_PREPARE_TIMEOUT,
 };
 use hewn_runtime::temp::cleanup_stale_files;
 use hewn_runtime::workers::{
-    rewrite_with_llama, SpeechTask, WorkerError, WorkerStatus, LLAMA_BIN, LLAMA_FALLBACK_BIN,
-    WHISPER_BIN,
+    rewrite_with_llama, SpeechTask, WorkerError,
+    WorkerStatus, LLAMA_BIN, LLAMA_FALLBACK_BIN, WHISPER_BIN,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -74,6 +75,11 @@ struct RenderArgs {
     /// previews leave this off.
     #[serde(default)]
     speech: bool,
+    /// Model that transcribed `text`, and whether the local translation model then translated it.
+    #[serde(default)]
+    model_id: Option<String>,
+    #[serde(default)]
+    text_translated: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -154,7 +160,7 @@ fn prepare_render_preferences(
 fn ensure_translation_model(task: SpeechTask, model: &InstalledModel) -> Result<(), String> {
     if task == SpeechTask::TranslateToEnglish && !supports_english_translation(model) {
         return Err(format!(
-            "Translate to English is only supported with the curated {ENGLISH_TRANSLATION_MODEL_ID} speech model; installed model {} is transcription-only. Install {ENGLISH_TRANSLATION_MODEL_ID} in Local models or choose Plain transcription.",
+            "Translate to English needs a Whisper model from the Afterquill catalog; the installed model {} can only transcribe. Install {ENGLISH_TRANSLATION_MODEL_ID} in Local models or choose Plain transcription.",
             model.id
         ));
     }
@@ -243,6 +249,7 @@ fn worker_error_kind(error: &WorkerError) -> &'static str {
         WorkerError::Failed { .. } => "failed",
         WorkerError::TempFile(_) => "temp_file",
         WorkerError::InvalidOutput(_) => "invalid_output",
+        WorkerError::NoSpeech => "no_speech",
     }
 }
 
@@ -269,6 +276,10 @@ impl HewnHandle {
         } else {
             None
         }
+    }
+
+    fn find_llama(&self) -> Option<PathBuf> {
+        self.find_worker(LLAMA_BIN).or_else(|| self.find_worker(LLAMA_FALLBACK_BIN))
     }
 
     fn worker_status(&self) -> WorkerStatus {
@@ -448,7 +459,7 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
                 save_app_settings(&handle.paths, &settings).map_err(|e| e.to_string())?;
             }
             if !settings.warm_speech_helper {
-                handle.speech_helper.release();
+                handle.speech_helper.release_in_background();
             }
             Ok(serde_json::to_value(settings).map_err(|e| e.to_string())?)
         }
@@ -612,11 +623,12 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
             let glossary = load_glossary(&handle.paths).unwrap_or_default();
             let terms: Vec<String> = glossary.entries.into_iter().map(|e| e.term).collect();
             let speech_warnings = if req.speech {
+                let path = speech_path(task, req.model_id.as_deref().unwrap_or_default(), req.text_translated);
                 speech_quality_warnings(
                     &req.text,
                     prefs.spoken_language,
                     req.detected_language.as_deref(),
-                    task == SpeechTask::TranslateToEnglish,
+                    path,
                 )
             } else {
                 Vec::new()
@@ -641,7 +653,15 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
             let Some(helper_bin) = handle.find_worker(HELPER_BIN) else {
                 return Ok(json!({ "prepared": false, "worker": "cli", "reason": "unavailable" }));
             };
-            let Some(model) = active_model_for(&handle.paths, ModelKind::Speech) else {
+            let language = match args.get("language") {
+                Some(value) => serde_json::from_value(value.clone()).map_err(|e| e.to_string())?,
+                None => SpokenLanguage::Auto,
+            };
+            let task = match args.get("task") {
+                Some(value) => serde_json::from_value(value.clone()).map_err(|e| e.to_string())?,
+                None => SpeechTask::default(),
+            };
+            let Some(model) = speech_model_for(&handle.paths, language, task) else {
                 return Ok(json!({ "prepared": false, "worker": "cli", "reason": "no_model" }));
             };
             let Ok(model_path) = model.primary_path(&handle.paths) else {
@@ -672,54 +692,52 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
         }
 
         "release_speech_helper" => {
-            let released = handle.speech_helper.release();
-            Ok(json!({ "released": released }))
+            // In the background: a running transcription would block the caller, the UI thread.
+            handle.speech_helper.release_in_background();
+            Ok(json!({ "released": true }))
         }
 
         "transcribe_wav" => {
             let req: TranscribeArgs = serde_json::from_value(args).map_err(|e| e.to_string())?;
             let task = req.task.unwrap_or_default();
+            handle.worker_cancel.store(false, Ordering::SeqCst);
+            let model = speech_model_for(&handle.paths, req.language, task)
+                .ok_or("No local speech model is installed. Download or import one in Local models.")?;
+            ensure_translation_model(task, &model)?;
             let whisper_cli = handle
                 .find_worker(WHISPER_BIN)
                 .ok_or_else(|| "Bundled whisper-cli worker is missing".to_string())?;
-            let model = active_model_for(&handle.paths, ModelKind::Speech)
-                .ok_or_else(|| "No local speech model is installed. Download or import one in Local models.".to_string())?;
-            ensure_translation_model(task, &model)?;
-            let model_path = model.primary_path(&handle.paths).map_err(|e| e.to_string())?;
-            let settings = load_app_settings(&handle.paths).unwrap_or_default();
-            let helper_bin = if settings.warm_speech_helper {
-                handle.find_worker(HELPER_BIN)
-            } else {
-                None
+            let warm = load_app_settings(&handle.paths).unwrap_or_default().warm_speech_helper;
+            let workers = DictationWorkers {
+                paths: &handle.paths,
+                whisper_cli,
+                helper: warm
+                    .then(|| handle.find_worker(HELPER_BIN))
+                    .flatten()
+                    .map(|bin| (bin, &handle.speech_helper)),
+                llama_cli: handle.find_llama(),
+                timeout: Duration::from_secs(TRANSCRIBE_TIMEOUT_SECS),
+                cancel: &handle.worker_cancel,
             };
+            let result = transcribe_dictation(&workers, model, Path::new(&req.wav_path), req.language, task)
+                .map_err(|e| e.to_string())?;
+            Ok(serde_json::to_value(result).map_err(|e| e.to_string())?)
+        }
 
+        "translate_text" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct TranslateArgs {
+                text: String,
+                source: SpokenLanguage,
+                target: SpokenLanguage,
+            }
+            let req: TranslateArgs = serde_json::from_value(args).map_err(|e| e.to_string())?;
             handle.worker_cancel.store(false, Ordering::SeqCst);
-            let output = transcribe_speech(
-                &whisper_cli,
-                helper_bin.as_deref(),
-                if helper_bin.is_some() {
-                    Some(&handle.speech_helper)
-                } else {
-                    None
-                },
-                &model.id,
-                &model_path,
-                Path::new(&req.wav_path),
-                req.language,
-                task,
-                Duration::from_secs(TRANSCRIBE_TIMEOUT_SECS),
-                &handle.worker_cancel,
-            )
-            .map_err(|e| e.to_string())?;
-
-            Ok(json!({
-                "text": output.text,
-                "detectedLanguage": output.detected_language,
-                "elapsedMs": output.elapsed_ms,
-                "modelId": model.id,
-                "task": task,
-                "timings": output.timings,
-            }))
+            let llama_cli = handle.find_llama().ok_or_else(|| "Bundled llama-completion worker is missing".to_string())?;
+            let text = translate_locally(&handle.paths, &llama_cli, Some(&handle.speech_helper), &req.text, req.source, req.target, &handle.worker_cancel)
+                .map_err(|e| e.reason())?;
+            Ok(json!({ "text": text }))
         }
 
         "rewrite_text" => {
@@ -857,7 +875,7 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
                 &handle.download_cancel,
             )
             .map_err(|e| e.to_string())?;
-            handle.speech_helper.release();
+            handle.speech_helper.release_in_background();
             Ok(json!({
                 "installed": installed,
                 "installedModels": list_installed(&handle.paths),
@@ -874,7 +892,7 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
                 other => return Err(format!("unsupported model kind: {other}")),
             }
             .map_err(|e| e.to_string())?;
-            handle.speech_helper.release();
+            handle.speech_helper.release_in_background();
             Ok(json!({
                 "installed": installed,
                 "installedModels": list_installed(&handle.paths),
@@ -893,7 +911,7 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
         "rollback_model" => {
             let model_id = args.get("modelId").and_then(Value::as_str).ok_or("missing modelId")?;
             let rolled = rollback_model(&handle.paths, model_id).map_err(|e| e.to_string())?;
-            handle.speech_helper.release();
+            handle.speech_helper.release_in_background();
             Ok(json!({
                 "rolledBack": rolled,
                 "installedModels": list_installed(&handle.paths),
@@ -903,7 +921,7 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
         "remove_model" => {
             let model_id = args.get("modelId").and_then(Value::as_str).ok_or("missing modelId")?;
             remove_model(&handle.paths, model_id).map_err(|e| e.to_string())?;
-            handle.speech_helper.release();
+            handle.speech_helper.release_in_background();
             Ok(json!({ "installedModels": list_installed(&handle.paths) }))
         }
 
@@ -1048,6 +1066,7 @@ pub extern "C" fn hewn_free_string(ptr: *mut c_char) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hewn_runtime::models::LARGE_SPEECH_MODEL_ID;
     use hewn_core::prefs::AppOverrideMap;
     use hewn_core::render::MappingKind;
     use hewn_core::ScriptPreference;
@@ -1342,6 +1361,15 @@ mod tests {
         assert_eq!(translated["automaticInsertAllowed"], false);
         assert_eq!(translated["warnings"][0]["code"], "experimentalLanguage");
 
+        // Text from the local translation model is read first, whatever the language.
+        let local = render(json!({
+            "text": "The bill is 115 rupees.", "preferences": translating, "spokenLanguage": "hi",
+            "speech": true, "modelId": LARGE_SPEECH_MODEL_ID, "textTranslated": true
+        }));
+        assert_eq!(local["automaticInsertAllowed"], false);
+        let small = json!({"text": "ನಮಸ್ಕಾರ", "spokenLanguage": "kn", "speech": true, "modelId": "whisper-small-q5_1"});
+        assert_eq!(render(small)["status"], "needsReview");
+
         let garbled = render(json!({
             "text": ", , , , , ,", "spokenLanguage": "en", "speech": true
         }));
@@ -1349,8 +1377,10 @@ mod tests {
 
         for clean in [
             json!({"text": "Good morning", "spokenLanguage": "en", "speech": true}),
-            json!({"text": "Good morning", "spokenLanguage": "hi", "preferences": translating, "speech": true}),
+            json!({"text": "Good morning", "spokenLanguage": "hi", "preferences": translating, "speech": true,
+                   "modelId": LARGE_SPEECH_MODEL_ID}),
             json!({"text": "ನಮಸ್ಕಾರ", "spokenLanguage": "kn"}),
+            json!({"text": "ನಮಸ್ಕಾರ", "spokenLanguage": "kn", "speech": true, "modelId": LARGE_SPEECH_MODEL_ID}),
         ] {
             assert_eq!(render(clean.clone())["status"], "rendered", "{clean}");
         }
@@ -1410,6 +1440,111 @@ mod tests {
         assert!(rejected.contains("whisper-small-q5_1"), "{rejected}");
         drop(imported_handle);
         let _ = std::fs::remove_dir_all(&imported_root);
+    }
+
+    /// Fake workers that show which model ran: blob "bbb…" is the large speech model.
+    #[cfg(target_os = "macos")]
+    fn translating_handle(name: &str, extra_models: &[(&str, ModelKind, char)]) -> (HewnHandle, PathBuf) {
+        use hewn_runtime::models::ModelSource;
+        use std::os::unix::fs::PermissionsExt;
+        let (handle, root) = temp_handle(name, "whisper-small-q5_1", ModelSource::Curated);
+        let whisper = "#!/bin/sh
+case \"$*\" in *'-l auto'*) echo 'auto-detected language: kn (p = 0.9)' >&2 ;; esac
+case \"$*\" in
+  *bbbbbbbb*) [ -e 'BREAK' ] && exit 1 ;;
+esac
+case \"$*\" in
+  *' -tr'*) echo 'Whisper English' ;;
+  *bbbbbbbb*) echo 'ನಾಳೆ ಸಭೆ ಇದೆ' ;;
+  *) echo 'small transcript' ;;
+esac
+"
+        .replace("BREAK", &root.join("break-large").display().to_string());
+        let llama = format!(
+            "#!/bin/sh\n[ -e '{}' ] && exit 1\necho 'The meeting is tomorrow. [end of text]'\n",
+            root.join("break-llama").display()
+        );
+        for (worker, script) in [(WHISPER_BIN, whisper.as_str()), (LLAMA_BIN, llama.as_str())] {
+            let path = root.join("worker").join(worker);
+            std::fs::write(&path, script).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        for (id, kind, digit) in extra_models {
+            let sha = digit.to_string().repeat(64);
+            std::fs::write(handle.paths.blob_path(&sha), b"x").unwrap();
+            let mut model = fake_model(id, ModelSource::Curated);
+            model.kind = *kind;
+            model.files[0].blob_sha256 = sha;
+            let record = handle.paths.installed_record_path(id).unwrap();
+            std::fs::write(record, serde_json::to_string(&model).unwrap()).unwrap();
+        }
+        (handle, root)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn hard_languages_use_the_large_model_and_then_the_translation_model() {
+        const TRANSLATOR: (&str, ModelKind, char) = (hewn_runtime::models::TRANSLATION_MODEL_ID, ModelKind::Translate, 'c');
+        const LARGE: (&str, ModelKind, char) = (LARGE_SPEECH_MODEL_ID, ModelKind::Speech, 'b');
+        let dictate = |handle: &HewnHandle, language: &str, task: &str| {
+            dispatch(handle, "transcribe_wav", json!({"wavPath": "/tmp/none.wav", "language": language, "task": task}))
+                .expect("dictation")
+        };
+        let (handle, root) = translating_handle("local-translation", &[LARGE, TRANSLATOR]);
+        for language in ["kn", "auto"] {
+            let english = dictate(&handle, language, "translateToEnglish");
+            assert_eq!(english["text"], "The meeting is tomorrow.", "{language}");
+            assert_eq!(english["sourceText"], "ನಾಳೆ ಸಭೆ ಇದೆ");
+            assert_eq!(english["task"], "translateToEnglish");
+            assert_eq!(english["modelId"], LARGE_SPEECH_MODEL_ID);
+            let native = dictate(&handle, language, "transcribe");
+            assert_eq!(native["text"], "ನಾಳೆ ಸಭೆ ಇದೆ", "{language}");
+            assert_eq!(native["modelId"], LARGE_SPEECH_MODEL_ID);
+            assert!(native.get("sourceText").is_none());
+        }
+        // The translation model does not improve Whisper's own English for these.
+        for language in ["fr", "hi", "ta", "te", "bn"] {
+            assert_eq!(dictate(&handle, language, "translateToEnglish")["text"], "Whisper English", "{language}");
+        }
+        assert_eq!(dictate(&handle, "fr", "transcribe")["modelId"], "whisper-small-q5_1");
+
+        let drafted = json!({"text": "ನಾಳೆ ಸಭೆ ಇದೆ", "source": "kn", "target": "en"});
+        assert_eq!(dispatch(&handle, "translate_text", drafted).unwrap()["text"], "The meeting is tomorrow.");
+        // English letters are not a Hindi translation.
+        let wrong_script = json!({"text": "ನಾಳೆ ಸಭೆ ಇದೆ", "source": "kn", "target": "hi"});
+        assert!(dispatch(&handle, "translate_text", wrong_script).unwrap_err().contains("Hindi"));
+
+        // A failed translation keeps the words, and says that they are not English.
+        std::fs::write(root.join("break-llama"), b"").unwrap();
+        let kept = dictate(&handle, "kn", "translateToEnglish");
+        assert_eq!(kept["text"], "ನಾಳೆ ಸಭೆ ಇದೆ");
+        assert_eq!(kept["task"], "transcribe");
+        assert!(kept["translationError"].is_string());
+
+        // A failed large model falls back to the standard one, so the words are never lost.
+        std::fs::write(root.join("break-large"), b"").unwrap();
+        for language in ["kn", "auto"] {
+            let rough = dictate(&handle, language, "transcribe");
+            assert_eq!(rough["text"], "small transcript", "{language}");
+            assert_eq!(rough["modelId"], "whisper-small-q5_1");
+            let english = dictate(&handle, language, "translateToEnglish");
+            assert_eq!((&english["text"], &english["task"]), (&json!("Whisper English"), &json!("translateToEnglish")));
+            assert!(english.get("sourceText").is_none());
+        }
+        std::fs::remove_file(root.join("break-large")).unwrap();
+        std::fs::remove_file(handle.paths.blob_path(&"b".repeat(64))).unwrap();
+        assert_eq!(dictate(&handle, "kn", "transcribe")["text"], "small transcript");
+        let _ = std::fs::remove_dir_all(&root);
+
+        // One model alone: a translator needs a transcript it can trust.
+        let (handle, root) = translating_handle("no-translator", &[LARGE]);
+        assert_eq!(dictate(&handle, "kn", "translateToEnglish")["text"], "Whisper English");
+        assert!(dispatch(&handle, "translate_text", json!({"text": "a", "source": "kn", "target": "en"})).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+        let (handle, root) = translating_handle("no-large", &[TRANSLATOR]);
+        assert_eq!(dictate(&handle, "kn", "translateToEnglish")["text"], "Whisper English");
+        assert_eq!(dictate(&handle, "ta", "translateToEnglish")["text"], "Whisper English");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(target_os = "macos")]

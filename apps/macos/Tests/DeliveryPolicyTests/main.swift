@@ -201,7 +201,18 @@ for mode in [OutputMode.plain, .translateToEnglish, .hinglish] {
 
 // MARK: - Speech that must be read before it is pasted
 
-for code in ["garbledTranscript", "experimentalLanguage"] {
+for warning in [translationFailedWarning("test"), incompleteTranscriptWarning("test")] {
+    expect(
+        decideDeliveryRoute(
+            wantsRewrite: false,
+            renderResult: makeRender(status: "failed", warnings: [warning]),
+            outputMode: .plain
+        ) == .openReview(runRewrite: false),
+        "\(warning.code) opens Review even when rendering failed too"
+    )
+}
+
+for code in ["garbledTranscript", "experimentalLanguage", "translationFailed", "incompleteTranscript"] {
     for mode in [OutputMode.plain, .translateToEnglish, .hinglish] {
         let doubtful = makeRender(
             status: "needsReview",
@@ -1138,6 +1149,32 @@ sampler.reset()
 expect(sampler.sample(at: 1.0) == .silence, "reset clears sampler history")
 expect(IndicatorSample.staticShape.current > 0 && IndicatorSample.staticShape.delayed > 0, "Reduce Motion uses the approved static shape")
 expect(IndicatorSampler.shoulderDelaySeconds == 0.075, "indicator shoulder delay matches ~75 ms plan")
+
+// Language guidance: point at the model that helps, and stay silent when nothing needs saying.
+func guidance(_ spoken: SpokenLanguage, _ mode: OutputMode, large: Bool = false, translator: Bool = false) -> LanguageGuidance? {
+    languageGuidance(spoken: spoken, mode: mode, hasLargeSpeech: large, hasTranslator: translator)
+}
+for mode in [OutputMode.plain, .translateToEnglish] {
+    expect(guidance(.hi, mode)?.needsModel == true, "Hindi \(mode) recommends the large model")
+    expect(guidance(.hi, mode, large: true) == nil, "Hindi \(mode) is ready with the large model")
+    for spoken in [SpokenLanguage.auto, .en, .fr, .ja] {
+        expect(guidance(spoken, mode) == nil, "\(spoken) \(mode) needs no note")
+    }
+    for spoken in SpokenLanguage.allCases where spoken.isExperimental {
+        expect(guidance(spoken, mode, translator: true)?.needsModel == true, "\(spoken) \(mode) asks for the large speech model")
+        expect(guidance(spoken, mode, large: true, translator: true)?.needsModel == false, "\(spoken) \(mode) has both models")
+    }
+}
+expect(guidance(.ta, .plain) == nil, "Tamil text needs no note")
+expect(guidance(.ta, .translateToEnglish, translator: true)?.needsModel == true, "Tamil to English asks for the large model")
+for spoken in [SpokenLanguage.ta, .te, .bn] {
+    expect(guidance(spoken, .translateToEnglish, large: true)?.needsModel == false, "\(spoken) to English does not ask for the translator")
+}
+expect(guidance(.kn, .translateToEnglish, large: true)?.needsModel == true, "Kannada to English asks for the translator")
+expect(guidance(.kn, .plain, large: true)?.needsModel == false, "Kannada text is ready with the large model")
+expect(SpokenLanguage.kn.pickerLabel(withLargeModel: false) == "Kannada (experimental)", "Kannada is experimental on the small model")
+expect(SpokenLanguage.kn.pickerLabel(withLargeModel: true) == "Kannada", "Kannada is not experimental on the large model")
+expect(SpokenLanguage.te.isExperimental(withLargeModel: true), "Telugu stays experimental on the large model")
 
 print("\n\(passed) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

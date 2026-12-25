@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { ToastMessage } from "../App";
 import { errorMessage, invoke, isTauriRuntime } from "../lib/bridge";
-import { formatBytes, formatPercent, languageLabel, outputModeLabel, SPOKEN_LANGUAGE_COUNT, SPOKEN_OPTIONS } from "../lib/format";
+import { isBetaLanguage, mainSpeechModel, DEFAULT_SPEECH_MODEL_ID, LARGE_SPEECH_MODEL_ID, formatBytes, formatPercent, languageLabel, outputModeLabel, SPOKEN_LANGUAGE_COUNT, SPOKEN_OPTIONS } from "../lib/format";
 import {
   applyingOutputModeToggle,
   deviceLabel,
@@ -97,7 +97,7 @@ function DictationSection({ boot, onBootChange, onToast }: Pick<SettingsProps, "
   const [saving, setSaving] = useState(false);
   const [enablingShortcut, setEnablingShortcut] = useState(false);
   const installed = boot.models.installed;
-  const speechModel = installed.find((m) => m.kind === "speech");
+  const speechModel = mainSpeechModel(installed);
   const rewriteModel = installed.find((m) => m.kind === "rewrite");
   const rewriteWorker = boot.models.workers.llamaAvailable;
   const canRewrite = Boolean(rewriteModel) && rewriteWorker;
@@ -312,7 +312,14 @@ function DictationSection({ boot, onBootChange, onToast }: Pick<SettingsProps, "
 // Languages
 // ---------------------------------------------------------------------------------------------
 
-function spokenHelp(code: SpokenLanguage, dev: string): string {
+const MODEL_KIND_LABEL: Record<ModelKind, string> = {
+  speech: "Speech recognition",
+  rewrite: "Local rewrite",
+  translate: "Local translation",
+};
+const MODEL_KIND_NOUN: Record<ModelKind, string> = { speech: "speech", rewrite: "rewrite", translate: "translation" };
+
+function spokenHelp(code: SpokenLanguage, dev: string, beta: boolean): string {
   switch (code) {
     case "auto":
       return `The recognizer detects the language on ${dev}. English words are always allowed. If it reports a language outside the supported ones, Afterquill keeps the text and asks for review instead of substituting English.`;
@@ -325,9 +332,11 @@ function spokenHelp(code: SpokenLanguage, dev: string): string {
     case "hi":
       return "Guides recognition toward Hindi and still allows English words. If native Devanagari is on but the recognizer returns Latin text, Afterquill flags it for review and never guesses a conversion.";
     case "kn":
-      return "Guides recognition toward Kannada and still allows English words. If native Kannada is on but the recognizer returns Latin text, Afterquill flags it for review and never guesses a conversion.";
+      return "Guides recognition toward Kannada and still allows English words. Install Whisper Large in Local models: the standard model gets Kannada wrong, so results without it open in Review. If native Kannada is on but the recognizer returns Latin text, Afterquill flags it for review and never guesses a conversion.";
     default:
-      return `Guides recognition toward ${languageLabel(code)} and still allows English words. This language has no script switch of its own.`;
+      return `Guides recognition toward ${languageLabel(code)} and still allows English words.${
+        beta ? " This language is in Beta: results always open in Review. Whisper Large in Local models can do better." : ""
+      }`;
   }
 }
 
@@ -342,7 +351,7 @@ function LanguagesSection({
   const activeMode = effectiveOutputMode(prefs);
   const translateOn = activeMode === "translateToEnglish";
   const hinglishOn = activeMode === "hinglish";
-  const hasTranslationModel = boot.models.installed.some((m) => m.kind === "speech" && m.id === "whisper-small-q5_1");
+  const hasTranslationModel = boot.models.installed.some((m) => m.id === DEFAULT_SPEECH_MODEL_ID || m.id === LARGE_SPEECH_MODEL_ID);
   const [hiRomanized, setHiRomanized] = useState<string>("");
   const [knRomanized, setKnRomanized] = useState<string>("");
   const [saving, setSaving] = useState<string | null>(null);
@@ -523,9 +532,9 @@ function LanguagesSection({
         <p className="eyebrow">Languages</p>
         <h1>{SPOKEN_LANGUAGE_COUNT} spoken languages. Output modes that stay clear.</h1>
         <p className="lede narrow">
-          Pick one language or leave detection on Auto. Translate to English and Hinglish are mutually exclusive output modes
-          using the same local speech model — never a second download. Results from Beta languages or garbled speech open in
-          Review and are never pasted automatically.
+          Pick one language or leave detection on Auto. Translate to English and Hinglish are mutually exclusive output modes that use
+          the local speech model. Results from Beta languages, local translations and garbled speech open in Review and are never
+          pasted automatically. Kannada needs two optional models: see <strong>Local models</strong>.
         </p>
       </header>
 
@@ -547,13 +556,18 @@ function LanguagesSection({
                 <span className="radio-dot" aria-hidden="true" />
                 <span className="option-radio-text">
                   <strong>{opt.label}</strong>
-                  {opt.native && <span className="option-native" lang={opt.value}>{opt.native}</span>}
+                  {opt.native && (
+                    <span className="option-native">
+                      <bdi lang={opt.value}>{opt.native}</bdi>
+                      {isBetaLanguage(opt.value, boot.models.installed) && " · Beta"}
+                    </span>
+                  )}
                 </span>
               </button>
             );
           })}
         </div>
-        <p className="field-hint">{spokenHelp(prefs.spokenLanguage, dev)}</p>
+        <p className="field-hint">{spokenHelp(prefs.spokenLanguage, dev, isBetaLanguage(prefs.spokenLanguage, boot.models.installed))}</p>
       </section>
 
       <section className="setting-block" aria-labelledby="writing-heading">
@@ -564,8 +578,8 @@ function LanguagesSection({
           <div className="writing-row">
             <div className="writing-head">
               <div>
-                <h3>Translate to English <span className="status-chip experimental">Whisper Small</span></h3>
-                <p>One-pass local translation into plain English text using the curated Whisper Small model. Direct output skips rewrite hijacking and disables script switches while active.</p>
+                <h3>Translate to English <span className="status-chip experimental">Local</span></h3>
+                <p>Whisper translates your speech into plain English in one pass. For Kannada, install Whisper Large and Gemma 4: Afterquill then writes your words down first and translates that text. English output skips the rewrite step and turns off the script switches.</p>
               </div>
               <Toggle
                 id="toggle-translate"
@@ -577,7 +591,7 @@ function LanguagesSection({
             </div>
             {!hasTranslationModel && (
               <p className="field-hint">
-                Requires the curated <code>whisper-small-q5_1</code> model. Imported models are not guaranteed to support English translation.
+                Requires a curated Whisper model. Imported models are not guaranteed to support English translation.
               </p>
             )}
           </div>
@@ -990,11 +1004,11 @@ function ModelsSection({ boot, onBootChange, onRefreshModels, onToast }: Pick<Se
               <article key={entry.id} className={`model-entry ${inst ? "is-installed" : ""}`} aria-labelledby={`model-${entry.id}`}>
                 <div className="model-entry-head">
                   <div>
-                    <p className="model-kind">{entry.kind === "speech" ? "Speech recognition · required" : "Local rewrite · optional"}</p>
+                    <p className="model-kind">{MODEL_KIND_LABEL[entry.kind]} · {entry.isDefault && entry.kind === "speech" ? "required" : "optional"}</p>
                     <h3 id={`model-${entry.id}`}>{entry.displayName}</h3>
                   </div>
                   <div className="tag-row">
-                    {entry.kind === "speech" && <span className="status-chip required">Required</span>}
+                    {entry.kind === "speech" && entry.isDefault && <span className="status-chip required">Required</span>}
                     {entry.experimental && <span className="status-chip experimental">Experimental</span>}
                     {entry.isDefault && <span className="status-chip">Curated default</span>}
                     <span className={`status-tag ${inst ? "ok" : "neutral"}`}>{inst ? "Installed" : "Not installed"}</span>
@@ -1043,7 +1057,7 @@ function ModelsSection({ boot, onBootChange, onRefreshModels, onToast }: Pick<Se
                 <div className="model-actions">
                   {!inst && !dl && (
                     <button className="button primary" onClick={() => void startDownload(entry.id)} disabled={busy || !tauri}>
-                      {entry.kind === "speech" ? "Download speech model" : "Download rewrite model"}
+                      {`Download ${MODEL_KIND_NOUN[entry.kind]} model`}
                     </button>
                   )}
                   {!tauri && !inst && <span className="field-hint">Downloads are disabled in the browser preview.</span>}
@@ -1605,8 +1619,8 @@ function PrivacySection({
             <dd><code className="break">{modelsDataRoot(boot)}</code></dd>
           </div>
           <div>
-            <dt>Shared speech model</dt>
-            <dd>One multilingual speech model serves all {SPOKEN_LANGUAGE_COUNT} spoken languages and both script switches. Switching scripts never downloads a second model or text model.</dd>
+            <dt>Speech models</dt>
+            <dd>One multilingual speech model serves all {SPOKEN_LANGUAGE_COUNT} spoken languages and both script switches. If you add Whisper Large, Afterquill uses it only for Kannada, Hindi, Tamil and the Beta languages. Switching scripts never downloads a model.</dd>
           </div>
         </dl>
         <div className="button-row">

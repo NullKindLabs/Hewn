@@ -194,14 +194,47 @@ impl SpokenLanguage {
 
     /// Whether the bundled Whisper Small model handled this language in our checks
     /// (docs/verification/language-benchmark.md). Kannada, Bengali and Telugu failed; Malayalam,
-    /// Marathi, Gujarati, Punjabi, Urdu and Nepali are untested. Tamil fails only when translated.
+    /// Marathi, Gujarati, Punjabi, Urdu and Nepali are untested. Hindi and Tamil fail only when
+    /// translated.
     pub fn speech_is_reliable(self, translated: bool) -> bool {
         use SpokenLanguage::*;
         match self {
             Kn | Bn | Te | Ml | Mr | Gu | Pa | Ur | Ne => false,
-            Ta => !translated,
-            Auto | En | Es | Fr | Hi | De | It | Pt | Ja | Ko | Zh | Ar | Ru => true,
+            Hi | Ta => !translated,
+            Auto | En | Es | Fr | De | It | Pt | Ja | Ko | Zh | Ar | Ru => true,
         }
+    }
+
+    /// Whisper cannot write 30 seconds of speech in these scripts in one pass, because they need
+    /// many tokens for each word. Keep in step with writes_many_tokens in hewn-whisper-helper.cpp.
+    pub fn fills_speech_windows(self) -> bool {
+        use SpokenLanguage::*;
+        matches!(self, Hi | Kn | Bn | Ta | Te | Ml | Mr | Gu | Pa | Ne)
+    }
+
+    /// Languages the small speech model mishears, where the large one is worth its extra seconds.
+    /// Auto stays on the small model, which detects the language as well and answers faster.
+    pub fn prefers_large_speech_model(self) -> bool {
+        matches!(self, SpokenLanguage::Hi | SpokenLanguage::Ta) || !self.speech_is_reliable(false)
+    }
+
+    /// Whether Whisper Large transcribed this language well in our checks. It fixes Kannada; the
+    /// other languages the small model fails on are still wrong too often or untested.
+    pub fn large_speech_is_reliable(self) -> bool {
+        self == SpokenLanguage::Kn || self.speech_is_reliable(false)
+    }
+
+    /// Whether the English that Whisper Large writes directly from this language can be trusted.
+    pub fn large_translation_is_reliable(self) -> bool {
+        self == SpokenLanguage::Hi || self.speech_is_reliable(true)
+    }
+
+    /// Whether to translate the transcript with the local translation model, instead of letting
+    /// Whisper Large write English directly. This clearly helps Kannada. It did not help Telugu,
+    /// Tamil or Bengali in our checks. The other weak languages are untested.
+    pub fn translates_better_from_text(self) -> bool {
+        use SpokenLanguage::*;
+        !self.large_translation_is_reliable() && !matches!(self, Ta | Te | Bn)
     }
 
     /// Marathi and Nepali share Devanagari with Hindi, but the Romanized renderer only knows
@@ -209,6 +242,19 @@ impl SpokenLanguage {
     pub fn is_non_hindi_devanagari(self) -> bool {
         matches!(self, SpokenLanguage::Mr | SpokenLanguage::Ne)
     }
+}
+
+/// Whisper Large often writes Telugu speech in Kannada letters. The two scripts are laid out in
+/// parallel in Unicode, so when the user chose Telugu the letters can be moved back exactly.
+pub fn restore_telugu_script(text: &str) -> String {
+    text.chars()
+        .map(|c| match u32::from(c) {
+            code @ 0x0C80..=0x0CEF => char::from_u32(code - 0x80)
+                .filter(|t| matches!(u32::from(*t), 0x0C01..=0x0C03 | 0x0C05..=0x0C6F))
+                .unwrap_or(c),
+            _ => c,
+        })
+        .collect()
 }
 
 /// Scripts distinguished when checking a transcript against its spoken language.
@@ -468,5 +514,12 @@ mod tests {
         for unsupported in ["auto", "nl", "sw", "yue", ""] {
             assert_eq!(SpokenLanguage::from_bcp47(unsupported), None, "{unsupported}");
         }
+    }
+
+    #[test]
+    fn telugu_written_in_kannada_letters_is_restored() {
+        assert_eq!(restore_telugu_script("ನಾ ಸೋದರುಡು ನದಿ ದಗ್ಗರ, 10 km"), "నా సోదరుడు నది దగ్గర, 10 km");
+        let telugu = "రేపు ఉదయం 10 గంటలకు";
+        assert_eq!(restore_telugu_script(telugu), telugu);
     }
 }

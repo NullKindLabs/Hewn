@@ -312,11 +312,12 @@ pub enum DeliveryRoute {
 /// Warning codes that never allow an automatic paste (matches native macOS `DeliveryPolicy.swift`).
 pub fn warnings_require_review(warnings: &[crate::render::RenderWarning]) -> bool {
     warnings.iter().any(|w| {
-        matches!(
-            w.code,
-            crate::render::RenderWarningCode::GarbledTranscript
-                | crate::render::RenderWarningCode::ExperimentalLanguage
-        )
+        w.code.is_about_dictation()
+            || matches!(
+                w.code,
+                crate::render::RenderWarningCode::GarbledTranscript
+                    | crate::render::RenderWarningCode::ExperimentalLanguage
+            )
     })
 }
 
@@ -1021,6 +1022,8 @@ mod tests {
         };
         assert!(warnings_require_review(&[warn(RenderWarningCode::GarbledTranscript)]));
         assert!(warnings_require_review(&[warn(RenderWarningCode::ExperimentalLanguage)]));
+        assert!(warnings_require_review(&[warn(RenderWarningCode::TranslationFailed)]));
+        assert!(warnings_require_review(&[warn(RenderWarningCode::IncompleteTranscript)]));
         assert!(!warnings_require_review(&[warn(RenderWarningCode::AmbiguousScriptMismatch)]));
         assert!(!warnings_require_review(&[]));
     }

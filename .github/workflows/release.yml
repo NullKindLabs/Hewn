@@ -330,20 +330,21 @@ jobs:
           Offline, local-first desktop dictation by NullKind Labs for macOS (Apple silicon), Windows (x64), and Linux (amd64).
 
           ### Highlights
-          - Full desktop parity across macOS (redesigned native SwiftUI + AppKit with voice-responsive quill, ink and paper surfaces), Windows, and Linux (Tauri 2 + React) sharing the same Rust core and runtime.
-          - Quiet 64 × 26 bottom-centered, click-through, audio-reactive recording capsule shown only during shortcut or hands-free capture (no completion/failure popups).
-          - Hold-to-talk, double-tap hands-free, clean tap stop and Esc cancel (plus Wayland XDG GlobalShortcuts portal when supported and \`afterquill --toggle\` IPC).
-          - Optional local **History** with search, date grouping, expand/collapse, copy, delete, confirmed clear-all and 7-day retention default for new opt-ins (legacy opted-in records keep all).
-          - Graphite (default) / Petrol / Purple accents, Light / Dark / System themes, and Reduce Motion.
-          - Choose from 22 spoken languages, write in the same language, or translate to English; Hindi can also be written as **Hinglish** (mutually exclusive with Translate to English). App overrides (incl. output mode), glossary, and reviewable local rewrites with per-change accept/reject.
-          - **Translate draft** in Review writes between languages with Apple's on-device language packs (macOS 26 or later; not yet available on Windows/Linux).
-          - Results from **Beta** languages and transcripts that look garbled open in Review and are never pasted automatically.
-          - Zero telemetry and fail-closed OS network isolation for inference workers (macOS Seatbelt, Linux bubblewrap \`--unshare-net --unshare-pid\`, Windows zero-capability AppContainer + Job Object).
-          - Default-on warm speech helper with one-time \`whisper-cli\` fallback and opt-in numeric-only local latency diagnostics.
+          - **Windows and Linux:** this is the first release with packages for both, next to the Mac app.
+          - **Long dictations keep their words.** Before, Hindi and other Indian languages could lose words after 10 to 20 seconds. Very fast speech without pauses can still lose a word.
+          - **Kannada now works** with the optional Whisper Large model (1.08 GB). It also makes Hindi much more accurate.
+          - **Kannada to English**, with the optional Gemma 4 model as well (2.84 GB, about 4.6 GB of memory while translating). It runs on your computer.
+          - **Translate draft** in Review can now use Gemma 4 to translate between any two of the 22 languages (Mac app only).
+          - **Fewer lost words.** If Whisper Large fails, the standard model tries again. If a translation fails or is cut off, Review shows what you said.
+          - Hindi to English now opens in Review, unless Whisper Large is installed. Beta languages and Gemma translations always open in Review.
 
           ### Known limits
-          - **Kannada, Bengali and Telugu do not work reliably** with the current speech model. Malayalam, Marathi, Gujarati, Punjabi, Urdu and Nepali are untested. All nine are marked Beta. Tamil works better as Tamil text than as English.
-          - Language quality was checked with synthetic voices only, not with real speakers.
+          - **Read every translation from Kannada.** 15 of 24 spoken test sentences kept their full meaning. Number words are the weakest point: "fifteen hundred" became 115.
+          - Kannada needs Whisper Large, and small spelling mistakes are common. Bengali and Telugu are still Beta, and their English is often wrong. Malayalam, Marathi, Gujarati, Punjabi, Urdu and Nepali speech is untested.
+          - We tested with synthetic voices only, not with real speakers.
+          - We tested Whisper Large and Gemma 4 on an Apple M4 Pro only. They can be slow on other computers.
+          - The Windows and Linux packages pass our automatic checks, but we have not tried them on real computers yet.
+          - On Linux with Wayland, Afterquill copies the text and you paste it yourself.
 
           ### Install notes (unsigned preview)
           - **macOS:** ad-hoc signed; right-click **Afterquill.app → Open** if Gatekeeper prompts.

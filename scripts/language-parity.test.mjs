@@ -35,7 +35,7 @@ test("Swift SpokenLanguage cases and labels match the picker", () => {
   assert.deepEqual(names.map(([, code, label]) => [code, label]), labels);
 });
 
-test("Swift and Rust agree on which languages must open in Review", () => {
+test("Swift, TypeScript and Rust agree on which languages must open in Review", () => {
   const swift = extract(read("apps/macos/Sources/HewnApp/Models.swift"),
     /var isExperimental: Bool\s*\{[\s\S]*?case ([^:]+): return true/);
   const rust = extract(read("crates/hewn-core/src/lang.rs"),
@@ -44,6 +44,21 @@ test("Swift and Rust agree on which languages must open in Review", () => {
   const rustCodes = [...rust.matchAll(/\w+/g)].map(([code]) => code.toLowerCase());
   assert.ok(rustCodes.length > 0);
   assert.deepEqual(swiftCodes, rustCodes);
+  const desktop = extract(read("apps/desktop/src/lib/format.ts"), /const BETA_LANGUAGES[^=]+= \[([^\]]+)\]/);
+  assert.deepEqual([...desktop.matchAll(/"(\w+)"/g)].map(([, code]) => code), rustCodes);
+});
+
+test("Swift and Rust agree on the special models and what the large one fixes", () => {
+  const swift = read("apps/macos/Sources/HewnApp/Models.swift");
+  const rust = read("crates/hewn-runtime/src/models.rs");
+  assert.equal(extract(swift, /let largeSpeechModelId = "([^"]+)"/), extract(rust, /const LARGE_SPEECH_MODEL_ID: &str = "([^"]+)"/));
+  assert.equal(extract(swift, /let defaultSpeechModelId = "([^"]+)"/), extract(rust, /const ENGLISH_TRANSLATION_MODEL_ID: &str = "([^"]+)"/));
+  const catalog = JSON.parse(read("catalog/catalog.json")).payload.models.map((m) => m.id);
+  for (const name of ["LARGE_SPEECH_MODEL_ID", "TRANSLATION_MODEL_ID", "ENGLISH_TRANSLATION_MODEL_ID"]) {
+    assert.ok(catalog.includes(extract(rust, new RegExp(`const ${name}: &str = "([^"]+)"`))), name);
+  }
+  const fixedRust = extract(read("crates/hewn-core/src/lang.rs"), /fn large_speech_is_reliable[^{]+\{\s*self == SpokenLanguage::(\w+)/);
+  assert.equal(extract(swift, /func isExperimental\(withLargeModel[^{]+\{[^}]*self == \.(\w+)/), fixedRust.toLowerCase());
 });
 
 test("Rust SpokenLanguage, ALL, SUPPORTED and Whisper hints agree", () => {

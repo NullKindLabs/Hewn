@@ -53,6 +53,7 @@ pub fn sandbox_backend_name() -> &'static str {
     }
 }
 
+use hewn_core::translate::{check_translation, TranslationPrompt, TRANSLATE_CONTEXT_TOKENS};
 use hewn_core::rewrite::{clean_rewrite_output, format_chat_prompt, PromptTemplate, RewritePrompt};
 
 use hewn_core::SpokenLanguage;
@@ -286,6 +287,18 @@ pub enum WorkerError {
     TempFile(String),
     #[error("local worker returned unusable output: {0}")]
     InvalidOutput(String),
+    #[error("no speech was recognized; nothing was inserted")]
+    NoSpeech,
+}
+
+impl WorkerError {
+    /// The reason in words for the user, without the internal prefix.
+    pub fn reason(&self) -> String {
+        match self {
+            WorkerError::InvalidOutput(reason) => reason.clone(),
+            other => other.to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -830,6 +843,10 @@ pub fn whisper_args(
     if task == SpeechTask::TranslateToEnglish {
         args.push("-tr".into());
     }
+    if language.fills_speech_windows() {
+        // The same as in hewn-whisper-helper.cpp: Whisper takes normal text for a repetition loop.
+        args.extend(["-et".into(), "1.8".into()]);
+    }
     args
 }
 
@@ -901,9 +918,7 @@ pub(crate) fn transcribe_wav_cli_with_task(
     let detected_language = parse_detected_language(&output.stderr);
     let text = clean_whisper_text(&output.stdout);
     if text.is_empty() {
-        return Err(WorkerError::InvalidOutput(
-            "no speech was recognized; nothing was inserted".into(),
-        ));
+        return Err(WorkerError::NoSpeech);
     }
     let timings = cli_timings_from_output(&output, fallback_from_helper);
     Ok(TranscriptionOutput {
@@ -914,15 +929,71 @@ pub(crate) fn transcribe_wav_cli_with_task(
     })
 }
 
-/// Run the optional local rewrite model through llama.cpp, CPU-only and capped to the plan's
-/// 2,048-token context. The formatted prompt is written to a 0600 temporary file (removed on drop)
-/// and passed with `-f`, so transcript text never appears in process argv / `ps` output.
+/// Run the optional local rewrite model, capped to the plan's 2,048-token context.
 /// Returns cleaned plain text; validation happens in `hewn-core`.
 pub fn rewrite_with_llama(
     llama_cli: &Path,
     model_path: &Path,
     prompt: &RewritePrompt,
     template: PromptTemplate,
+    temp_dir: &Path,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<String, WorkerError> {
+    let (text, stops) = format_chat_prompt(template, prompt);
+    let request = LlamaRequest {
+        prompt: &text,
+        stops: &stops,
+        max_output_tokens: prompt.max_output_tokens as usize,
+        context_tokens: hewn_core::rewrite::REWRITE_CONTEXT_CAP_TOKENS,
+        sampling: &["--temp", "0.2", "--top-p", "0.9", "--seed", "42"],
+    };
+    let cleaned = clean_rewrite_output(&run_llama(llama_cli, model_path, &request, temp_dir, timeout, cancel)?);
+    if cleaned.is_empty() {
+        return Err(WorkerError::InvalidOutput(
+            "the local rewrite model returned no text".into(),
+        ));
+    }
+    Ok(cleaned)
+}
+
+/// Translate text with the optional local translation model. The same text always gives the same
+/// translation. Output that is empty, looping or in the wrong script is an error.
+pub fn translate_with_llama(
+    llama_cli: &Path,
+    model_path: &Path,
+    prompt: &TranslationPrompt,
+    target: SpokenLanguage,
+    temp_dir: &Path,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<String, WorkerError> {
+    let request = LlamaRequest {
+        prompt: &prompt.text,
+        stops: &prompt.stops,
+        max_output_tokens: prompt.max_output_tokens,
+        context_tokens: TRANSLATE_CONTEXT_TOKENS,
+        sampling: &["--temp", "0"],
+    };
+    let raw = run_llama(llama_cli, model_path, &request, temp_dir, timeout, cancel)?;
+    check_translation(&raw, target).map_err(|e| WorkerError::InvalidOutput(e.to_string()))
+}
+
+struct LlamaRequest<'a> {
+    prompt: &'a str,
+    stops: &'a [String],
+    max_output_tokens: usize,
+    context_tokens: usize,
+    sampling: &'a [&'a str],
+}
+
+/// Run llama.cpp CPU-only. The formatted prompt is written to a 0600 temporary file (removed on
+/// drop) and passed with `-f`, so transcript text never appears in process argv / `ps` output.
+/// `--no-escape` keeps a typed `C:\new` as it is, and stops `\x3c` from becoming a control marker.
+fn run_llama(
+    llama_cli: &Path,
+    model_path: &Path,
+    request: &LlamaRequest,
     temp_dir: &Path,
     timeout: Duration,
     cancel: &AtomicBool,
@@ -934,57 +1005,32 @@ pub fn rewrite_with_llama(
             llama_cli.display()
         )));
     }
-    let (formatted, stops) = format_chat_prompt(template, prompt);
-    // Keep the prompt out of argv. `-f` reads the prompt from a private file; the RAII guard
-    // deletes it on success, error, timeout and cancellation.
-    let (prompt_guard, prompt_path) = crate::temp::write_private(
-        temp_dir,
-        "prompt",
-        Some("txt"),
-        formatted.as_bytes(),
-    )
-    .map_err(|e| WorkerError::TempFile(format!("cannot write private rewrite prompt: {e}")))?;
-    let prompt_path_for_args = prompt_path.display().to_string();
-    let threads = worker_threads();
+    // The RAII guard deletes the prompt on success, error, timeout and cancellation.
+    let (prompt_guard, prompt_path) =
+        crate::temp::write_private(temp_dir, "prompt", Some("txt"), request.prompt.as_bytes())
+            .map_err(|e| WorkerError::TempFile(format!("cannot write private prompt: {e}")))?;
     let mut args: Vec<String> = vec![
         "-m".into(),
         model_path.display().to_string(),
         "-f".into(),
-        prompt_path_for_args,
+        prompt_path.display().to_string(),
         "-n".into(),
-        prompt.max_output_tokens.to_string(),
+        request.max_output_tokens.to_string(),
         "-c".into(),
-        hewn_core::rewrite::REWRITE_CONTEXT_CAP_TOKENS.to_string(),
-        "--temp".into(),
-        "0.2".into(),
-        "--top-p".into(),
-        "0.9".into(),
-        "--seed".into(),
-        "42".into(),
-        "-t".into(),
-        threads.to_string(),
-        "-ngl".into(),
-        "0".into(),
-        "--offline".into(),
-        "--no-display-prompt".into(),
-        "--simple-io".into(),
-        "--no-warmup".into(),
-        "-no-cnv".into(),
+        request.context_tokens.to_string(),
     ];
-    for stop in &stops {
-        args.push("-r".into());
-        args.push(stop.clone());
+    args.extend(request.sampling.iter().map(|s| s.to_string()));
+    args.extend(["-t".into(), worker_threads().to_string()]);
+    args.extend(
+        ["-ngl", "0", "--offline", "--no-escape", "--no-display-prompt", "--simple-io", "--no-warmup", "-no-cnv"]
+            .map(String::from),
+    );
+    for stop in request.stops {
+        args.extend(["-r".into(), stop.clone()]);
     }
     let output = run_process_with_read_paths(llama_cli, &args, &[model_path, prompt_path.as_path()], timeout, cancel);
     drop(prompt_guard);
-    let output = output?;
-    let cleaned = clean_rewrite_output(&output.stdout);
-    if cleaned.is_empty() {
-        return Err(WorkerError::InvalidOutput(
-            "the local rewrite model returned no text".into(),
-        ));
-    }
-    Ok(cleaned)
+    Ok(output?.stdout)
 }
 
 #[cfg(test)]
@@ -1044,6 +1090,9 @@ mod tests {
         let auto_translated = whisper_args(model, wav, SpokenLanguage::Auto, SpeechTask::TranslateToEnglish, 4);
         assert_eq!(whisper_lang_for(&auto_translated), Some("auto"));
         assert_eq!(auto_translated.iter().filter(|a| a.as_str() == "-tr").count(), 1);
+
+        assert!(!fr.contains(&"-et".into()));
+        assert!(whisper_args(model, wav, SpokenLanguage::Kn, SpeechTask::Transcribe, 4).ends_with(&["-et".into(), "1.8".into()]));
 
         for language in SpokenLanguage::ALL {
             for (task, tr) in [(SpeechTask::Transcribe, 0), (SpeechTask::TranslateToEnglish, 1)] {
@@ -1387,7 +1436,8 @@ whisper_print_timings:       total time =    310.00 ms
         let failing = dir.join("failing-wrapper");
         std::fs::write(&failing, "#!/bin/sh\necho 'sandbox setup denied' >&2\nexit 71\n").unwrap();
         std::fs::set_permissions(&failing, std::fs::Permissions::from_mode(0o755)).unwrap();
-        match run_process_via_wrapper(&failing, WORKER_SANDBOX_PROFILE, true_bin, &no_args, Duration::from_secs(2), &cancel).unwrap_err() {
+        // Generous, because macOS checks each new script, one at a time, before it runs.
+        match run_process_via_wrapper(&failing, WORKER_SANDBOX_PROFILE, true_bin, &no_args, Duration::from_secs(20), &cancel).unwrap_err() {
             WorkerError::Failed { status, stderr } => {
                 assert!(status.contains("71") || status.contains("exit status"), "status: {status}");
                 assert!(stderr.contains("sandbox setup denied"), "stderr: {stderr}");
@@ -1411,7 +1461,7 @@ whisper_print_timings:       total time =    310.00 ms
             WORKER_SANDBOX_PROFILE,
             &dir.join("no-such-worker-program"),
             &no_args,
-            Duration::from_secs(2),
+            Duration::from_secs(20),
             &cancel,
         )
         .unwrap_err();

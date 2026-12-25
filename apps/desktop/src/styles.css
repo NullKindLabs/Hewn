@@ -3302,6 +3302,17 @@ kbd {
   overflow-wrap: anywhere;
 }
 
+.reading-kicker.source-text {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--glass-border-soft);
+}
+
+.source-said {
+  font-size: 15px;
+  color: var(--text-2);
+}
+
 .reading-foot {
   margin: 12px 0 0;
   font-size: 12px;

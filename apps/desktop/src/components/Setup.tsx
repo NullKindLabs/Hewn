@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { errorMessage, invoke, isTauriRuntime } from "../lib/bridge";
-import { formatBytes, formatPercent, languageLabel, SPOKEN_LANGUAGE_COUNT, SPOKEN_OPTIONS } from "../lib/format";
+import { mainSpeechModel, DEFAULT_SPEECH_MODEL_ID, formatBytes, formatPercent, languageLabel, SPOKEN_LANGUAGE_COUNT, SPOKEN_OPTIONS } from "../lib/format";
 import { deviceLabel, isMacOS, isWayland, pasteShortcut, settingsAppName } from "../lib/platform";
 import type { Bootstrap, ModelKind } from "../lib/types";
 import type { ToastMessage } from "../App";
@@ -43,10 +43,10 @@ export default function Setup({ boot, onBootChange, onRefresh, onFinish, onHome,
   const models = boot.models;
   const installed = models.installed;
   const catalogModels = models.catalog?.catalog.models ?? [];
-  const speechEntry = catalogModels.find((m) => m.kind === "speech");
+  const speechEntry = catalogModels.find((m) => m.kind === "speech" && m.isDefault);
   const rewriteEntry = catalogModels.find((m) => m.kind === "rewrite");
   const speechInstalled = installed.some((m) => m.kind === "speech");
-  const speechModel = installed.find((m) => m.kind === "speech");
+  const speechModel = mainSpeechModel(installed);
   const rewriteInstalled = installed.some((m) => m.kind === "rewrite");
   const whisperReady = models.workers.whisperAvailable;
   const download = boot.download && !["installed", "failed", "cancelled"].includes(boot.download.phase) ? boot.download : null;
@@ -364,8 +364,8 @@ export default function Setup({ boot, onBootChange, onRefresh, onFinish, onHome,
           <p className="eyebrow">Step 3 · Local models</p>
           <h1 id="model-heading" className="step-heading">Speech and rewrites run on this device.</h1>
           <p className="lede narrow">
-            One shared speech model covers all {SPOKEN_LANGUAGE_COUNT} languages and both script switches. The rewrite model is optional and
-            off until you enable it. Afterquill downloads only the static files you explicitly request, from allowlisted hosts.
+            One speech model covers all {SPOKEN_LANGUAGE_COUNT} languages and both script switches. The rewrite model is optional and off until
+            you enable it. A larger speech model for Kannada and Hindi, and a translation model, are in Settings → Local models. Afterquill downloads only the static files you explicitly request, from allowlisted hosts.
           </p>
 
           <div className="model-choice-list">
@@ -401,7 +401,7 @@ export default function Setup({ boot, onBootChange, onRefresh, onFinish, onHome,
                   <div className="button-row">
                     <button
                       className="button primary"
-                      onClick={() => startDownload(speechEntry?.id ?? "whisper-small-q5_1")}
+                      onClick={() => startDownload(speechEntry?.id ?? DEFAULT_SPEECH_MODEL_ID)}
                       disabled={Boolean(download) || working === "import"}
                     >
                       {download ? "Downloading…" : "Download speech model"}

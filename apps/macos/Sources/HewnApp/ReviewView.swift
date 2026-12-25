@@ -115,10 +115,24 @@ struct ReviewView: View {
                                         .font(.system(size: 11, weight: .bold))
                                         .tracking(1)
                                         .quietInk()
-                                    Text(session.renderResult?.renderedText ?? session.rawTranscript)
+                                    let rendered = session.renderResult?.renderedText ?? session.rawTranscript
+                                    Text(rendered)
                                         .font(.system(size: 16))
                                         .textSelection(.enabled)
                                         .fixedSize(horizontal: false, vertical: true)
+                                    // The English must be checked against what was said.
+                                    if sessionIsEnglishTranslation(session), session.rawTranscript != rendered {
+                                        Divider().opacity(0.4)
+                                        Text("WHAT YOU SAID")
+                                            .font(.system(size: 11, weight: .bold))
+                                            .tracking(1)
+                                            .quietInk()
+                                        Text(session.rawTranscript)
+                                            .font(.system(size: 15))
+                                            .quietInk()
+                                            .textSelection(.enabled)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
 
                                 case .rewrite:
                                     rewriteSection(session)
@@ -144,16 +158,14 @@ struct ReviewView: View {
 
                     Spacer()
 
-                    if #available(macOS 26, *) {
-                        Button("Translate draft…") { translating = true }
-                            .disabled(activeText.isEmpty)
-                            .sheet(isPresented: $translating) {
-                                DraftTranslation(state: state, text: activeText,
-                                    hint: sessionIsEnglishTranslation(session) ? "en" :
-                                        (session.detectedLanguage ?? session.preferences.spokenLanguage.rawValue))
-                                    .id(session.id)
-                            }
-                    }
+                    Button("Translate draft…") { translating = true }
+                        .disabled(activeText.isEmpty)
+                        .sheet(isPresented: $translating) {
+                            DraftTranslation(state: state, text: activeText,
+                                hint: sessionIsEnglishTranslation(session) ? "en" :
+                                    (session.detectedLanguage ?? session.preferences.spokenLanguage.rawValue))
+                                .id(session.id)
+                        }
                     Button("Copy") {
                         state.copyReviewText(activeText)
                     }

@@ -9,7 +9,24 @@ enum DeliveryRoute: Equatable, Sendable {
 }
 
 /// Renderer warning codes that never allow an automatic paste.
-let mustReviewWarningCodes: Set<String> = ["garbledTranscript", "experimentalLanguage"]
+let mustReviewWarningCodes = dictationWarningCodes.union(["garbledTranscript", "experimentalLanguage"])
+
+/// Warnings about the dictation, not the rendering. A new rendering must keep them, and even a
+/// failed one must open Review.
+let dictationWarningCodes: Set<String> = ["translationFailed", "incompleteTranscript"]
+
+/// The user asked for English but got their own words back. They must see that before it is used.
+func translationFailedWarning(_ reason: String) -> RenderWarning {
+    RenderWarning(
+        code: "translationFailed",
+        message: "Afterquill could not translate this, so here is what you said. Reason: \(reason)."
+    )
+}
+
+/// Some words are missing, or a weaker model had to write them.
+func incompleteTranscriptWarning(_ reason: String) -> RenderWarning {
+    RenderWarning(code: "incompleteTranscript", message: reason)
+}
 
 /// Whether Review may insert or copy its text now.
 func reviewCommitAllowed(
@@ -39,6 +56,10 @@ func decideDeliveryRoute(
     outputMode: OutputMode = .plain,
     reviewBeforeInsert: Bool = false
 ) -> DeliveryRoute {
+    // The user must always see that their words were not translated, or that some are missing.
+    if renderResult.warnings.contains(where: { dictationWarningCodes.contains($0.code) }) {
+        return .openReview(runRewrite: false)
+    }
     if renderResult.status == "failed" || !renderResult.errors.isEmpty {
         let reason = renderResult.errors.first?.message
             ?? "Rendering failed. Transcript copied; review in Afterquill if needed."
@@ -82,8 +103,7 @@ func typedPreviewPlan(
     return (prefs, .transcribe)
 }
 
-/// A translated session returns one English stream from Whisper; there is no source transcript
-/// to re-render, so Review labels it as an English translation and hides script switching.
+/// A translated session shows one English stream. Any source transcript is only for reading, so Review labels it as an English translation and hides script switching.
 func sessionIsEnglishTranslation(_ session: ActiveSession) -> Bool {
     if let task = session.task { return task == .translateToEnglish }
     return effectiveOutputMode(for: session.preferences) == .translateToEnglish

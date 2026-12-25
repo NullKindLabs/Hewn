@@ -11,7 +11,7 @@ export type SpeechTask = "transcribe" | "translateToEnglish";
 export type ThemePreference = "system" | "light" | "dark";
 export type AccentPreference = "graphite" | "petrol" | "purple";
 export type HistoryRetention = "sevenDays" | "keepAll";
-export type ModelKind = "speech" | "rewrite";
+export type ModelKind = "speech" | "rewrite" | "translate";
 
 export interface GlobalPreferences {
   schemaVersion: number;
@@ -212,6 +212,8 @@ export interface SessionView {
   detectedLanguage?: string | null;
   detectionUnknown?: boolean;
   task?: SpeechTask | null;
+  /** What was said, when originalAsr is a translation made from that text. */
+  sourceText?: string | null;
 }
 
 export interface PermissionStatus {

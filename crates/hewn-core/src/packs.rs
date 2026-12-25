@@ -71,6 +71,7 @@ pub struct LanguagePack {
 pub enum ModelKind {
     Speech,
     Rewrite,
+    Translate,
 }
 
 impl ModelKind {
@@ -78,6 +79,7 @@ impl ModelKind {
         match self {
             ModelKind::Speech => "Speech recognition",
             ModelKind::Rewrite => "Local rewrite",
+            ModelKind::Translate => "Local translation",
         }
     }
 }
@@ -432,6 +434,22 @@ pub fn validate_catalog(catalog: &Catalog) -> Result<(), CatalogError> {
                     return Err(CatalogError::Invalid(format!(
                         "speech model {} must use runtime whisper-cli",
                         m.id
+                    )));
+                }
+            }
+            ModelKind::Translate => {
+                if m.runtime != "llama-cli" {
+                    return Err(CatalogError::Invalid(format!(
+                        "translation model {} must use runtime llama-cli",
+                        m.id
+                    )));
+                }
+                let ctx = m.context_tokens.unwrap_or(0);
+                if ctx < crate::translate::TRANSLATE_CONTEXT_TOKENS as u32 {
+                    return Err(CatalogError::Invalid(format!(
+                        "translation model {} context is below {} tokens",
+                        m.id,
+                        crate::translate::TRANSLATE_CONTEXT_TOKENS
                     )));
                 }
             }

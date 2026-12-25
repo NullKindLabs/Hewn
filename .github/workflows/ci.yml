@@ -3,7 +3,9 @@ name: ci
 # Pull-request / branch checks. No release credentials are used here.
 on:
   push:
-    branches: ["**"]
+    # Pull requests cover the other branches. Running both doubles the macOS jobs, and GitHub
+    # cancels a job that gets no macOS runner within 15 minutes, release jobs included.
+    branches: [main]
   pull_request:
 
 permissions:
@@ -145,11 +147,13 @@ jobs:
 
       - run: npm ci
 
-      - name: Brand, icon, contract, and contrast checks
-        shell: pwsh
-        run: |
-          npm run test:ui
-          node scripts/check-contrast.mjs
+      # No glob: Node 20 does not expand it and neither does cmd, which npm uses on Windows.
+      # brand-assets.test.mjs compares bytes, so it cannot pass on a checkout with CRLF.
+      - name: Contract and language checks
+        run: node --test scripts/verify-release.test.mjs scripts/language-parity.test.mjs
+
+      - name: Contrast checks
+        run: node scripts/check-contrast.mjs
 
       - name: Cache static Windows worker binaries
         id: worker-cache

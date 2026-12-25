@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { ToastMessage } from "../App";
 import { errorMessage, invoke, isTauriRuntime } from "../lib/bridge";
-import { formatBytes, languageLabel, outputModeLabel, SPOKEN_LANGUAGE_COUNT } from "../lib/format";
+import { mainSpeechModel, formatBytes, languageLabel, outputModeLabel, SPOKEN_LANGUAGE_COUNT } from "../lib/format";
 import { deviceLabel, effectiveOutputMode, isMacOS, isWayland, pasteShortcut, settingsAppName } from "../lib/platform";
 import type { Bootstrap, SessionView, SettingsSection } from "../lib/types";
 
@@ -39,7 +39,7 @@ export default function Home(props: HomeProps) {
   const keyLabel = boot.shortcut.display || (mac ? "⌥ Option" : "Ctrl+Shift+Space");
   const session: SessionView | null = boot.session ?? null;
   const installed = boot.models.installed;
-  const speech = installed.find((m) => m.kind === "speech");
+  const speech = mainSpeechModel(installed);
   const rewrite = installed.find((m) => m.kind === "rewrite");
   const whisperReady = boot.models.workers.whisperAvailable;
   const llamaReady = boot.models.workers.llamaAvailable;

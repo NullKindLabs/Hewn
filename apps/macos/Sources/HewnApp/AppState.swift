@@ -96,9 +96,20 @@ final class AppState: ObservableObject {
     }
 
     var speechModelInstalled: InstalledModel? {
-        // Same order as the backend: a curated model wins over an import.
+        // Same order as the backend: the default model, then an import. The large model is an
+        // addition for some languages, so it comes last.
         let speech = installedModels.filter { $0.kind == "speech" }
-        return speech.first { !$0.id.hasPrefix("imported-") } ?? speech.first
+        return speech.first { $0.id == defaultSpeechModelId }
+            ?? speech.first { $0.id != largeSpeechModelId }
+            ?? speech.first
+    }
+
+    var hasLargeSpeechModel: Bool {
+        installedModels.contains { $0.id == largeSpeechModelId }
+    }
+
+    var hasTranslationModel: Bool {
+        workerStatus.llamaAvailable && installedModels.contains { $0.kind == "translate" }
     }
 
     var rewriteModelInstalled: InstalledModel? {
@@ -484,9 +495,6 @@ final class AppState: ObservableObject {
         var next = appSettings
         next.warmSpeechHelper = enabled
         saveAppSettings(next)
-        if !enabled {
-            bridge?.releaseSpeechHelper()
-        }
     }
 
     func setLatencyDiagnostics(_ enabled: Bool) {
@@ -842,17 +850,17 @@ final class AppState: ObservableObject {
                 task: task
             )
             refreshIndicatorVisibility()
-            prepareSpeechHelperIfEnabled()
+            prepareSpeechHelperIfEnabled(language: resolved.spokenLanguage, task: task)
         } catch {
             activeSession = errorSession(error.localizedDescription)
             refreshIndicatorVisibility()
         }
     }
 
-    private func prepareSpeechHelperIfEnabled() {
+    private func prepareSpeechHelperIfEnabled(language: SpokenLanguage, task: SpeechTask) {
         guard appSettings.warmSpeechHelper, let bridge else { return }
         Task.detached {
-            _ = try? bridge.prepareTranscription()
+            _ = try? bridge.prepareTranscription(language: language, task: task)
         }
     }
 
@@ -910,14 +918,24 @@ final class AppState: ObservableObject {
                     )
                     metrics.workerDoneAt = ProcessInfo.processInfo.systemUptime
                     metrics.timings = transcription.timings
-                    let renderResult = try bridge.render(
+                    // A failed translation is a plain transcript, and must be rendered as one.
+                    var renderPrefs = prefs
+                    if transcription.translationError != nil { renderPrefs.outputMode = .plain }
+                    var renderResult = try bridge.render(
                         text: transcription.text,
                         detectedLanguage: transcription.detectedLanguage,
                         modelId: transcription.modelId,
-                        preferences: prefs,
-                        task: task,
+                        textTranslated: transcription.sourceText != nil,
+                        preferences: renderPrefs,
+                        task: transcription.task ?? task,
                         speech: true
                     )
+                    if let reason = transcription.reviewReason {
+                        renderResult.warnings.insert(incompleteTranscriptWarning(reason), at: 0)
+                    }
+                    if let reason = transcription.translationError {
+                        renderResult.warnings.insert(translationFailedWarning(reason), at: 0)
+                    }
                     metrics.renderDoneAt = ProcessInfo.processInfo.systemUptime
                     return .success(transcription, renderResult, metrics)
                 } catch {
@@ -959,7 +977,12 @@ final class AppState: ObservableObject {
 
             case .success(let transcription, let renderResult, let metrics):
                 applyMetrics(metrics)
-                self.activeSession?.rawTranscript = transcription.text
+                self.activeSession?.rawTranscript = transcription.sourceText ?? transcription.text
+                self.activeSession?.task = transcription.task ?? task
+                self.activeSession?.modelId = transcription.modelId
+                if transcription.translationError != nil {
+                    self.activeSession?.preferences.outputMode = .plain
+                }
                 self.activeSession?.detectedLanguage = transcription.detectedLanguage
                 self.activeSession?.elapsedMs = transcription.elapsedMs
                 self.activeSession?.renderResult = renderResult
@@ -1344,17 +1367,30 @@ final class AppState: ObservableObject {
                 hiScript: hi,
                 knScript: kn,
                 detectedLanguage: session.detectedLanguage,
+                modelId: session.modelId,
                 preferences: session.preferences,
                 task: task,
                 speech: session.triggerMode != "typed"
             )
+            let aboutDictation = session.renderResult?.warnings.filter { dictationWarningCodes.contains($0.code) } ?? []
             session.renderResult = result
+            session.renderResult?.warnings.insert(contentsOf: aboutDictation, at: 0)
             session.rewriteReview = nil
             session.acceptedHunkIds = []
             activeSession = session
         } catch {
             showToast("Could not re-render", detail: error.localizedDescription, tone: .error)
         }
+    }
+
+    /// Translate a Review draft with the local translation model.
+    func translateDraft(_ text: String, source: SpokenLanguage, target: SpokenLanguage) async throws -> String {
+        guard let bridge else { throw HewnBridgeError(message: "The local runtime is not available.") }
+        return try await Task.detached { try bridge.translateText(text, source: source, target: target) }.value
+    }
+
+    func cancelDraftTranslation() {
+        bridge?.cancelWorker()
     }
 
     func requestRewriteForSession() {

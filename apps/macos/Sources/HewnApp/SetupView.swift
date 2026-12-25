@@ -292,7 +292,7 @@ struct SetupView: View {
         VStack(alignment: .leading, spacing: 18) {
             stepHeading(
                 "Local models",
-                detail: "Speech and rewrites run on this device. Nothing downloads until you click Download."
+                detail: "Speech, translation and rewrites run on this Mac. You only need the speech model marked Required. Nothing downloads until you click Download."
             )
 
             rule
@@ -306,9 +306,10 @@ struct SetupView: View {
                         installed: installed,
                         progress: progress,
                         busy: state.isBusyModelOp,
+                        workerAvailable: entry.kind == "speech" ? state.workerStatus.whisperAvailable : state.workerStatus.llamaAvailable,
                         onDownload: { state.downloadModel(entry.id) },
                         onCancel: { state.cancelDownload() },
-                        onImport: { state.importModelPrompt(kind: entry.kind) },
+                        onImport: entry.isDefault == true ? { state.importModelPrompt(kind: entry.kind) } : nil,
                         onVerify: { state.verifyModel(entry.id) },
                         onRollback: { state.rollbackModel(entry.id) },
                         onRemove: { state.removeModel(entry.id) }
@@ -398,7 +399,8 @@ struct SetupView: View {
                 }
             )) {
                 ForEach(SpokenLanguage.allCases) { language in
-                    Text(language == .auto ? "Auto (detect language)" : language.pickerLabel)
+                    Text(language == .auto ? "Auto (detect language)"
+                        : language.pickerLabel(withLargeModel: state.hasLargeSpeechModel))
                         .tag(language)
                 }
             }
@@ -446,28 +448,29 @@ struct SetupView: View {
 
     private var outputExplanation: String {
         let language = state.preferences.spokenLanguage
+        if outputMode != .hinglish, let guidance = languageGuidance(
+            spoken: language,
+            mode: outputMode,
+            hasLargeSpeech: state.hasLargeSpeechModel,
+            hasTranslator: state.hasTranslationModel
+        ) {
+            return guidance.note + (guidance.needsModel ? " Find it in Local models." : "")
+        }
         switch outputMode {
         case .plain:
             switch language {
             case .auto: return "Afterquill detects the language and writes it without translating."
-            case _ where language.isExperimental: return experimentalExplanation(language)
             default: return "Speak \(language.displayName) and get \(language.displayName) text."
             }
         case .translateToEnglish:
             switch language {
             case .en: return "You already speak English, so there is nothing to translate."
             case .auto: return "Speak and get English text. Translation runs on this Mac. Experimental languages open in Review first."
-            case .ta: return "English translated from Tamil was often wrong in our tests, so it opens in Review first."
-            case _ where language.isExperimental: return experimentalExplanation(language)
             default: return "Speak \(language.displayName) and get English text. Translation runs on this Mac."
             }
         case .hinglish:
             return "Hindi speech keeps its words but uses English letters: क्या कर रहे हो? becomes kya kar rahe ho?"
         }
-    }
-
-    private func experimentalExplanation(_ language: SpokenLanguage) -> String {
-        "\(language.displayName) is experimental and often wrong with the current speech model. Results open in Review first and are never pasted for you."
     }
 
     private func selectOutputMode(_ mode: OutputMode) {

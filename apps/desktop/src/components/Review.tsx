@@ -540,7 +540,9 @@ export default function Review({ boot, session, onSession, onClose, onOpenModels
                       {renderFailed
                         ? "Fallback: original text"
                         : isEnglishTranslation
-                          ? "Translated locally by whisper.cpp"
+                          ? session.sourceText
+                            ? "Translated on this device by Gemma from the text below"
+                            : "Translated on this device by Whisper"
                           : needsReview
                             ? "Flagged for review"
                             : `Hindi: ${prefs?.hiScript === "romanized" ? "Hinglish" : "native"} · Kannada: ${prefs?.knScript === "romanized" ? "Kanglish" : "native"}`}
@@ -567,6 +569,15 @@ export default function Review({ boot, session, onSession, onClose, onOpenModels
                         })
                       : render.rendered}
                   </p>
+                  {session.sourceText && (
+                    <>
+                      <div className="reading-kicker source-text">
+                        <span>What you said</span>
+                        <span className="reading-note">Check the English against this</span>
+                      </div>
+                      <p className="draft-text source-said" lang="und" dir="auto">{session.sourceText}</p>
+                    </>
+                  )}
                   <div className="reading-legend" aria-label="Legend">
                     <span><span className="legend-swatch token-protected">PR_42</span> Protected: URLs, emails, numbers, identifiers, names, glossary terms</span>
                     <span><span className="legend-swatch token-translit">kya</span> Written from native script or local lexicon</span>
