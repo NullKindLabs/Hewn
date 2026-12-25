@@ -20,6 +20,39 @@ pub const WORKER_SANDBOX_WRAPPER: &str = "/usr/bin/sandbox-exec";
 #[cfg(target_os = "macos")]
 pub const WORKER_SANDBOX_PROFILE: &str = "(version 1)(allow default)(deny network*)";
 
+/// Linux uses bubblewrap (`bwrap`) with `--unshare-net` to place every inference worker inside a
+/// kernel-enforced empty network namespace with minimal read-only binds.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub const LINUX_BWRAP_CANDIDATES: &[&str] = &["/usr/bin/bwrap", "/bin/bwrap"];
+
+/// Describe the active OS network-isolation backend compiled/available on this machine.
+pub fn sandbox_backend_name() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        if validate_unix_wrapper(Path::new(WORKER_SANDBOX_WRAPPER), false).is_ok() {
+            "seatbelt"
+        } else {
+            "unavailable"
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if find_linux_bwrap().is_ok() {
+            "bubblewrap"
+        } else {
+            "unavailable"
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "appcontainer"
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        "unavailable"
+    }
+}
+
 use hewn_core::translate::{check_translation, TranslationPrompt, TRANSLATE_CONTEXT_TOKENS};
 use hewn_core::rewrite::{clean_rewrite_output, format_chat_prompt, PromptTemplate, RewritePrompt};
 
@@ -167,29 +200,56 @@ pub fn bundled_worker_in_resources(resources_root: &Path, binary_name: &str) -> 
     None
 }
 
-/// macOS app-bundle Resources root for the currently running executable
-/// (`Afterquill.app/Contents/MacOS/<exe>` → `Afterquill.app/Contents/Resources`).
-#[cfg(target_os = "macos")]
-fn packaged_resources_root() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let macos_dir = exe.parent()?;
-    let contents_dir = macos_dir.parent()?;
-    Some(contents_dir.join("Resources"))
+/// Packaged resources root for the currently running executable:
+/// - macOS: `Afterquill.app/Contents/MacOS/<exe>` → `Afterquill.app/Contents/Resources`
+/// - Windows: `<install_dir>\<exe>.exe` → `<install_dir>`
+/// - Linux: `/usr/bin/<exe>` or AppImage `usr/bin/<exe>` → `../lib/Afterquill`, `../lib/afterquill`,
+///   `../share/afterquill`, or `<exe_dir>` (no environment variables like `APPDIR` are trusted).
+fn packaged_resources_roots() -> Vec<PathBuf> {
+    let Ok(exe) = std::env::current_exe() else {
+        return Vec::new();
+    };
+    let Some(exe_dir) = exe.parent() else {
+        return Vec::new();
+    };
+    #[cfg(target_os = "macos")]
+    {
+        match exe_dir.parent() {
+            Some(contents_dir) => vec![contents_dir.join("Resources")],
+            None => Vec::new(),
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        vec![exe_dir.to_path_buf()]
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let mut roots = Vec::new();
+        if let Some(prefix) = exe_dir.parent() {
+            roots.push(prefix.join("lib").join("Afterquill"));
+            roots.push(prefix.join("lib").join("afterquill"));
+            roots.push(prefix.join("lib").join("hewn-desktop"));
+            roots.push(prefix.join("share").join("afterquill"));
+        }
+        roots.push(exe_dir.to_path_buf());
+        roots
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        Vec::new()
+    }
 }
 
 /// Locate a worker strictly inside Afterquill's packaged bundle. No environment variables, no PATH
 /// lookup and no user-writable/untrusted locations are consulted.
 pub fn discover_desktop_worker(binary_name: &str) -> Option<PathBuf> {
-    #[cfg(target_os = "macos")]
-    {
-        let root = packaged_resources_root()?;
-        bundled_worker_in_resources(&root, binary_name)
+    for root in packaged_resources_roots() {
+        if let Some(path) = bundled_worker_in_resources(&root, binary_name) {
+            return Some(path);
+        }
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = binary_name;
-        None
-    }
+    None
 }
 
 /// Packaged llama.cpp completion worker (`llama-completion`) inside Afterquill's bundle only.
@@ -248,52 +308,65 @@ fn truncate_chars(s: &str, max: usize) -> String {
 }
 
 /// Run a worker process with piped output, no inherited environment and a hard deadline.
-/// On macOS the worker is launched through the OS `sandbox-exec` wrapper; elsewhere the runner
-/// fails closed because no OS network-isolation adapter is available.
+/// On macOS the worker runs under `/usr/bin/sandbox-exec`, on Linux under `/usr/bin/bwrap
+/// --unshare-net` (least-privilege read-only binds), and on Windows inside a zero-capability
+/// AppContainer + Job Object. Any missing/failed sandbox fails closed with `WorkerError::Isolation`.
 pub fn run_process(
     program: &Path,
     args: &[String],
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<ProcessOutput, WorkerError> {
-    if cancel.load(Ordering::SeqCst) {
-        return Err(WorkerError::Cancelled);
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (program, args, timeout, cancel);
-        return Err(WorkerError::Isolation(
-            "OS network isolation for inference workers is not implemented on this platform build, so the worker was not started. Nothing was sent anywhere.".into(),
-        ));
-    }
-    #[cfg(target_os = "macos")]
-    {
-        run_process_via_wrapper(
-            Path::new(WORKER_SANDBOX_WRAPPER),
-            WORKER_SANDBOX_PROFILE,
-            program,
-            args,
-            timeout,
-            cancel,
-        )
-    }
+    run_process_with_read_paths(program, args, &[], timeout, cancel)
 }
 
-/// Exec-first bounded launch: spawn `wrapper -p <profile> --? program args...` with no pre-exec
-/// hook in this multi-threaded parent. All waiting happens after `spawn()` returns, so a slow,
-/// hung or failing wrapper is killed by the normal deadline/cancel loop.
-#[cfg(target_os = "macos")]
-pub fn run_process_via_wrapper(
-    wrapper: &Path,
-    profile: &str,
+/// Same as `run_process`, also granting the OS sandbox read-only access to the listed files or
+/// directories (model weights, private temp WAV/prompt files).
+pub fn run_process_with_read_paths(
     program: &Path,
     args: &[String],
+    read_paths: &[&Path],
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<ProcessOutput, WorkerError> {
     if cancel.load(Ordering::SeqCst) {
         return Err(WorkerError::Cancelled);
     }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = read_paths;
+        let prefix = ["-p".to_string(), WORKER_SANDBOX_PROFILE.to_string()];
+        run_process_via_wrapper_args(
+            Path::new(WORKER_SANDBOX_WRAPPER),
+            &prefix,
+            program,
+            args,
+            timeout,
+            cancel,
+            false,
+        )
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let wrapper = find_linux_bwrap()?;
+        let prefix = build_linux_bwrap_args(program, read_paths);
+        run_process_via_wrapper_args(&wrapper, &prefix, program, args, timeout, cancel, true)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        crate::windows_sandbox::run_sandboxed(program, args, read_paths, timeout, cancel)
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        let _ = (program, args, read_paths, timeout, cancel);
+        Err(WorkerError::Isolation(
+            "OS network isolation for inference workers is not implemented on this platform build, so the worker was not started. Nothing was sent anywhere.".into(),
+        ))
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn validate_unix_wrapper(wrapper: &Path, require_root_owned: bool) -> Result<(), WorkerError> {
     let wrapper_meta = std::fs::symlink_metadata(wrapper).map_err(|e| {
         WorkerError::Isolation(format!(
             "OS sandbox wrapper {} is unavailable ({e}); refusing to start an unsandboxed inference worker",
@@ -306,21 +379,167 @@ pub fn run_process_via_wrapper(
             wrapper.display()
         )));
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if wrapper_meta.permissions().mode() & 0o111 == 0 {
-            return Err(WorkerError::Isolation(format!(
-                "OS sandbox wrapper {} is not executable; refusing to start an unsandboxed inference worker",
-                wrapper.display()
-            )));
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let mode = wrapper_meta.permissions().mode();
+    if mode & 0o111 == 0 {
+        return Err(WorkerError::Isolation(format!(
+            "OS sandbox wrapper {} is not executable; refusing to start an unsandboxed inference worker",
+            wrapper.display()
+        )));
+    }
+    if require_root_owned && (wrapper_meta.uid() != 0 || mode & 0o022 != 0) {
+        return Err(WorkerError::Isolation(format!(
+            "OS sandbox wrapper {} is not root-owned and protected from writes; refusing to start an unsandboxed inference worker",
+            wrapper.display()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) fn find_linux_bwrap() -> Result<PathBuf, WorkerError> {
+    let mut last_err = None;
+    for candidate in LINUX_BWRAP_CANDIDATES {
+        let p = Path::new(candidate);
+        match validate_unix_wrapper(p, true) {
+            Ok(()) => return Ok(p.to_path_buf()),
+            Err(e) => last_err = Some(e),
         }
     }
+    Err(last_err.unwrap_or_else(|| {
+        WorkerError::Isolation(
+            "bubblewrap (bwrap) is not installed; install the bubblewrap package to run local inference safely inside a network-isolated sandbox.".into(),
+        )
+    }))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn is_covered_by_system_ro_bind(path: &Path) -> bool {
+    for prefix in ["/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/", "/lib32/"] {
+        if path.starts_with(prefix) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Build least-privilege bubblewrap arguments for Linux worker isolation:
+/// - `--unshare-net` creates an empty network namespace (no loopback, external network, DNS, or
+///   listening sockets).
+/// - `--die-with-parent` guarantees workers cannot survive if the app exits unexpectedly.
+/// - Only standard runtime libraries, the worker binary, and explicit input paths are bound
+///   read-only; `/etc/resolv.conf`, `/etc/hosts`, `/run`, `/var`, and `$HOME` are not exposed.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) fn build_linux_bwrap_args(program: &Path, read_paths: &[&Path]) -> Vec<String> {
+    let mut args = vec![
+        "--unshare-net".to_string(),
+        "--unshare-pid".to_string(),
+        "--unshare-ipc".to_string(),
+        "--unshare-uts".to_string(),
+        "--die-with-parent".to_string(),
+        "--new-session".to_string(),
+        "--ro-bind".to_string(),
+        "/usr".to_string(),
+        "/usr".to_string(),
+    ];
+    for sys_path in ["/lib", "/lib64", "/lib32", "/bin", "/sbin"] {
+        let p = Path::new(sys_path);
+        if let Ok(meta) = std::fs::symlink_metadata(p) {
+            if meta.file_type().is_symlink() {
+                if let Ok(target) = std::fs::read_link(p) {
+                    args.push("--symlink".into());
+                    args.push(target.to_string_lossy().to_string());
+                    args.push(sys_path.into());
+                }
+            } else if meta.file_type().is_dir() {
+                args.push("--ro-bind".into());
+                args.push(sys_path.into());
+                args.push(sys_path.into());
+            }
+        }
+    }
+    if Path::new("/etc/ld.so.cache").is_file() {
+        args.push("--ro-bind".into());
+        args.push("/etc/ld.so.cache".into());
+        args.push("/etc/ld.so.cache".into());
+    }
+    args.extend([
+        "--proc".into(),
+        "/proc".into(),
+        "--dev".into(),
+        "/dev".into(),
+        "--tmpfs".into(),
+        "/tmp".into(),
+    ]);
+
+    let mut bound: Vec<PathBuf> = Vec::new();
+    let mut add_ro_bind = |p: &Path| {
+        let resolved = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        if !resolved.exists() || is_covered_by_system_ro_bind(&resolved) {
+            return;
+        }
+        if bound.iter().any(|existing| existing == &resolved || resolved.starts_with(existing)) {
+            return;
+        }
+        let s = resolved.to_string_lossy().to_string();
+        args.push("--ro-bind".into());
+        args.push(s.clone());
+        args.push(s);
+        // Also bind the original non-canonical path if different (e.g. symlinked temp dir),
+        // skipping when the parent is a symlink inside a system dir.
+        if p != resolved && !is_covered_by_system_ro_bind(p) && p.exists() {
+            let orig = p.to_string_lossy().to_string();
+            if !bound.iter().any(|existing| existing == p) {
+                args.push("--ro-bind".into());
+                args.push(resolved.to_string_lossy().to_string());
+                args.push(orig);
+                bound.push(p.to_path_buf());
+            }
+        }
+        bound.push(resolved);
+    };
+
+    add_ro_bind(program);
+    for p in read_paths {
+        add_ro_bind(p);
+    }
+    args.push("--".into());
+    args
+}
+
+/// Exec-first bounded launch: spawn `wrapper -p <profile> program args...` with no pre-exec
+/// hook in this multi-threaded parent.
+#[cfg(target_os = "macos")]
+pub fn run_process_via_wrapper(
+    wrapper: &Path,
+    profile: &str,
+    program: &Path,
+    args: &[String],
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<ProcessOutput, WorkerError> {
+    let prefix = ["-p".to_string(), profile.to_string()];
+    run_process_via_wrapper_args(wrapper, &prefix, program, args, timeout, cancel, false)
+}
+
+#[cfg(unix)]
+pub fn run_process_via_wrapper_args(
+    wrapper: &Path,
+    wrapper_args: &[String],
+    program: &Path,
+    args: &[String],
+    timeout: Duration,
+    cancel: &AtomicBool,
+    require_root_owned: bool,
+) -> Result<ProcessOutput, WorkerError> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err(WorkerError::Cancelled);
+    }
+    validate_unix_wrapper(wrapper, require_root_owned)?;
     let started = Instant::now();
     let mut command = Command::new(wrapper);
     command
-        .arg("-p")
-        .arg(profile)
+        .args(wrapper_args)
         .arg(program)
         .args(args)
         .env_clear()
@@ -679,7 +898,7 @@ pub(crate) fn transcribe_wav_cli_with_task(
     }
     let threads = worker_threads();
     let args = whisper_args(model_path, wav_path, language, task, threads);
-    let output = run_process(whisper_cli, &args, timeout, cancel)?;
+    let output = run_process_with_read_paths(whisper_cli, &args, &[model_path, wav_path], timeout, cancel)?;
     let detected_language = parse_detected_language(&output.stderr);
     let text = clean_whisper_text(&output.stdout);
     if text.is_empty() {
@@ -794,7 +1013,7 @@ fn run_llama(
     for stop in request.stops {
         args.extend(["-r".into(), stop.clone()]);
     }
-    let output = run_process(llama_cli, &args, timeout, cancel);
+    let output = run_process_with_read_paths(llama_cli, &args, &[model_path, prompt_path.as_path()], timeout, cancel);
     drop(prompt_guard);
     Ok(output?.stdout)
 }
@@ -1230,6 +1449,251 @@ whisper_print_timings:       total time =    310.00 ms
         assert!(matches!(err, WorkerError::Failed { .. }), "missing program through real wrapper: {err:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn linux_bwrap_denies_network_clears_env_and_enforces_deadline_and_cancel() {
+        use std::io::Write;
+        use std::net::TcpListener;
+
+        if find_linux_bwrap().is_err() {
+            // Skip only if bubblewrap is genuinely absent; runtime itself still fails closed.
+            return;
+        }
+
+        // 1. Cleared environment (no HOME, no HTTP_PROXY/HTTPS_PROXY).
+        std::env::set_var("HEWN_SECRET_PROBE", "do-not-leak");
+        let env_out = run_process(
+            Path::new("/usr/bin/env"),
+            &[],
+            Duration::from_secs(3),
+            &AtomicBool::new(false),
+        )
+        .expect("bwrap env");
+        std::env::remove_var("HEWN_SECRET_PROBE");
+        assert!(env_out.stdout.contains("PATH=/usr/bin:/bin"), "{}", env_out.stdout);
+        assert!(!env_out.stdout.contains("HEWN_SECRET_PROBE"), "{}", env_out.stdout);
+        assert!(!env_out.stdout.contains("HOME="), "{}", env_out.stdout);
+
+        // 2. Kernel network namespace isolation blocks loopback while unsandboxed control connects.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_server = stop.clone();
+        let server = std::thread::spawn(move || {
+            let mut served = 0usize;
+            while !stop_server.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.write_all(b"ok");
+                        let _ = stream.flush();
+                        served += 1;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+            served
+        });
+        let py_probe = format!(
+            "import socket; c=socket.create_connection(('127.0.0.1', {}), 2); print(c.recv(16).decode()); c.close()",
+            addr.port()
+        );
+        let control = std::process::Command::new("/usr/bin/python3")
+            .args(["-c", &py_probe])
+            .output()
+            .expect("control python3");
+        assert!(control.status.success(), "control failed: {control:?}");
+        assert_eq!(String::from_utf8_lossy(&control.stdout).trim(), "ok");
+
+        let denied = run_process(
+            Path::new("/usr/bin/python3"),
+            &["-c".into(), py_probe],
+            Duration::from_secs(5),
+            &AtomicBool::new(false),
+        );
+        assert!(
+            matches!(denied, Err(WorkerError::Failed { .. })),
+            "bwrap child must be denied loopback network: {denied:?}"
+        );
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(server.join().unwrap_or(0), 1, "only unsandboxed control may reach server");
+
+        // 3. Deadline and cancellation kill sandboxed child promptly.
+        let start = Instant::now();
+        let err = run_process(
+            Path::new("/bin/sleep"),
+            &["2".into()],
+            Duration::from_millis(120),
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+        assert_eq!(err, WorkerError::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(2));
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let c2 = cancel.clone();
+        let handle = std::thread::spawn(move || {
+            run_process(Path::new("/bin/sleep"), &["2".into()], Duration::from_secs(5), &c2)
+        });
+        std::thread::sleep(Duration::from_millis(80));
+        cancel.store(true, Ordering::SeqCst);
+        assert_eq!(handle.join().unwrap().unwrap_err(), WorkerError::Cancelled);
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn linux_wrapper_validation_and_private_prompt_file_fail_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = test_dir("linux-wrapper");
+        let cancel = AtomicBool::new(false);
+        let no_args: Vec<String> = Vec::new();
+
+        // Missing or non-root-owned wrapper is refused (never falls back unsandboxed).
+        let missing = dir.join("missing-bwrap");
+        assert!(matches!(
+            run_process_via_wrapper_args(&missing, &[], Path::new("/usr/bin/true"), &no_args, Duration::from_secs(1), &cancel, true),
+            Err(WorkerError::Isolation(_))
+        ));
+        let user_owned = dir.join("fake-bwrap");
+        std::fs::write(&user_owned, "#!/bin/sh\nexec \"$@\"\n").unwrap();
+        std::fs::set_permissions(&user_owned, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if unsafe { libc_geteuid() } != 0 {
+            assert!(matches!(
+                run_process_via_wrapper_args(&user_owned, &[], Path::new("/usr/bin/true"), &no_args, Duration::from_secs(1), &cancel, true),
+                Err(WorkerError::Isolation(_))
+            ));
+        }
+
+        if find_linux_bwrap().is_ok() {
+            // Rewrite prompt file is mounted read-only, mode 0600, absent from argv, and deleted on exit.
+            let script = dir.join("fake-llama-completion");
+            std::fs::write(
+                &script,
+                "#!/bin/sh\nprev=''\nfor a in \"$@\"; do\n  echo \"ARG:$a\"\n  if [ \"$prev\" = \"-f\" ]; then echo \"MODE:$(stat -c '%a' \"$a\")\"; fi\n  prev=\"$a\"\ndone\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let prompt = RewritePrompt {
+                system: "SYSTEM SECRET".into(),
+                user: "transcript secret 9876".into(),
+                max_output_tokens: 64,
+                estimated_tokens: 80,
+            };
+            let temp_dir = dir.join("tmp");
+            let out = rewrite_with_llama(
+                &script,
+                &script,
+                &prompt,
+                PromptTemplate::ChatMl,
+                &temp_dir,
+                Duration::from_secs(5),
+                &cancel,
+            )
+            .expect("bwrap rewrite_with_llama");
+            assert!(out.contains("MODE:600"), "{out}");
+            assert!(!out.contains("transcript secret 9876"), "{out}");
+            assert!(!out.contains("SYSTEM SECRET"), "{out}");
+            let leftover: Vec<_> = std::fs::read_dir(&temp_dir)
+                .map(|rd| rd.flatten().collect())
+                .unwrap_or_default();
+            assert!(leftover.is_empty(), "prompt temp file must be deleted: {leftover:?}");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    unsafe fn libc_geteuid() -> u32 {
+        extern "C" {
+            fn geteuid() -> u32;
+        }
+        geteuid()
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_appcontainer_denies_loopback_while_control_connects() {
+        use std::io::Read;
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_server = stop.clone();
+        let server = std::thread::spawn(move || {
+            let mut served = 0usize;
+            while !stop_server.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        // On Windows Winsock2, accepted sockets inherit the listener's nonblocking
+                        // mode. Switch back to blocking with bounded timeouts and drain the HTTP
+                        // request before replying + FIN shutdown so curl never sees a TCP RST (56).
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                        let mut req = Vec::with_capacity(512);
+                        let mut buf = [0u8; 512];
+                        while req.len() < 4096 {
+                            match stream.read(&mut buf) {
+                                Ok(0) => break,
+                                Ok(n) => {
+                                    req.extend_from_slice(&buf[..n]);
+                                    if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                                        break;
+                                    }
+                                }
+                                Err(e)
+                                    if e.kind() == std::io::ErrorKind::WouldBlock
+                                        || e.kind() == std::io::ErrorKind::TimedOut =>
+                                {
+                                    break;
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        let _ = std::io::Write::write_all(
+                            &mut stream,
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                        );
+                        let _ = std::io::Write::flush(&mut stream);
+                        let _ = stream.shutdown(std::net::Shutdown::Write);
+                        served += 1;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+            served
+        });
+        let curl = PathBuf::from(r"C:\Windows\System32\curl.exe");
+        let url = format!("http://{addr}/");
+        let control = std::process::Command::new(&curl)
+            .args(["-sS", "--max-time", "3", &url])
+            .output()
+            .expect("control curl.exe");
+        assert!(control.status.success(), "control failed: {control:?}");
+        assert_eq!(String::from_utf8_lossy(&control.stdout), "ok");
+
+        let denied = run_process(
+            &curl,
+            &["-sS".into(), "--max-time".into(), "3".into(), url],
+            Duration::from_secs(6),
+            &AtomicBool::new(false),
+        );
+        assert!(
+            matches!(denied, Err(WorkerError::Failed { .. })),
+            "AppContainer must deny loopback network: {denied:?}"
+        );
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(server.join().unwrap_or(0), 1, "only unsandboxed control may reach server");
     }
 
 }

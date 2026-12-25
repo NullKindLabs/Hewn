@@ -4,11 +4,11 @@ Offline, local-first desktop dictation by NullKind Labs. Push the shortcut, spea
 
 Afterquill is the product name adopted for this preview (the repository is now `NullKindLabs/afterquill`; old `NullKindLabs/Hewn` links redirect. Crate names, bundle ID `dev.nullkind.hewn`, local data folder and stored preferences/history/models keep their original identifiers for compatibility). The approved quill-A mark is source-identical from `apps/desktop/src-tauri/icons/afterquill-icon.svg` and `afterquill-mark.svg`; generated app/DMG/desktop icons and the menu-bar template derive from those sources.
 
-This repository currently delivers the **Apple silicon macOS preview** first. Windows and Linux packaging and the multilingual speech pilot remain later milestones.
+This repository supports **macOS (Apple silicon, native SwiftUI + AppKit)**, **Windows (x64 NSIS installer, Tauri 2 + React)**, and **Linux (amd64 AppImage & `.deb`, Tauri 2 + React)** sharing the same Rust core and runtime. See [`docs/CROSS_PLATFORM.md`](docs/CROSS_PLATFORM.md) for the platform-by-feature parity matrix, OS-specific limitations (including Wayland and X11/Windows focus verification), and validation status.
 
 ## Mac preview artifacts
 
-The Apple silicon macOS app is a **native SwiftUI + AppKit** app (`apps/macos`) linked against the shared Rust core and local runtime via a C ABI bridge (`crates/hewn-ffi`). The cross-platform Tauri 2 + React shell (`apps/desktop`) is preserved for future Windows and Linux builds.
+The Apple silicon macOS app is a **native SwiftUI + AppKit** app (`apps/macos`) linked against the shared Rust core and local runtime via a C ABI bridge (`crates/hewn-ffi`). The cross-platform Tauri 2 + React shell (`apps/desktop`) ships on Windows and Linux.
 
 ```bash
 ./apps/macos/Tests/run-tests.sh
@@ -49,11 +49,11 @@ The language picker includes English, Spanish, French, Hindi, Kannada, Bengali, 
 Two optional models in **Local models** do better:
 
 - **Whisper Large v3** (1.08 GB) makes Kannada text usable and Hindi much more accurate. Afterquill uses it only for Kannada, Hindi, Tamil and the Beta languages. Every other language keeps the fast standard model.
-- **Gemma 4 E2B** (2.84 GB, about 4.6 GB of memory while it works) translates text on this Mac. With both models, Afterquill writes your Kannada down first and then translates it to English. In our test 15 of 24 spoken Kannada sentences kept their full meaning, so check the result: numbers and small words can be wrong.
+- **Gemma 4 E2B** (2.84 GB, about 4.6 GB of memory while it works) translates text on your computer. With both models, Afterquill writes your Kannada down first and then translates it to English. In our test 15 of 24 spoken Kannada sentences kept their full meaning, so check the result: numbers and small words can be wrong.
 
 Review always opens first, and nothing is pasted for you, for Beta languages, text translated by Gemma, Tamil to English, Hindi to English without Whisper Large, and any transcript that looks garbled. Kannada leaves Beta when Whisper Large is installed. If a translation fails, Review shows what you said.
 
-Enable **Review before inserting** to check every draft first. Choose **Translate draft** in Review to translate between any two of the 22 languages with Gemma. Without it, macOS 26 or later uses the Apple translation packs on your Mac.
+Enable **Review before inserting** to check every draft first. In the macOS app, choose **Translate draft** in Review to translate between any two of the 22 languages with Gemma. Without it, macOS 26 or later uses the Apple translation packs on your Mac.
 
 ### Appearance
 

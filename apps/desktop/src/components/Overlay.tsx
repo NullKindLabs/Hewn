@@ -1,190 +1,84 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke, isTauriRuntime, listen } from "../lib/bridge";
-import { languageLabel } from "../lib/format";
-import { applyTheme } from "../lib/theme";
-import type { Bootstrap, SessionView } from "../lib/types";
-import { PixelSwarm, usePrefersReducedMotion } from "./Artwork";
-import type { SwarmMode } from "./Artwork";
+import { accentWaveColor, applyAccent, applyReduceMotion, applyTheme, getReduceMotionPref } from "../lib/theme";
+import type { AccentPreference, AppearanceEvent, AudioLevel, Bootstrap, SessionView } from "../lib/types";
+import { usePrefersReducedMotion } from "./Artwork";
 
-function spokenLabel(code: string): string {
-  return code === "auto" ? "Auto language" : languageLabel(code);
+const STATIC_CURRENT = 6 / 7;
+const STATIC_DELAYED = 2 / 3;
+
+/**
+ * Approved 62 × 24 continuous two-stroke wave path matching native macOS `IndicatorWaveShape`.
+ * Current sample drives the center peak; the ~75 ms delayed sample drives the shoulders.
+ */
+function buildWavePath(current: number, delayed: number): string {
+  const c = Math.max(0, Math.min(1, Number.isFinite(current) ? current : 0));
+  const d = Math.max(0, Math.min(1, Number.isFinite(delayed) ? delayed : 0));
+  const a = 1 + 6 * d;
+  const b = 1 + 7 * c;
+  const top = 12 - a;
+  const low = 12 + b;
+  const rx = 31;
+  const ry = low;
+  return [
+    "M 9 12",
+    "L 14 12",
+    `C 18 12 20 ${top.toFixed(2)} 24 ${top.toFixed(2)}`,
+    `C 27 ${top.toFixed(2)} 25 ${low.toFixed(2)} 28 ${low.toFixed(2)}`,
+    `C ${rx} ${ry.toFixed(2)} 36 ${(12 - b).toFixed(2)} 39 ${(12 - b).toFixed(2)}`,
+    `C 42 ${(12 - b).toFixed(2)} 40 ${(12 + a).toFixed(2)} 43 ${(12 + a).toFixed(2)}`,
+    `C 46 ${(12 + a).toFixed(2)} 47 12 51 12`,
+    "L 53 12",
+  ].join(" ");
 }
 
-function scriptHint(session: SessionView): string {
-  const p = session.preferences;
-  if (!p) return "";
-  const parts: string[] = [];
-  if (p.hiScript === "romanized") parts.push("Hinglish");
-  if (p.knScript === "romanized") parts.push("Kanglish");
-  const lang = spokenLabel(p.spokenLanguage);
-  return parts.length ? `${lang} · ${parts.join(" + ")}` : lang;
-}
-
-/** Browser-preview fixtures only. Never used inside the Tauri runtime. */
-function previewSession(kind: string): SessionView | null {
-  if (kind === "idle") return null;
-  const base: SessionView = {
-    id: "preview-overlay",
-    generation: 0,
-    stage: "recording",
-    source: "microphone",
-    appId: "com.apple.TextEdit",
-    appName: "TextEdit",
-    targetCaptured: true,
-    preferences: {
-      schemaVersion: 1,
-      spokenLanguage: "auto",
-      hiScript: "romanized",
-      knScript: "native",
-      resolvedFromApp: null,
-      spokenLanguageOverridden: false,
-      hiScriptOverridden: false,
-      knScriptOverridden: false,
-    },
-    originalAsr: null,
-    render: null,
-    rewrite: null,
-    rewriteState: "idle",
-    timings: {},
-    committed: false,
-    createdAtUnix: 0,
-    triggerMode: "hold",
-  };
-  if (kind === "transcribing") return { ...base, stage: "transcribing" };
-  if (kind === "rendering") return { ...base, stage: "rendering" };
-  if (kind === "inserting") return { ...base, stage: "inserting" };
-  if (kind === "review") return { ...base, stage: "review" };
-  if (kind === "rewriting") return { ...base, stage: "review", rewriteState: "running" };
-  if (kind === "cancelled") return { ...base, stage: "cancelled" };
-  if (kind === "inserted") {
-    return {
-      ...base,
-      stage: "ready",
-      committed: true,
-      insertion: {
-        mode: "directPaste",
-        pasted: true,
-        copiedToClipboard: true,
-        clipboardRestored: null,
-        manualPasteRequired: false,
-        headline: "Inserted at the cursor",
-        detail:
-          "Pasted once at the cursor in the original field; the expected text was confirmed. The transcript remains on your clipboard; Afterquill does not automatically restore your previous clipboard.",
-      },
-    };
-  }
-  if (kind === "copied") {
-    return {
-      ...base,
-      stage: "ready",
-      committed: true,
-      insertion: {
-        mode: "clipboardCopy",
-        pasted: false,
-        copiedToClipboard: true,
-        clipboardRestored: null,
-        manualPasteRequired: true,
-        reason: "targetChanged",
-        headline: "Copied — press ⌘V to paste",
-        detail:
-          "The destination changed during dictation, so Afterquill did not paste into the new field. The transcript is on your clipboard; switch back to your original field and press ⌘V to paste it.",
-      },
-    };
-  }
-  if (kind === "unconfirmed") {
-    return {
-      ...base,
-      stage: "ready",
-      committed: true,
-      insertion: {
-        mode: "manualOnly",
-        pasted: false,
-        copiedToClipboard: false,
-        clipboardRestored: null,
-        manualPasteRequired: true,
-        reason: "clipboardOwnershipLost",
-        headline: "Clipboard changed — not copied",
-        detail:
-          "Another app changed the clipboard before Afterquill could paste, so Afterquill did not paste and left the newer clipboard contents untouched. The transcript is still in Afterquill Review; copy it from there if you need it.",
-      },
-    };
-  }
-  if (kind === "error") {
-    return {
-      ...base,
-      stage: "error",
-      error: {
-        code: "transcriptionFailed",
-        message: "The local speech worker stopped before returning a transcript. Nothing was inserted.",
-        nextAction: "retryDictation",
-        retryable: true,
-      },
-    };
-  }
-  return base;
-}
-
-type HudKind = "idle" | "listening" | "busy" | "inserted" | "copied" | "unconfirmed" | "error" | "cancelled";
-type HudTone = "neutral" | "listening" | "busy" | "ok" | "copy" | "warn" | "error" | "muted";
-
-interface HudContent {
-  kind: HudKind;
-  title: string;
-  hint: string;
-  meta?: string;
-  swarm: SwarmMode;
-  active?: boolean;
-  tone: HudTone;
-  role?: "status" | "alert";
-}
-
-function previewMeta(tauri: boolean, hint = ""): string | undefined {
-  const parts = [hint, ...(tauri ? [] : ["Preview fixture"])].filter(Boolean);
-  return parts.length ? parts.join(" · ") : undefined;
-}
-
+/**
+ * Quiet 64 × 26 click-through, non-activating recording capsule.
+ * Shown ONLY while a shortcut-held or hands-free capture is active.
+ * Contains NO text, NO spinner, NO checkmark, and NO completion/failure state.
+ */
 export default function Overlay() {
   const tauri = isTauriRuntime();
-  const reducedMotion = usePrefersReducedMotion();
-  const params = new URLSearchParams(window.location.search);
-  const forced = params.get("state");
-  const [session, setSession] = useState<SessionView | null>(() => (!tauri && forced ? previewSession(forced) : null));
-  const [level, setLevel] = useState(0);
-  const simulated = !tauri && forced === "listening" && !reducedMotion;
-
-  // Synthetic preview amplitude for browser-only fixture review. The real app reads get_audio_level.
-  useEffect(() => {
-    if (!simulated) {
-      setLevel(0);
-      return;
+  const osReduced = usePrefersReducedMotion();
+  const [reduceMotion, setReduceMotion] = useState(() => osReduced || getReduceMotionPref());
+  const [accent, setAccent] = useState<AccentPreference>(() => {
+    try {
+      const saved = localStorage.getItem("hewn.accent");
+      if (saved === "petrol" || saved === "purple" || saved === "graphite") return saved;
+    } catch {
+      // ignore
     }
-    let phase = 0;
-    const id = window.setInterval(() => {
-      phase += 0.22;
-      const wave = 0.42 + Math.sin(phase) * 0.28 + Math.sin(phase * 2.3) * 0.1;
-      setLevel(Math.max(0, Math.min(1, wave)));
-    }, 90);
-    return () => window.clearInterval(id);
-  }, [simulated]);
+    return "graphite";
+  });
+  const [active, setActive] = useState<boolean>(() => !tauri);
+  const [current, setCurrent] = useState(0);
+  const [delayed, setDelayed] = useState(0);
+
+  useEffect(() => {
+    setReduceMotion(osReduced || getReduceMotionPref());
+  }, [osReduced]);
 
   useEffect(() => {
     document.body.classList.add("is-overlay");
-    return () => document.body.classList.remove("is-overlay");
+    document.documentElement.classList.add("is-overlay-html");
+    return () => {
+      document.body.classList.remove("is-overlay");
+      document.documentElement.classList.remove("is-overlay-html");
+    };
   }, []);
 
   useEffect(() => {
-    if (tauri) return;
-    try {
-      const stored = localStorage.getItem("hewn.preview.state.v1");
-      const theme = stored ? JSON.parse(stored)?.settings?.theme ?? "dark" : "dark";
-      applyTheme(theme === "light" || theme === "dark" ? theme : "system");
-    } catch {
-      applyTheme("dark");
+    if (!tauri) {
+      applyAccent(accent);
+      if (osReduced || getReduceMotionPref()) {
+        setCurrent(STATIC_CURRENT);
+        setDelayed(STATIC_DELAYED);
+      } else {
+        setCurrent(0.45);
+        setDelayed(0.28);
+      }
+      return;
     }
-  }, [tauri]);
-
-  useEffect(() => {
-    if (!tauri) return;
     let disposed = false;
     const unlisteners: Array<() => void> = [];
     (async () => {
@@ -192,216 +86,121 @@ export default function Overlay() {
         const boot = await invoke<Bootstrap>("bootstrap");
         if (disposed) return;
         applyTheme(boot.settings.theme);
-        if (boot.session) setSession(boot.session);
-        const un = await listen<SessionView>("hewn://session", (next) => {
+        applyAccent(boot.settings.accent ?? "graphite");
+        applyReduceMotion(getReduceMotionPref());
+        setAccent(boot.settings.accent ?? "graphite");
+        const isShortcutRecording =
+          boot.session?.stage === "recording" &&
+          (boot.session.triggerMode === "hold" || boot.session.triggerMode === "handsFree");
+        setActive(Boolean(isShortcutRecording));
+
+        const unSession = await listen<SessionView>("hewn://session", (next) => {
           if (disposed) return;
-          setSession(next);
-          if (next.stage !== "recording") setLevel(0);
+          const visible =
+            next.stage === "recording" &&
+            (next.triggerMode === "hold" || next.triggerMode === "handsFree");
+          setActive(visible);
+          if (!visible) {
+            setCurrent(0);
+            setDelayed(0);
+          }
         });
-        if (disposed) un();
-        else unlisteners.push(un);
+        if (disposed) unSession();
+        else unlisteners.push(unSession);
+
+        const unAppearance = await listen<AppearanceEvent>("hewn://appearance", (ev) => {
+          if (disposed) return;
+          applyTheme(ev.theme);
+          applyAccent(ev.accent);
+          setAccent(ev.accent);
+          setReduceMotion(osReduced || getReduceMotionPref());
+        });
+        if (disposed) unAppearance();
+        else unlisteners.push(unAppearance);
       } catch {
-        // Overlay stays in its idle state if bootstrap fails.
+        // Keep capsule quiet on bootstrap failure.
       }
     })();
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === "hewn.reduceMotion") {
+        setReduceMotion(osReduced || e.newValue === "true");
+      } else if (e.key === "hewn.accent" && (e.newValue === "graphite" || e.newValue === "petrol" || e.newValue === "purple")) {
+        setAccent(e.newValue);
+        applyAccent(e.newValue);
+      }
+    };
+    window.addEventListener("storage", onStorage);
     return () => {
       disposed = true;
+      window.removeEventListener("storage", onStorage);
       unlisteners.forEach((u) => u());
     };
-  }, [tauri]);
+  }, [tauri, osReduced]);
 
-  // Only poll local microphone amplitude while recording, and never under Reduce Motion.
+  // Poll smoothed local RMS only while shortcut/hands-free capture is active and motion is enabled.
   useEffect(() => {
-    if (!tauri || reducedMotion || !session || session.stage !== "recording") {
-      if (session?.stage !== "recording" || reducedMotion) setLevel(0);
+    if (!tauri || !active || reduceMotion) {
+      if (!active) {
+        setCurrent(0);
+        setDelayed(0);
+      }
       return;
     }
     let disposed = false;
-    const id = window.setInterval(async () => {
+    let timer: number | null = null;
+    const poll = async () => {
+      if (disposed) return;
       try {
-        const info = await invoke<{ level: number; elapsedMs: number; recording: boolean }>("get_audio_level");
-        if (!disposed) setLevel(info.recording ? info.level : 0);
+        const info = await invoke<AudioLevel>("get_audio_level");
+        if (disposed) return;
+        if (info.recording) {
+          setCurrent(info.level);
+          setDelayed(info.delayedLevel ?? info.level);
+        } else {
+          setCurrent(0);
+          setDelayed(0);
+        }
       } catch {
-        // ignore transient errors
+        // ignore transient close errors
       }
-    }, 70);
+      if (!disposed) {
+        timer = window.setTimeout(poll, 33);
+      }
+    };
+    void poll();
     return () => {
       disposed = true;
-      window.clearInterval(id);
+      if (timer !== null) window.clearTimeout(timer);
     };
-  }, [tauri, reducedMotion, session?.stage, session?.id]);
+  }, [tauri, active, reduceMotion]);
 
-  const content = useMemo<HudContent>(() => {
-    if (!session) {
-      return {
-        kind: "idle",
-        title: "Afterquill is ready",
-        hint: "Hold ⌥ Option in any text field to dictate.",
-        meta: previewMeta(tauri),
-        swarm: "idle",
-        tone: "neutral",
-      };
-    }
-    switch (session.stage) {
-      case "recording": {
-        const hint = session.triggerMode === "toggle" ? "Finish from tray or Afterquill · Esc cancels" : "Release Option to transcribe · Esc cancels";
-        return {
-          kind: "listening",
-          title: "Listening",
-          hint,
-          meta: previewMeta(tauri, scriptHint(session)),
-          swarm: "listening",
-          active: true,
-          tone: "listening",
-        };
-      }
-      case "transcribing":
-        return {
-          kind: "busy",
-          title: "Transcribing",
-          hint: "Speech is processed on this Mac.",
-          meta: previewMeta(tauri),
-          swarm: "rows",
-          active: true,
-          tone: "busy",
-        };
-      case "rendering":
-        return {
-          kind: "busy",
-          title: "Rendering",
-          hint: "Applying your script preferences on this Mac.",
-          meta: previewMeta(tauri),
-          swarm: "rows",
-          active: true,
-          tone: "busy",
-        };
-      case "inserting":
-        return {
-          kind: "busy",
-          title: "Inserting",
-          hint: "Confirming the text at your cursor.",
-          meta: previewMeta(tauri),
-          swarm: "rows",
-          active: true,
-          tone: "busy",
-        };
-      case "review": {
-        const running = session.rewriteState === "running";
-        return {
-          kind: "busy",
-          title: running ? "Preparing rewrite" : "Ready to review",
-          hint: running ? "Local draft · nothing inserts without your choice." : "Review opens in Afterquill · nothing inserts automatically.",
-          meta: previewMeta(tauri),
-          swarm: "rows",
-          active: running,
-          tone: "busy",
-        };
-      }
-      case "cancelled":
-        return {
-          kind: "cancelled",
-          title: "Dictation cancelled",
-          hint: "Nothing was inserted or copied.",
-          meta: previewMeta(tauri),
-          swarm: "cancelled",
-          tone: "muted",
-        };
-      case "error": {
-        const code = session.error?.code ?? "";
-        const title = code.startsWith("missingSpeech")
-          ? "Speech model needed"
-          : code.startsWith("microphone")
-            ? "Microphone needs attention"
-            : "Could not finish";
-        const actionHint = previewMeta(
-          tauri,
-          code.startsWith("microphone") || code.startsWith("missing") ? "Open Afterquill to fix setup" : "Press ⌥ Option to try again",
-        );
-        return {
-          kind: "error",
-          title,
-          hint: session.error?.message ?? "Something went wrong. Open Afterquill for the next step.",
-          meta: actionHint,
-          swarm: "error",
-          tone: "error",
-          role: "alert",
-        };
-      }
-      case "ready": {
-        const receipt = session.insertion;
-        // A check mark is reserved for a confirmed paste; copy and unconfirmed receipts stay distinct.
-        if (receipt?.pasted) {
-          return {
-            kind: "inserted",
-            title: receipt.headline,
-            hint: receipt.detail,
-            meta: previewMeta(tauri),
-            swarm: "check",
-            tone: "ok",
-          };
-        }
-        if (receipt?.copiedToClipboard) {
-          return {
-            kind: "copied",
-            title: receipt.headline,
-            hint: receipt.detail,
-            meta: previewMeta(tauri),
-            swarm: "copy",
-            tone: "copy",
-          };
-        }
-        if (receipt) {
-          return {
-            kind: "unconfirmed",
-            title: receipt.headline,
-            hint: receipt.detail,
-            meta: previewMeta(tauri),
-            swarm: "unconfirmed",
-            tone: "warn",
-            role: "alert",
-          };
-        }
-        return {
-          kind: "unconfirmed",
-          title: "Finished — nothing confirmed",
-          hint: "Open Afterquill to review and copy the transcript. Afterquill did not confirm an insertion.",
-          meta: previewMeta(tauri),
-          swarm: "unconfirmed",
-          tone: "warn",
-        };
-      }
-      default:
-        return {
-          kind: "idle",
-          title: "Afterquill is ready",
-          hint: "Hold ⌥ Option in any text field to dictate.",
-          meta: previewMeta(tauri),
-          swarm: "idle",
-          tone: "neutral",
-        };
-    }
-  }, [session, tauri]);
+  const waveColor = accentWaveColor(accent);
+  const path = reduceMotion
+    ? buildWavePath(STATIC_CURRENT, STATIC_DELAYED)
+    : buildWavePath(current, delayed);
 
   return (
-    <div
-      className={`overlay-root overlay-${content.kind} ${tauri ? "is-native" : "is-preview"}`}
-      data-state={content.kind}
-      data-tone={content.tone}
-      role={content.role ?? "status"}
-      aria-live={content.role === "alert" ? undefined : "polite"}
-      aria-atomic="true"
-    >
-      <div className="hud">
-        <div className="hud-copy">
-          <strong>{content.title}</strong>
-          <small>{content.hint}</small>
-          {content.meta && <span className="hud-meta">{content.meta}</span>}
-        </div>
-        <PixelSwarm
-          mode={content.swarm}
-          level={content.kind === "listening" && !reducedMotion ? level : 0}
-          active={Boolean(content.active) && !reducedMotion}
-        />
+    <div className="indicator-shell" aria-hidden="true" data-accent={accent} data-active={active ? "true" : "false"}>
+      <div className="indicator-capsule">
+        {active && (
+          <svg
+            className="indicator-wave"
+            width="62"
+            height="24"
+            viewBox="0 0 62 24"
+            fill="none"
+            focusable="false"
+          >
+            <path
+              d={path}
+              stroke={waveColor}
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        )}
       </div>
     </div>
   );

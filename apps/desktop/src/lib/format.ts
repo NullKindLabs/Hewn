@@ -1,4 +1,4 @@
-import type { ProtectedChange, ScriptViolation, SpokenLanguage } from "./types";
+import type { HistoryEntry, InstalledModel, OutputMode, ProtectedChange, ScriptViolation, SpokenLanguage } from "./types";
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
@@ -38,6 +38,14 @@ const SPOKEN_LANGUAGES: Record<SpokenLanguage, { label: string; native?: string 
   ru: { label: "Russian", native: "Русский" },
 };
 
+export const DEFAULT_SPEECH_MODEL_ID = "whisper-small-q5_1";
+export const LARGE_SPEECH_MODEL_ID = "whisper-large-v3-q5_0";
+
+/** The model used for most languages. Falls back to whatever speech model is installed. */
+export function mainSpeechModel(installed: InstalledModel[]): InstalledModel | undefined {
+  return installed.find((m) => m.id === DEFAULT_SPEECH_MODEL_ID) ?? installed.find((m) => m.kind === "speech");
+}
+
 export const SPOKEN_OPTIONS = (Object.keys(SPOKEN_LANGUAGES) as SpokenLanguage[]).map((value) => ({
   value,
   ...SPOKEN_LANGUAGES[value],
@@ -48,6 +56,17 @@ export const SPOKEN_LANGUAGE_COUNT = SPOKEN_OPTIONS.length - 1;
 
 export function languageLabel(code: string): string {
   return SPOKEN_OPTIONS.find((o) => o.value === code)?.label ?? code;
+}
+
+export function outputModeLabel(mode: OutputMode): string {
+  switch (mode) {
+    case "translateToEnglish":
+      return "Translate to English";
+    case "hinglish":
+      return "Hinglish";
+    default:
+      return "Plain";
+  }
 }
 
 export function categoryLabel(category: string): string {
@@ -110,8 +129,67 @@ export function formatTime(unixSeconds: number): string {
   }
 }
 
+export function formatClock(unixSeconds: number): string {
+  try {
+    return new Date(unixSeconds * 1000).toLocaleTimeString(undefined, {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return "";
+  }
+}
+
+export interface HistoryDayGroup {
+  key: string;
+  title: string;
+  entries: HistoryEntry[];
+}
+
+export function filterHistory(entries: HistoryEntry[], search: string): HistoryEntry[] {
+  const q = search.trim().toLowerCase();
+  if (!q) return entries;
+  return entries.filter((entry) => {
+    return entry.text.toLowerCase().includes(q) || (entry.appName ?? "").toLowerCase().includes(q);
+  });
+}
+
+function dayKey(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+export function groupHistoryByDay(entries: HistoryEntry[], now = new Date()): HistoryDayGroup[] {
+  const sorted = [...entries].sort((a, b) => {
+    if (a.createdAtUnix !== b.createdAtUnix) return b.createdAtUnix - a.createdAtUnix;
+    return b.id.localeCompare(a.id);
+  });
+  const todayKey = dayKey(now);
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const yesterdayKey = dayKey(yesterday);
+  const groups = new Map<string, HistoryDayGroup>();
+  for (const entry of sorted) {
+    const d = new Date(entry.createdAtUnix * 1000);
+    const key = dayKey(d);
+    let group = groups.get(key);
+    if (!group) {
+      const title =
+        key === todayKey
+          ? "Today"
+          : key === yesterdayKey
+            ? "Yesterday"
+            : d.toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
+      group = { key, title, entries: [] };
+      groups.set(key, group);
+    }
+    group.entries.push(entry);
+  }
+  return Array.from(groups.values());
+}
+
 export function shortcutParts(display: string): string[] {
   if (display === "⌥ Option") return [display];
+  if (display.includes("+")) return display.split("+").filter(Boolean);
   return display.split(/(?=[A-Z])|(?=⌘|⇧|⌥|⌃)/).filter(Boolean);
 }
 

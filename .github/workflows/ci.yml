@@ -45,8 +45,94 @@ jobs:
         run: swift build -c release --arch arm64 --product Afterquill
 
   linux:
-    name: Linux (core + runtime tests + web build)
+    name: Linux (workers + Rust + Tauri AppImage & deb)
     runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux build and runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config curl bubblewrap \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            libasound2-dev libx11-dev libxtst-dev libxdo-dev \
+            libdbus-1-dev libssl-dev librsvg2-dev patchelf
+
+      - run: npm ci
+
+      - name: Brand, icon, contract, and contrast checks
+        run: |
+          npm run test:ui
+          node scripts/check-contrast.mjs
+
+      - name: Core, runtime (incl. bubblewrap isolation), FFI, and CLI tests
+        run: cargo test --workspace
+
+      - name: Cache static Linux worker binaries
+        id: worker-cache
+        uses: actions/cache@v4
+        with:
+          path: apps/desktop/src-tauri/resources/worker
+          key: hewn-workers-linux-x64-${{ hashFiles('scripts/bundle-workers-linux.sh', 'scripts/worker-helper/**') }}
+
+      - name: Build self-contained static CPU-only workers
+        if: steps.worker-cache.outputs.cache-hit != 'true'
+        run: ./scripts/bundle-workers-linux.sh
+
+      - name: Type-check and build web frontend
+        run: npm run build:web
+
+      - name: Tauri desktop library tests
+        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib
+
+      - name: Package Linux AppImage and .deb
+        working-directory: apps/desktop
+        run: npx tauri build --config src-tauri/tauri.linux.conf.json --bundles appimage,deb
+
+      - name: Verify bundled workers, binary name, and bubblewrap dependency inside .deb
+        run: |
+          set -euo pipefail
+          deb="$(ls apps/desktop/src-tauri/target/release/bundle/deb/*.deb | head -n 1)"
+          contents="$(dpkg-deb -c "$deb")"
+          echo "$contents" | grep -q "usr/bin/afterquill" || {
+            echo "error: $deb is missing usr/bin/afterquill" >&2
+            exit 1
+          }
+          for item in whisper-cli hewn-whisper-helper llama-completion LICENSES.txt; do
+            echo "$contents" | grep -q "resources/worker/$item" || {
+              echo "error: $deb is missing resources/worker/$item" >&2
+              exit 1
+            }
+          done
+          depends="$(dpkg-deb -f "$deb" Depends)"
+          echo "Depends: $depends"
+          echo "$depends" | grep -q "bubblewrap" || {
+            echo "error: $deb must require bubblewrap in Depends" >&2
+            exit 1
+          }
+          ls -lh apps/desktop/src-tauri/target/release/bundle/deb/*.deb \
+                 apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage
+
+      - name: Upload Linux CI packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-amd64-ci-packages
+          path: |
+            apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage
+            apps/desktop/src-tauri/target/release/bundle/deb/*.deb
+          if-no-files-found: error
+
+  windows:
+    name: Windows (workers + Rust + Tauri NSIS setup.exe)
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -59,11 +145,47 @@ jobs:
 
       - run: npm ci
 
-      - name: Core, runtime and CLI tests
-        run: cargo test --workspace
+      - name: Brand, icon, contract, and contrast checks
+        shell: pwsh
+        run: |
+          npm run test:ui
+          node scripts/check-contrast.mjs
 
-      - name: Release contract tests
-        run: npm run test:ui
+      - name: Cache static Windows worker binaries
+        id: worker-cache
+        uses: actions/cache@v4
+        with:
+          path: apps/desktop/src-tauri/resources/worker
+          key: hewn-workers-windows-x64-${{ hashFiles('scripts/bundle-workers-windows.ps1', 'scripts/worker-helper/**') }}
+
+      - name: Build self-contained static CPU-only workers
+        if: steps.worker-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: ./scripts/bundle-workers-windows.ps1
+
+      - name: Core, runtime (incl. AppContainer isolation), FFI, and CLI tests
+        run: cargo test --workspace
 
       - name: Type-check and build web frontend
         run: npm run build:web
+
+      - name: Tauri desktop library tests
+        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib
+
+      - name: Package Windows NSIS installer
+        working-directory: apps/desktop
+        run: npx tauri build --config src-tauri/tauri.windows.conf.json --bundles nsis
+
+      - name: Verify NSIS installer artifact
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem "apps/desktop/src-tauri/target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          if (-not $exe -or $exe.Length -le 0) { throw "Missing or empty NSIS installer" }
+          Write-Host "Built $($exe.FullName) ($($exe.Length) bytes)"
+
+      - name: Upload Windows CI installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-ci-installer
+          path: apps/desktop/src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error

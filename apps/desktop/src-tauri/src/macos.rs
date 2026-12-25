@@ -728,41 +728,71 @@ mod tests {
 pub enum OptionAction {
     Press,
     Release,
-    Cancel,
+    ComboCancel,
+    OtherInput,
+    Escape,
+    Interrupt,
 }
 
 const OPTION_FLAG: u64 = 1 << 19;
 const OTHER_MODIFIERS: u64 = (1 << 17) | (1 << 18) | (1 << 20) | (1 << 23);
 const FLAGS_CHANGED: u32 = 12;
 const KEY_DOWN: u32 = 10;
+const KEYCODE_ESCAPE: i64 = 53;
 const TAP_DISABLED_TIMEOUT: u32 = u32::MAX - 1;
 const TAP_DISABLED_INPUT: u32 = u32::MAX;
 
 #[derive(Default)]
 struct OptionGesture {
-    recording: bool,
-    blocked_until_release: bool,
+    tracker: hewn_core::gesture::HotkeyModifierState,
 }
 
 impl OptionGesture {
-    fn handle(&mut self, kind: u32, flags: u64, option_key: bool) -> Option<OptionAction> {
+    fn handle(&mut self, kind: u32, flags: u64, key_code: i64) -> Option<OptionAction> {
+        use hewn_core::gesture::HotkeyTransition;
         if matches!(kind, TAP_DISABLED_TIMEOUT | TAP_DISABLED_INPUT) {
-            self.blocked_until_release = true;
-            return std::mem::take(&mut self.recording).then_some(OptionAction::Cancel);
+            self.tracker.reset();
+            return Some(OptionAction::Interrupt);
         }
-        if flags & OPTION_FLAG == 0 {
-            self.blocked_until_release = false;
-            return std::mem::take(&mut self.recording).then_some(OptionAction::Release);
+        if kind == FLAGS_CHANGED {
+            let is_option = (flags & OPTION_FLAG) != 0;
+            let has_other_mods = (flags & OTHER_MODIFIERS) != 0;
+            // Ignore non-Option modifier events when Option is not down -> OtherInput.
+            if is_option && !matches!(key_code, 58 | 61) && has_other_mods {
+                return match self.tracker.handle_flags_changed(true, true) {
+                    HotkeyTransition::ComboCancel => Some(OptionAction::ComboCancel),
+                    _ => None,
+                };
+            }
+            return match self.tracker.handle_flags_changed(is_option, has_other_mods) {
+                HotkeyTransition::ModifierDown => Some(OptionAction::Press),
+                HotkeyTransition::ModifierUp => Some(OptionAction::Release),
+                HotkeyTransition::ComboCancel => Some(OptionAction::ComboCancel),
+                HotkeyTransition::OtherInput => Some(OptionAction::OtherInput),
+                HotkeyTransition::None => None,
+            };
         }
-        if kind != FLAGS_CHANGED || flags & OTHER_MODIFIERS != 0 {
-            self.blocked_until_release = true;
-            return std::mem::take(&mut self.recording).then_some(OptionAction::Cancel);
+        if kind == KEY_DOWN {
+            if key_code == KEYCODE_ESCAPE {
+                self.tracker.invalidate_press_for_escape();
+                return Some(OptionAction::Escape);
+            }
+            // Ignore pure modifier key codes represented via FLAGS_CHANGED.
+            if matches!(key_code, 54..=63) {
+                return None;
+            }
+            return match self.tracker.handle_key_down() {
+                HotkeyTransition::ComboCancel => Some(OptionAction::ComboCancel),
+                HotkeyTransition::OtherInput => Some(OptionAction::OtherInput),
+                _ => None,
+            };
         }
-        if option_key && !self.recording && !self.blocked_until_release {
-            self.recording = true;
-            return Some(OptionAction::Press);
+        // Mouse clicks (left/right/other down).
+        match self.tracker.handle_other_input() {
+            HotkeyTransition::ComboCancel => Some(OptionAction::ComboCancel),
+            HotkeyTransition::OtherInput => Some(OptionAction::OtherInput),
+            _ => None,
         }
-        None
     }
 }
 
@@ -820,8 +850,8 @@ unsafe extern "C" fn option_event(
         return event;
     }
     let flags = if disabled { 0 } else { CGEventGetFlags(event) };
-    let option_key = kind == FLAGS_CHANGED && matches!(CGEventGetIntegerValueField(event, 9), 58 | 61);
-    if let Some(action) = tap.gesture.handle(kind, flags, option_key) {
+    let key_code = if disabled { 0 } else { CGEventGetIntegerValueField(event, 9) };
+    if let Some(action) = tap.gesture.handle(kind, flags, key_code) {
         (tap.dispatch)(action);
     }
     if disabled {
@@ -874,21 +904,29 @@ mod option_tests {
     #[test]
     fn standalone_option_holds_and_releases_once() {
         let mut gesture = OptionGesture::default();
-        assert_eq!(gesture.handle(FLAGS_CHANGED, OPTION_FLAG, true), Some(OptionAction::Press));
-        assert_eq!(gesture.handle(FLAGS_CHANGED, OPTION_FLAG, true), None);
-        assert_eq!(gesture.handle(FLAGS_CHANGED, 0, true), Some(OptionAction::Release));
-        assert_eq!(gesture.handle(FLAGS_CHANGED, 0, true), None);
+        assert_eq!(gesture.handle(FLAGS_CHANGED, OPTION_FLAG, 58), Some(OptionAction::Press));
+        assert_eq!(gesture.handle(FLAGS_CHANGED, OPTION_FLAG, 58), None);
+        assert_eq!(gesture.handle(FLAGS_CHANGED, 0, 58), Some(OptionAction::Release));
+        assert_eq!(gesture.handle(FLAGS_CHANGED, 0, 58), Some(OptionAction::OtherInput));
     }
 
     #[test]
     fn option_chord_cancels_without_transcribing_or_rearming_while_held() {
         let mut gesture = OptionGesture::default();
-        assert_eq!(gesture.handle(FLAGS_CHANGED, OPTION_FLAG | (1 << 20), true), None);
-        assert_eq!(gesture.handle(FLAGS_CHANGED, OPTION_FLAG, false), None);
-        assert_eq!(gesture.handle(FLAGS_CHANGED, 0, true), None);
-        assert_eq!(gesture.handle(FLAGS_CHANGED, OPTION_FLAG, true), Some(OptionAction::Press));
-        assert_eq!(gesture.handle(KEY_DOWN, OPTION_FLAG, false), Some(OptionAction::Cancel));
-        assert_eq!(gesture.handle(FLAGS_CHANGED, OPTION_FLAG, true), None);
-        assert_eq!(gesture.handle(FLAGS_CHANGED, 0, true), None);
+        assert_eq!(gesture.handle(FLAGS_CHANGED, OPTION_FLAG | (1 << 20), 58), None);
+        assert_eq!(gesture.handle(FLAGS_CHANGED, OPTION_FLAG, 55), None);
+        assert_eq!(gesture.handle(FLAGS_CHANGED, 0, 58), None);
+        assert_eq!(gesture.handle(FLAGS_CHANGED, OPTION_FLAG, 58), Some(OptionAction::Press));
+        assert_eq!(gesture.handle(KEY_DOWN, OPTION_FLAG, 8), Some(OptionAction::ComboCancel));
+        assert_eq!(gesture.handle(FLAGS_CHANGED, OPTION_FLAG, 58), None);
+        assert_eq!(gesture.handle(FLAGS_CHANGED, 0, 58), None);
+    }
+
+    #[test]
+    fn escape_invalidates_active_option_press_and_emits_escape() {
+        let mut gesture = OptionGesture::default();
+        assert_eq!(gesture.handle(FLAGS_CHANGED, OPTION_FLAG, 58), Some(OptionAction::Press));
+        assert_eq!(gesture.handle(KEY_DOWN, OPTION_FLAG, KEYCODE_ESCAPE), Some(OptionAction::Escape));
+        assert_eq!(gesture.handle(FLAGS_CHANGED, 0, 58), None);
     }
 }

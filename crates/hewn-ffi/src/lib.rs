@@ -15,24 +15,23 @@ use hewn_core::glossary::Glossary;
 use hewn_core::insertion::{
     confirmed_paste_clipboard_flags, expected_text_after_paste, unconfirmed_paste_clipboard_flags,
 };
-use hewn_core::lang::{restore_telugu_script, OutputMode, ScriptPreference, SpokenLanguage};
+use hewn_core::lang::{OutputMode, ScriptPreference, SpokenLanguage};
 use hewn_core::packs::{ModelKind, VerifiedCatalog};
 use hewn_core::prefs::{
     resolve_preferences, AppOverride, AppSettings, GlobalPreferences, ResolvedPreferences,
 };
 use hewn_core::render::{
     baseline_mappings, render_transcript, speech_quality_warnings, LexiconVersions, PackVersions,
-    RecognitionMetadata, RenderInput, RenderResult, RenderStatus, SpeechPath,
+    RecognitionMetadata, RenderInput, RenderResult, RenderStatus,
 };
-use hewn_core::translate::{build_translation_prompt, TRANSLATE_DEADLINE_MS};
 use hewn_core::rewrite::{build_rewrite_prompt, PromptTemplate, REWRITE_DEADLINE_MS};
 use hewn_runtime::catalog::embedded_catalog;
+use hewn_runtime::dictation::{speech_path, transcribe_dictation, translate_locally, DictationWorkers};
 use hewn_runtime::download::{fetch_catalog_model, DownloadProgress, DownloadService};
 use hewn_runtime::models::{
     active_model_for, check_entry_compatibility, import_rewrite_model, import_speech_model,
-    is_large_speech_model, list_installed, remove_model, rollback_model, speech_model_for,
+    list_installed, remove_model, rollback_model, speech_model_for,
     supports_english_translation, verify_model, InstalledModel, ENGLISH_TRANSLATION_MODEL_ID,
-    LARGE_SPEECH_MODEL_ID,
 };
 use hewn_runtime::paths::HewnPaths;
 use hewn_runtime::store::{
@@ -42,11 +41,11 @@ use hewn_runtime::store::{
     save_preferences, set_app_override,
 };
 use hewn_runtime::speech_helper::{
-    transcribe_speech, WarmSpeechManager, HELPER_BIN, HELPER_IDLE_TIMEOUT, HELPER_PREPARE_TIMEOUT,
+    WarmSpeechManager, HELPER_BIN, HELPER_IDLE_TIMEOUT, HELPER_PREPARE_TIMEOUT,
 };
 use hewn_runtime::temp::cleanup_stale_files;
 use hewn_runtime::workers::{
-    rewrite_with_llama, translate_with_llama, SpeechTask, TranscriptionOutput, WorkerError,
+    rewrite_with_llama, SpeechTask, WorkerError,
     WorkerStatus, LLAMA_BIN, LLAMA_FALLBACK_BIN, WHISPER_BIN,
 };
 use serde::{Deserialize, Serialize};
@@ -278,6 +277,10 @@ impl HewnHandle {
         }
     }
 
+    fn find_llama(&self) -> Option<PathBuf> {
+        self.find_worker(LLAMA_BIN).or_else(|| self.find_worker(LLAMA_FALLBACK_BIN))
+    }
+
     fn worker_status(&self) -> WorkerStatus {
         let whisper = self.find_worker(WHISPER_BIN);
         let llama = self
@@ -331,161 +334,6 @@ fn ok_json(data: Value) -> *mut c_char {
 
 fn err_json(msg: impl Into<String>) -> *mut c_char {
     to_c_string(json!({ "ok": false, "error": msg.into() }).to_string())
-}
-
-/// One finished dictation. `task` is what `text` really is: a failed translation comes back as a
-/// transcription, so the words are never lost.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct DictationOutput {
-    text: String,
-    detected_language: Option<String>,
-    elapsed_ms: u64,
-    model_id: String,
-    task: SpeechTask,
-    timings: hewn_runtime::workers::TranscriptionTimings,
-    /// The transcript behind a translation made by the local translation model.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    source_text: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    translation_error: Option<String>,
-}
-
-fn run_speech_model(
-    handle: &HewnHandle,
-    model: &InstalledModel,
-    wav: &Path,
-    language: SpokenLanguage,
-    task: SpeechTask,
-) -> Result<TranscriptionOutput, String> {
-    let whisper_cli = handle
-        .find_worker(WHISPER_BIN)
-        .ok_or_else(|| "Bundled whisper-cli worker is missing".to_string())?;
-    let model_path = model.primary_path(&handle.paths).map_err(|e| e.to_string())?;
-    let settings = load_app_settings(&handle.paths).unwrap_or_default();
-    let helper_bin = settings.warm_speech_helper.then(|| handle.find_worker(HELPER_BIN)).flatten();
-    transcribe_speech(
-        &whisper_cli,
-        helper_bin.as_deref(),
-        helper_bin.is_some().then_some(&handle.speech_helper),
-        &model.id,
-        &model_path,
-        wav,
-        language,
-        task,
-        Duration::from_secs(TRANSCRIBE_TIMEOUT_SECS),
-        &handle.worker_cancel,
-    )
-    .map_err(|e| e.to_string())
-}
-
-fn transcribe_dictation(
-    handle: &HewnHandle,
-    wav: &Path,
-    language: SpokenLanguage,
-    task: SpeechTask,
-) -> Result<DictationOutput, String> {
-    let mut model = speech_model_for(&handle.paths, language)
-        .ok_or("No local speech model is installed. Download or import one in Local models.")?;
-    let can_translate_text = active_model_for(&handle.paths, ModelKind::Translate).is_some();
-    // Whisper's own English is weak for some languages. Transcribe those, then translate the text.
-    // The small model's transcripts of them are too rough to translate.
-    let translate_after = |spoken: SpokenLanguage, model: &InstalledModel| {
-        task == SpeechTask::TranslateToEnglish
-            && can_translate_text
-            && is_large_speech_model(model)
-            && !spoken.large_translation_is_reliable()
-    };
-    let mut speech_task = if translate_after(language, &model) { SpeechTask::Transcribe } else { task };
-    ensure_translation_model(speech_task, &model)?;
-    let mut output = run_speech_model(handle, &model, wav, language, speech_task)?;
-
-    if language == SpokenLanguage::Auto && !is_large_speech_model(&model) {
-        // Auto starts on the fast model. Repeat with the large one when it hears a language it
-        // is bad at, and let the large model detect the language again.
-        let heard = output.detected_language.as_deref().and_then(SpokenLanguage::from_bcp47);
-        let better = heard
-            .and_then(|heard| speech_model_for(&handle.paths, heard))
-            .filter(is_large_speech_model);
-        if let (Some(heard), Some(large)) = (heard, better) {
-            speech_task = if translate_after(heard, &large) { SpeechTask::Transcribe } else { task };
-            output = run_speech_model(handle, &large, wav, language, speech_task)?;
-            model = large;
-        }
-    }
-
-    let spoken = match language {
-        SpokenLanguage::Auto => output
-            .detected_language
-            .as_deref()
-            .and_then(SpokenLanguage::from_bcp47)
-            .unwrap_or(SpokenLanguage::Auto),
-        chosen => chosen,
-    };
-    if spoken == SpokenLanguage::Te && speech_task == SpeechTask::Transcribe {
-        output.text = restore_telugu_script(&output.text);
-    }
-    let mut result = DictationOutput {
-        text: output.text,
-        detected_language: output.detected_language,
-        elapsed_ms: output.elapsed_ms,
-        model_id: model.id,
-        task,
-        timings: output.timings,
-        source_text: None,
-        translation_error: None,
-    };
-    if speech_task != task && spoken != SpokenLanguage::En {
-        let started = std::time::Instant::now();
-        match translate_text(handle, &result.text, spoken, SpokenLanguage::En) {
-            Ok(english) => result.source_text = Some(std::mem::replace(&mut result.text, english)),
-            Err(WorkerError::Cancelled) => return Err(WorkerError::Cancelled.to_string()),
-            Err(error) => {
-                result.task = SpeechTask::Transcribe;
-                result.translation_error = Some(error.to_string());
-            }
-        }
-        result.elapsed_ms += started.elapsed().as_millis() as u64;
-    }
-    Ok(result)
-}
-
-fn translate_text(
-    handle: &HewnHandle,
-    text: &str,
-    source: SpokenLanguage,
-    target: SpokenLanguage,
-) -> Result<String, WorkerError> {
-    let model = active_model_for(&handle.paths, ModelKind::Translate).ok_or_else(|| {
-        WorkerError::NotAvailable("the local translation model; download it in Local models".into())
-    })?;
-    let model_path = model
-        .primary_path(&handle.paths)
-        .map_err(|e| WorkerError::NotAvailable(e.to_string()))?;
-    let llama_cli = handle
-        .find_worker(LLAMA_BIN)
-        .or_else(|| handle.find_worker(LLAMA_FALLBACK_BIN))
-        .ok_or_else(|| WorkerError::NotAvailable(LLAMA_BIN.into()))?;
-    let glossary = load_glossary(&handle.paths).unwrap_or_default();
-    // Only terms that occur here; a long list would crowd out a small model's instructions.
-    let terms: Vec<String> = glossary
-        .entries
-        .into_iter()
-        .map(|e| e.term)
-        .filter(|term| !term.trim().is_empty() && text.contains(term.trim()))
-        .collect();
-    let prompt = build_translation_prompt(text, source, target, &terms)
-        .map_err(|e| WorkerError::InvalidOutput(e.to_string()))?;
-    let _ = handle.paths.ensure();
-    translate_with_llama(
-        &llama_cli,
-        &model_path,
-        &prompt,
-        target,
-        &handle.paths.tmp_dir(),
-        Duration::from_millis(TRANSLATE_DEADLINE_MS),
-        &handle.worker_cancel,
-    )
 }
 
 fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, String> {
@@ -774,12 +622,7 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
             let glossary = load_glossary(&handle.paths).unwrap_or_default();
             let terms: Vec<String> = glossary.entries.into_iter().map(|e| e.term).collect();
             let speech_warnings = if req.speech {
-                let large_model = req.model_id.as_deref() == Some(LARGE_SPEECH_MODEL_ID);
-                let path = match task {
-                    SpeechTask::Transcribe => SpeechPath::Transcribed { large_model },
-                    SpeechTask::TranslateToEnglish if req.text_translated => SpeechPath::TextTranslated,
-                    SpeechTask::TranslateToEnglish => SpeechPath::WhisperTranslated { large_model },
-                };
+                let path = speech_path(task, req.model_id.as_deref().unwrap_or_default(), req.text_translated);
                 speech_quality_warnings(
                     &req.text,
                     prefs.spoken_language,
@@ -852,7 +695,26 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
             let req: TranscribeArgs = serde_json::from_value(args).map_err(|e| e.to_string())?;
             let task = req.task.unwrap_or_default();
             handle.worker_cancel.store(false, Ordering::SeqCst);
-            let result = transcribe_dictation(handle, Path::new(&req.wav_path), req.language, task)?;
+            let model = speech_model_for(&handle.paths, req.language)
+                .ok_or("No local speech model is installed. Download or import one in Local models.")?;
+            ensure_translation_model(task, &model)?;
+            let whisper_cli = handle
+                .find_worker(WHISPER_BIN)
+                .ok_or_else(|| "Bundled whisper-cli worker is missing".to_string())?;
+            let warm = load_app_settings(&handle.paths).unwrap_or_default().warm_speech_helper;
+            let workers = DictationWorkers {
+                paths: &handle.paths,
+                whisper_cli,
+                helper: warm
+                    .then(|| handle.find_worker(HELPER_BIN))
+                    .flatten()
+                    .map(|bin| (bin, &handle.speech_helper)),
+                llama_cli: handle.find_llama(),
+                timeout: Duration::from_secs(TRANSCRIBE_TIMEOUT_SECS),
+                cancel: &handle.worker_cancel,
+            };
+            let result = transcribe_dictation(&workers, model, Path::new(&req.wav_path), req.language, task)
+                .map_err(|e| e.to_string())?;
             Ok(serde_json::to_value(result).map_err(|e| e.to_string())?)
         }
 
@@ -866,7 +728,9 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
             }
             let req: TranslateArgs = serde_json::from_value(args).map_err(|e| e.to_string())?;
             handle.worker_cancel.store(false, Ordering::SeqCst);
-            let text = translate_text(handle, &req.text, req.source, req.target).map_err(|e| e.to_string())?;
+            let llama_cli = handle.find_llama().ok_or_else(|| "Bundled llama-completion worker is missing".to_string())?;
+            let text = translate_locally(&handle.paths, &llama_cli, &req.text, req.source, req.target, &handle.worker_cancel)
+                .map_err(|e| e.to_string())?;
             Ok(json!({ "text": text }))
         }
 
@@ -1196,6 +1060,7 @@ pub extern "C" fn hewn_free_string(ptr: *mut c_char) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hewn_runtime::models::LARGE_SPEECH_MODEL_ID;
     use hewn_core::prefs::AppOverrideMap;
     use hewn_core::render::MappingKind;
     use hewn_core::ScriptPreference;

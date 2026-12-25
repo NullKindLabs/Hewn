@@ -20,7 +20,7 @@ test("expected asset list covers the three alpha package families", () => {
     [
       "Afterquill_0.2.0-preview.1_aarch64.dmg",
       "Afterquill_0.2.0-preview.1_aarch64.app.zip",
-      "Afterquill_0.2.0-preview.1_x64_portable.zip",
+      "Afterquill_0.2.0-preview.1_x64-setup.exe",
       "Afterquill_0.2.0-preview.1_amd64.AppImage",
       "Afterquill_0.2.0-preview.1_amd64.deb",
     ],
@@ -49,10 +49,10 @@ test("missing asset blocks the release", async () => {
   const { dir, version } = fixtureRelease();
   try {
     writeFileSync(join(dir, "SHA256SUMS.txt"), await buildChecksumFile(dir, expectedAssets(version).map((a) => a.file)));
-    rmSync(join(dir, `Afterquill_${version}_x64_portable.zip`));
+    rmSync(join(dir, `Afterquill_${version}_x64-setup.exe`));
     const result = await verifyReleaseDir(dir, version);
     assert.equal(result.ok, false);
-    assert.ok(result.errors.some((e) => e.includes("missing expected asset") && e.includes("x64_portable.zip")));
+    assert.ok(result.errors.some((e) => e.includes("missing expected asset") && e.includes("x64-setup.exe")));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -160,6 +160,8 @@ pub enum RenderWarningCode {
     ExperimentalLanguage,
     /// The recognizer looped or returned no words at all.
     GarbledTranscript,
+    /// English was asked for, but this is still the spoken language.
+    TranslationFailed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
