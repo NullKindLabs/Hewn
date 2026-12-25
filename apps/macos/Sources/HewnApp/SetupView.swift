@@ -99,7 +99,7 @@ struct SetupView: View {
                 }
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(QuillControlStyle())
         .accessibilityLabel("Step \(i + 1) of \(steps.count), \(steps[i])")
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
     }
@@ -112,7 +112,7 @@ struct SetupView: View {
                 .quietInk()
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(QuillControlStyle())
     }
 
     private func stepHeading(_ title: String, detail: String) -> some View {
@@ -375,7 +375,7 @@ struct SetupView: View {
                     .font(.system(size: 12))
                     .quietInk()
                     Spacer()
-                    Button("Run in Review") {
+                    HewnPrimaryButton("Run in Review") {
                         state.completeOnboarding()
                         state.runTypedPreview()
                     }
@@ -392,17 +392,12 @@ struct SetupView: View {
         VStack(alignment: .leading, spacing: 16) {
             sectionHeading("Your language")
 
-            Picker("I speak", selection: Binding(
+            LanguagePicker(label: "I speak", selection: Binding(
                 get: { state.preferences.spokenLanguage },
-                set: { language in
-                    state.selectSpokenLanguage(language)
-                }
-            )) {
-                ForEach(SpokenLanguage.allCases) { language in
-                    Text(language == .auto ? "Auto (detect language)"
-                        : language.pickerLabel(withLargeModel: state.hasLargeSpeechModel))
-                        .tag(language)
-                }
+                set: { state.selectSpokenLanguage($0) }
+            ), choices: SpokenLanguage.allCases) { language in
+                language == .auto ? "Auto (detect language)"
+                    : language.pickerLabel(withLargeModel: state.hasLargeSpeechModel)
             }
             .frame(maxWidth: 320)
 
@@ -410,11 +405,12 @@ struct SetupView: View {
                 get: { outputMode },
                 set: { selectOutputMode($0) }
             )) {
-                ForEach(availableOutputModes, id: \.self) { mode in
+                ForEach(state.preferences.spokenLanguage.availableOutputModes, id: \.self) { mode in
                     Text(outputLabel(mode)).tag(mode)
                 }
             }
             .pickerStyle(.radioGroup)
+            .id(state.preferences.spokenLanguage)
 
             Text(outputExplanation)
                 .font(.system(size: 12.5))
@@ -422,20 +418,6 @@ struct SetupView: View {
                 .quietInk()
                 .fixedSize(horizontal: false, vertical: true)
         }
-    }
-
-    /// Offers only the modes that suit the spoken language, plus whichever mode is already
-    /// saved so the current choice is always visible.
-    private var availableOutputModes: [OutputMode] {
-        let language = state.preferences.spokenLanguage
-        var modes: [OutputMode] = [.plain]
-        if language.supportsTranslationToEnglish || outputMode == .translateToEnglish {
-            modes.append(.translateToEnglish)
-        }
-        if language == .hi || language == .auto || outputMode == .hinglish {
-            modes.append(.hinglish)
-        }
-        return modes
     }
 
     private func outputLabel(_ mode: OutputMode) -> String {

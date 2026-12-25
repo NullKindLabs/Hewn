@@ -65,7 +65,16 @@ private struct HewnAccentKey: EnvironmentKey {
     static let defaultValue: AccentPreference = .graphite
 }
 
+private struct HewnReduceMotionKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
+    var hewnReduceMotion: Bool {
+        get { self[HewnReduceMotionKey.self] || accessibilityReduceMotion }
+        set { self[HewnReduceMotionKey.self] = newValue }
+    }
+
     var hewnAccent: AccentPreference {
         get { self[HewnAccentKey.self] }
         set { self[HewnAccentKey.self] = newValue }
@@ -351,6 +360,32 @@ struct KeyCap: View {
     }
 }
 
+private struct ControlMotion: ViewModifier {
+    let pressed: Bool
+    @Environment(\.hewnReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovered = false
+
+    func body(content: Content) -> some View {
+        let down = enabled && pressed
+        let over = enabled && hovered
+        return content
+            .brightness(over && !down ? 0.035 : 0)
+            .scaleEffect(reduceMotion ? 1 : down ? 0.975 : over ? 1.012 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: down ? 0.08 : 0.16), value: down)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: over)
+            .onHover { hovered = $0 }
+    }
+}
+
+struct QuillControlStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.82 : 1)
+            .modifier(ControlMotion(pressed: configuration.isPressed))
+    }
+}
+
 private struct HewnPrimaryMetrics {
     let fontSize: CGFloat
     let horizontalPadding: CGFloat
@@ -384,6 +419,7 @@ private struct HewnPrimaryButtonStyle: ButtonStyle {
             )
             .opacity(isEnabled ? 1 : 0.45)
             .contentShape(Rectangle())
+            .modifier(ControlMotion(pressed: configuration.isPressed))
     }
 }
 

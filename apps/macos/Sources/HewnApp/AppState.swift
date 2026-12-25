@@ -118,6 +118,8 @@ final class AppState: ObservableObject {
 
     private let bridge: HewnBridge?
     private let recorder = AudioRecorder()
+    private let recordingCue = RecordingCue()
+    private var cueGate = RecordingCueGate()
     private let hotkey = HotkeyMonitor()
     private let processingActive = OSAllocatedUnfairLock(initialState: false)
     private var capturedTarget: CapturedTarget?
@@ -179,6 +181,8 @@ final class AppState: ObservableObject {
         stopCaptureWatchdog()
         toastTask?.cancel()
         hotkey.stop()
+        cueGate.cancel()
+        recordingCue.stop()
         recorder.cancel()
         memoryPressureSource?.cancel()
         memoryPressureSource = nil
@@ -225,8 +229,14 @@ final class AppState: ObservableObject {
             let sampleTime = ProcessInfo.processInfo.systemUptime
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                guard !self.effectiveReduceMotion,
-                      self.activeSession?.stage == .recording else {
+                guard self.activeSession?.stage == .recording else { return }
+                if self.cueGate.consume(sampleTime: sampleTime, gesture: self.gesture,
+                                        clickStarted: self.activeSession?.triggerMode == "toggle"),
+                   self.recorder.isRecording(),
+                   UserDefaults.standard.object(forKey: "hewn.recordingStartSound") as? Bool ?? true {
+                    self.recordingCue.play()
+                }
+                guard !self.effectiveReduceMotion else {
                     if self.audioLevel != 0 { self.audioLevel = 0 }
                     return
                 }
@@ -343,7 +353,9 @@ final class AppState: ObservableObject {
             version = payload.version
             dataDir = payload.dataDir
             tmpDir = payload.tmpDir
-            preferences = payload.preferences
+            let repaired = payload.preferences.selectingLanguage(payload.preferences.spokenLanguage)
+            preferences = repaired
+            if repaired != payload.preferences { savePreferences(repaired) }
             overrides = payload.overrides
             appSettings = payload.appSettings
             glossary = payload.glossary
@@ -427,19 +439,15 @@ final class AppState: ObservableObject {
     // MARK: - Persistence
 
     func selectSpokenLanguage(_ language: SpokenLanguage) {
-        guard preferences.spokenLanguage != language else { return }
-        var next = preferences
-        next.spokenLanguage = language
-        if language == .en && effectiveOutputMode(for: next) == .translateToEnglish {
-            next = applyingOutputModeToggle(next, toggle: .translate, isOn: false)
-        }
+        let next = preferences.selectingLanguage(language)
+        guard next != preferences else { return }
         savePreferences(next)
     }
 
     func savePreferences(_ next: GlobalPreferences) {
         guard let bridge else { return }
         do {
-            preferences = try bridge.savePreferences(next)
+            preferences = try bridge.savePreferences(next.selectingLanguage(next.spokenLanguage))
         } catch {
             showToast("Could not save languages", detail: error.localizedDescription, tone: .error)
         }
@@ -830,6 +838,7 @@ final class AppState: ObservableObject {
 
         do {
             try recorder.start()
+            cueGate.arm(at: ProcessInfo.processInfo.systemUptime)
             activeSession = ActiveSession(
                 id: sessionId,
                 stage: .recording,
@@ -1230,12 +1239,17 @@ final class AppState: ObservableObject {
 
     func refreshIndicatorVisibility() {
         let activeCapture = activeSession?.stage == .recording && recorder.isRecording()
-        let visible = dictationIndicatorVisible(activeCapture: activeCapture, gesture: gesture)
+        let visible = dictationIndicatorVisible(activeCapture: activeCapture, gesture: gesture,
+                                                 clickStarted: activeSession?.triggerMode == "toggle")
         if indicatorVisible != visible {
             indicatorVisible = visible
             onOverlayChanged?(visible)
         }
         if lastReportedRecording != activeCapture {
+            if !activeCapture {
+                cueGate.cancel()
+                recordingCue.stop()
+            }
             lastReportedRecording = activeCapture
             onRecordingChanged?(activeCapture)
         }
@@ -1249,7 +1263,7 @@ final class AppState: ObservableObject {
     }
 
     func indicatorSample(at time: TimeInterval) -> IndicatorSample {
-        indicatorSampler.sample(at: time)
+        indicatorSampler.animationSample(at: time)
     }
 
     private func startCaptureWatchdog() {

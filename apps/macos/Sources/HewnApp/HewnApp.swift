@@ -236,6 +236,7 @@ struct RootView: View {
         .background(Color.clear)
         .ignoresSafeArea(.container, edges: .top)
         .environment(\.hewnAccent, state.appSettings.accent)
+        .environment(\.hewnReduceMotion, state.effectiveReduceMotion)
         .preferredColorScheme(state.effectiveColorScheme)
         .animation(state.effectiveReduceMotion ? nil : .easeOut(duration: 0.18), value: state.toast)
     }
@@ -256,7 +257,7 @@ struct RootView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(QuillControlStyle())
             .padding(.bottom, 10)
 
             navButton(.dictation, title: "Dictation", icon: "waveform")
@@ -342,7 +343,7 @@ struct RootView: View {
             )
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(QuillControlStyle())
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 

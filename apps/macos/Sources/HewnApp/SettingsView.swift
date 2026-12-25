@@ -9,6 +9,7 @@ struct SettingsView: View {
     @State private var newOverrideLang: SpokenLanguage? = nil
     @State private var newOverrideOutputMode: OutputMode? = nil
     @AppStorage("afterquill.reviewBeforeInsert") private var reviewBeforeInsert = false
+    @AppStorage("hewn.recordingStartSound") private var recordingStartSound = true
     @State private var showAppOverrides = false
     @State private var compactTabs = false
     @State private var newGlossaryTerm = ""
@@ -33,7 +34,7 @@ struct SettingsView: View {
                                 in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                             )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(QuillControlStyle())
                     .accessibilityLabel(tab.title)
                     .accessibilityAddTraits(state.settingsTab == tab ? .isSelected : [])
                 }
@@ -108,6 +109,19 @@ struct SettingsView: View {
                             state.enableOptionShortcut()
                         }
                         .controlSize(.small)
+                    }
+                }
+            }
+
+            GlassCard {
+                Toggle(isOn: $recordingStartSound) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Recording start sound")
+                            .font(.system(size: 13.5, weight: .semibold))
+                        Text("Play a short sound when dictation starts so you know Afterquill is listening.")
+                            .font(.system(size: 12))
+                            .quietInk()
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
@@ -191,33 +205,36 @@ struct SettingsView: View {
         let mode = effectiveOutputMode(for: state.preferences)
         let ink = accent.palette(isDark: colorScheme == .dark).primaryFill
 
-        return VStack(alignment: .leading, spacing: 26) {
+        return VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Languages").font(.system(size: 24, weight: .semibold))
                 Text(languageSummary(spoken: spoken, mode: mode))
-                    .font(.system(size: 17, design: .serif))
+                    .font(.system(size: 16.5, design: .serif))
                     .quietInk()
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             if state.speechModelInstalled == nil {
-                HStack(spacing: 12) {
-                    Text("Dictation needs the local speech model. You can choose languages now.")
-                        .font(.system(size: 12))
-                        .quietInk()
-                    Spacer()
-                    Button("Open local models") { state.settingsTab = .models }
-                        .controlSize(.small)
+                GlassCard {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Speech model needed for dictation")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text("You can choose your languages now and download the model when you are ready.")
+                                .font(.system(size: 12))
+                                .quietInk()
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer()
+                        Button("Open local models") { state.settingsTab = .models }
+                            .controlSize(.small)
+                    }
                 }
             }
 
             spokenLanguageSection(spoken: spoken, mode: mode, ink: ink)
-            outputSection(spoken: spoken, mode: mode, ink: ink)
-            VStack(alignment: .leading, spacing: 6) {
-                Toggle("Review before inserting", isOn: $reviewBeforeInsert)
-                Text("Choose Translate draft in Review to write in another language.")
-                    .font(.callout).quietInk()
-            }
+            outputSection(spoken: spoken, mode: mode)
+            reviewSection
             appOverridesSection
         }
     }
@@ -235,90 +252,114 @@ struct SettingsView: View {
     }
 
     private func spokenLanguageSection(spoken: SpokenLanguage, mode: OutputMode, ink: Color) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("You speak")
-                .font(.system(size: 13.5, weight: .semibold))
-
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 112), spacing: 14, alignment: .leading)],
-                alignment: .leading,
-                spacing: 2
-            ) {
-                ForEach(SpokenLanguage.allCases) { language in
-                    LanguageCell(
-                        language: language,
-                        isExperimental: language.isExperimental(withLargeModel: state.hasLargeSpeechModel),
-                        isSelected: language == spoken,
-                        ink: ink
-                    ) {
-                        state.selectSpokenLanguage(language)
+        GlassCard {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("You speak").font(.system(size: 14, weight: .semibold))
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: 133), spacing: 8, alignment: .leading)],
+                    alignment: .leading,
+                    spacing: 4
+                ) {
+                    ForEach(SpokenLanguage.allCases) { language in
+                        LanguageCell(
+                            language: language,
+                            isExperimental: language.isExperimental(withLargeModel: state.hasLargeSpeechModel),
+                            isSelected: language == spoken,
+                            ink: ink
+                        ) {
+                            state.selectSpokenLanguage(language)
+                        }
                     }
                 }
-            }
 
-            if spoken == .auto {
-                languageNote("Auto detects the language from your voice. If it guesses wrong, choose the language yourself. Results in an experimental language open in Review first.")
-            } else if let guidance = languageGuidance(
-                spoken: spoken,
-                mode: mode,
-                hasLargeSpeech: state.hasLargeSpeechModel,
-                hasTranslator: state.hasTranslationModel
-            ) {
-                languageNote(guidance.note)
-                if guidance.needsModel {
-                    Button("Open Local models") { state.settingsTab = .models }
-                        .controlSize(.small)
+                if spoken == .auto {
+                    languageNote(
+                        "If Auto guesses wrong, choose your language above."
+                    )
+                } else if let guidance = languageGuidance(
+                    spoken: spoken,
+                    mode: mode,
+                    hasLargeSpeech: state.hasLargeSpeechModel,
+                    hasTranslator: state.hasTranslationModel
+                ) {
+                    languageNote(guidance.note, needsModel: guidance.needsModel)
                 }
             }
         }
     }
 
-    private func languageNote(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 12))
-            .quietInk()
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.top, 4)
+    private func languageNote(_ text: String, needsModel: Bool = false) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: needsModel ? "exclamationmark.triangle" : "info.circle")
+                .font(.system(size: 12))
+                .foregroundStyle(
+                    needsModel
+                        ? HewnPalette.cautionInk(isDark: colorScheme == .dark)
+                        : Color.secondary
+                )
+                .padding(.top, 2)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text(text)
+                    .font(.system(size: 12))
+                    .quietInk()
+                    .fixedSize(horizontal: false, vertical: true)
+                if needsModel {
+                    Button("Open local models") { state.settingsTab = .models }
+                        .controlSize(.small)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.035),
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+        )
     }
 
-    private func outputSection(spoken: SpokenLanguage, mode: OutputMode, ink: Color) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Afterquill writes")
-                .font(.system(size: 13.5, weight: .semibold))
-
-            VStack(spacing: 0) {
-                Divider().opacity(0.6)
-                OutputChoiceRow(
-                    title: "Same language",
-                    detail: "Writes what you said, in the language you said it.",
-                    isSelected: mode == .plain,
-                    ink: ink
-                ) { selectOutputMode(.plain) }
-
-                Divider().opacity(0.6)
-                OutputChoiceRow(
-                    title: "Translate to English",
-                    detail: spoken != .en
-                        ? "Writes the meaning in English. For other languages, use Translate draft in Review."
-                        : "You already speak English, so there is nothing to translate.",
-                    isSelected: mode == .translateToEnglish,
-                    ink: ink
-                ) { selectOutputMode(.translateToEnglish) }
-                .disabled(spoken == .en)
-
-                Divider().opacity(0.6)
-                OutputChoiceRow(
-                    title: "Hinglish",
-                    detail: "Writes Hindi in English letters: क्या कर रहे हो? becomes kya kar rahe ho? Experimental.",
-                    isSelected: mode == .hinglish,
-                    ink: ink
-                ) { selectOutputMode(.hinglish) }
-                Divider().opacity(0.6)
+    @ViewBuilder
+    private func outputSection(spoken: SpokenLanguage, mode: OutputMode) -> some View {
+        let modes = spoken.availableOutputModes
+        if modes.count > 1 {
+            GlassCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    Picker("Afterquill writes", selection: Binding(
+                        get: { effectiveOutputMode(for: state.preferences) },
+                        set: { selectOutputMode($0) }
+                    )) {
+                        ForEach(modes, id: \.self) { choice in
+                            Text(outputLabel(choice)).tag(choice)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .id(spoken)
+                    if mode == .hinglish {
+                        Text("Hinglish writes Hindi in English letters, like kya kar rahe ho? (Beta)")
+                            .font(.system(size: 12))
+                            .quietInk()
+                    }
+                }
             }
+        }
+    }
 
-            Text("Everything runs on this Mac.")
-                .font(.system(size: 12))
-                .quietInk()
+    private var reviewSection: some View {
+        GlassCard {
+            Toggle(isOn: $reviewBeforeInsert) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Always review before pasting")
+                        .font(.system(size: 14, weight: .semibold))
+                    Text(reviewBeforeInsert
+                         ? "Check, edit or translate your words before pasting."
+                         : "You’ll still see a preview when your text needs checking.")
+                        .font(.system(size: 12))
+                        .quietInk()
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
     }
 
@@ -334,69 +375,85 @@ struct SettingsView: View {
     }
 
     private var appOverridesSection: some View {
-        DisclosureGroup(isExpanded: $showAppOverrides) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Use different languages in one app. Anything left on Inherit follows the settings above.")
-                    .font(.system(size: 12))
-                    .quietInk()
-                    .fixedSize(horizontal: false, vertical: true)
-
-                ForEach(state.overrides.values.sorted(by: { $0.appId < $1.appId })) { ov in
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(ov.appName ?? ov.appId).font(.system(size: 13, weight: .medium))
-                            Text(ov.appId).font(.system(size: 11)).quietInk()
-                        }
-                        Spacer()
-                        Text(overrideSummary(ov))
-                            .font(.system(size: 11.5))
-                            .quietInk()
-                            .multilineTextAlignment(.trailing)
-                        Button("Remove") { state.resetAppOverride(appId: ov.appId) }
-                            .controlSize(.small)
-                    }
-                    Divider().opacity(0.6)
-                }
-
-                HStack(spacing: 8) {
-                    TextField("Bundle ID (e.g. com.apple.Notes)", text: $newOverrideAppId)
-                        .textFieldStyle(.roundedBorder)
-                    TextField("Display name", text: $newOverrideAppName)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 140)
-                }
-                HStack(spacing: 12) {
-                    Picker("Speak", selection: $newOverrideLang) {
-                        Text("Inherit").tag(SpokenLanguage?.none)
-                        ForEach(SpokenLanguage.allCases) { language in
-                            Text(language.pickerLabel(withLargeModel: state.hasLargeSpeechModel)).tag(SpokenLanguage?.some(language))
-                        }
-                    }
-                    .frame(maxWidth: 190)
-
-                    Picker("Write", selection: $newOverrideOutputMode) {
-                        Text("Inherit").tag(OutputMode?.none)
-                        Text(outputLabel(.plain)).tag(OutputMode?.some(.plain))
-                        Text(outputLabel(.translateToEnglish)).tag(OutputMode?.some(.translateToEnglish))
-                        Text(outputLabel(.hinglish)).tag(OutputMode?.some(.hinglish))
-                    }
-                    .frame(maxWidth: 220)
-
-                    Spacer()
-
-                    Button("Add", action: addAppOverride)
-                        .disabled(newOverrideAppId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            .padding(.top, 10)
-        } label: {
-            HStack(spacing: 6) {
-                Text("Per-app overrides")
-                    .font(.system(size: 13.5, weight: .semibold))
-                if !state.overrides.isEmpty {
-                    Text("\(state.overrides.count)")
+        GlassCard {
+            DisclosureGroup(isExpanded: $showAppOverrides) {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("Use different languages in specific apps. Anything left on Inherit follows your settings above.")
                         .font(.system(size: 12))
                         .quietInk()
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    let sortedOverrides = state.overrides.values.sorted(by: { $0.appId < $1.appId })
+                    if !sortedOverrides.isEmpty {
+                        VStack(spacing: 0) {
+                            ForEach(Array(sortedOverrides.enumerated()), id: \.element.id) { index, ov in
+                                if index > 0 {
+                                    Divider().opacity(0.45)
+                                }
+                                HStack(spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(ov.appName ?? ov.appId).font(.system(size: 13, weight: .medium))
+                                        Text(ov.appId).font(.system(size: 11)).quietInk()
+                                    }
+                                    Spacer()
+                                    Text(overrideSummary(ov))
+                                        .font(.system(size: 11.5))
+                                        .quietInk()
+                                        .multilineTextAlignment(.trailing)
+                                    Button("Remove") { state.resetAppOverride(appId: ov.appId) }
+                                        .controlSize(.small)
+                                }
+                                .padding(.vertical, 8)
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            TextField("Bundle ID (e.g. com.apple.Notes)", text: $newOverrideAppId)
+                                .textFieldStyle(.roundedBorder)
+                            TextField("Display name", text: $newOverrideAppName)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 150)
+                        }
+                        HStack(spacing: 12) {
+                            LanguagePicker(label: "Speak", selection: $newOverrideLang,
+                                           choices: [nil] + SpokenLanguage.allCases.map(Optional.some)) { language in
+                                language?.pickerLabel(withLargeModel: state.hasLargeSpeechModel) ?? "Inherit"
+                            }
+                            .frame(maxWidth: 200)
+
+                            Picker("Write", selection: $newOverrideOutputMode) {
+                                Text("Inherit").tag(OutputMode?.none)
+                                Text(outputLabel(.plain)).tag(OutputMode?.some(.plain))
+                                Text(outputLabel(.translateToEnglish)).tag(OutputMode?.some(.translateToEnglish))
+                                Text(outputLabel(.hinglish)).tag(OutputMode?.some(.hinglish))
+                            }
+                            .frame(maxWidth: 220)
+
+                            Spacer()
+
+                            Button("Add", action: addAppOverride)
+                                .disabled(newOverrideAppId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                    .padding(.top, sortedOverrides.isEmpty ? 0 : 4)
+                }
+                .padding(.top, 12)
+            } label: {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text("Different languages for specific apps")
+                                .font(.system(size: 13.5, weight: .semibold))
+                            if !state.overrides.isEmpty {
+                                Text("\(state.overrides.count)")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .quietInk()
+                            }
+                        }
+                    }
+                    Spacer()
                 }
             }
         }
@@ -692,8 +749,9 @@ struct SettingsView: View {
     }
 }
 
-/// One entry in the language index. Selection thickens the rule beneath it, like an ink stroke.
+/// One entry in the language index. Selection gives a gentle tint and thickens the ink rule beneath it.
 private struct LanguageCell: View {
+    @Environment(\.colorScheme) private var colorScheme
     let language: SpokenLanguage
     let isExperimental: Bool
     let isSelected: Bool
@@ -730,59 +788,45 @@ private struct LanguageCell: View {
     }
 
     var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(language.displayName)
-                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
-                Text(isExperimental ? "\(nativeName) · Beta" : nativeName)
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        return Button(action: action) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(language.displayName)
+                        .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                    if isExperimental {
+                        Text("Beta")
+                            .font(.system(size: 10, weight: .medium))
+                            .quietInk()
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06), in: Capsule())
+                    }
+                }
+                Text(nativeName)
                     .font(.system(size: 11.5))
                     .quietInk()
             }
             .lineLimit(1)
-            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+            .background(
+                isSelected ? ink.opacity(colorScheme == .dark ? 0.14 : 0.08) : Color.clear,
+                in: shape
+            )
             .overlay(alignment: .bottom) {
                 Rectangle()
-                    .fill(isSelected ? ink : Color.primary.opacity(0.10))
+                    .fill(isSelected ? ink : Color.clear)
                     .frame(height: isSelected ? 2 : 0.75)
+                    .padding(.horizontal, isSelected ? 0 : 2)
             }
+            .clipShape(shape)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(QuillControlStyle())
         .accessibilityLabel(language == .auto ? "Auto, detect the language for me"
             : isExperimental ? "\(language.displayName) (experimental)" : language.displayName)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
-
-private struct OutputChoiceRow: View {
-    @Environment(\.isEnabled) private var isEnabled
-    let title: String
-    let detail: String
-    let isSelected: Bool
-    let ink: Color
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
-                    .font(.system(size: 13))
-                    .foregroundStyle(isSelected ? ink : Color.secondary)
-                    .accessibilityHidden(true)
-                Text(title)
-                    .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                    .frame(width: 144, alignment: .leading)
-                Text(detail)
-                    .font(.system(size: 12))
-                    .quietInk()
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(.vertical, 10)
-            .opacity(isEnabled ? 1 : 0.55)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

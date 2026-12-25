@@ -19,6 +19,7 @@ import type {
   SpokenLanguage,
 } from "../lib/types";
 import { BrandMark } from "./Artwork";
+import { Select } from "./Select";
 
 interface ReviewProps {
   boot: Bootstrap;
@@ -478,9 +479,8 @@ export default function Review({ boot, session, onSession, onClose, onOpenModels
             </div>
             <div className="script-group script-group-lang">
               <label className="script-label" htmlFor="review-spoken">Spoken language</label>
-              <select
+              <Select
                 id="review-spoken"
-                className="select"
                 value={prefs.spokenLanguage}
                 disabled={busy !== null}
                 onChange={(e) => void rerender({ spokenLanguage: e.target.value as SpokenLanguage })}
@@ -488,7 +488,7 @@ export default function Review({ boot, session, onSession, onClose, onOpenModels
                 {SPOKEN_OPTIONS.map((s) => (
                   <option key={s.value} value={s.value}>{s.label}</option>
                 ))}
-              </select>
+              </Select>
             </div>
             <p className="script-hint">Re-renders from the original transcript without re-running speech recognition. Session only.</p>
           </section>

@@ -635,6 +635,27 @@ struct ActiveSession: Equatable, Sendable {
 
 // MARK: - Output mode resolution
 
+extension SpokenLanguage {
+    var availableOutputModes: [OutputMode] {
+        var modes: [OutputMode] = [.plain]
+        if supportsTranslationToEnglish { modes.append(.translateToEnglish) }
+        if self == .hi || self == .auto { modes.append(.hinglish) }
+        return modes
+    }
+}
+
+extension GlobalPreferences {
+    /// Apply a language change and repair older saved combinations in one write.
+    func selectingLanguage(_ language: SpokenLanguage) -> Self {
+        var next = self
+        next.spokenLanguage = language
+        let mode = effectiveOutputMode(for: next)
+        guard !language.availableOutputModes.contains(mode) else { return next }
+        return applyingOutputModeToggle(next, toggle: mode == .hinglish ? .hinglish : .translate, isOn: false)
+    }
+}
+
+
 /// Explicit outputMode wins; legacy records with Romanized Hindi map to Hinglish, else Plain.
 func effectiveOutputMode(for prefs: ResolvedPreferences) -> OutputMode {
     if let explicit = prefs.outputMode { return explicit }

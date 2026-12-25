@@ -77,6 +77,12 @@ struct IndicatorSampler: Sendable {
         return envelope.value
     }
 
+    /// Draw one microphone buffer behind live time so animation frames can
+    /// interpolate between samples instead of jumping on each audio callback.
+    func animationSample(at time: Double) -> IndicatorSample {
+        sample(at: time - 0.10)
+    }
+
     func sample(at time: Double) -> IndicatorSample {
         guard !samples.isEmpty else { return .silence }
         return IndicatorSample(

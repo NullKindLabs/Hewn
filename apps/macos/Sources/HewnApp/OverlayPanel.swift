@@ -1,12 +1,13 @@
 import AppKit
 import SwiftUI
 
-/// Small bottom-centered, click-through, non-activating capsule shown only while a shortcut
-/// dictation is actively capturing (held Option or locked hands-free). It never becomes key,
-/// never shows text, receipts, checkmarks or errors, and is hidden synchronously on release,
-/// Escape, chord, capture loss, limit, timeout or cancellation.
+/// Compact bottom-centered, click-through, non-activating capsule shown while dictation is
+/// actively capturing. It never becomes key, never shows text, receipts, checkmarks or errors,
+/// and is hidden synchronously when visibility turns off.
 @MainActor
 final class OverlayPanelController {
+    static let panelSize = NSSize(width: 92, height: 36)
+
     private var panel: NSPanel?
     private let state: AppState
 
@@ -35,8 +36,9 @@ final class OverlayPanelController {
 
     private func ensurePanel() -> NSPanel {
         if let panel { return panel }
+        let frame = NSRect(origin: .zero, size: Self.panelSize)
         let p = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 64, height: 26),
+            contentRect: frame,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -55,7 +57,7 @@ final class OverlayPanelController {
         p.appearance = state.effectiveNSAppearance
 
         let host = NSHostingView(rootView: RecordingIndicatorView(state: state))
-        host.frame = NSRect(x: 0, y: 0, width: 64, height: 26)
+        host.frame = frame
         host.wantsLayer = true
         host.layer?.backgroundColor = NSColor.clear.cgColor
         p.contentView = host
@@ -72,122 +74,278 @@ final class OverlayPanelController {
     }
 }
 
-/// 64 × 26 pt ink-dark capsule holding the Afterquill signature: a resting quill whose nib lays
-/// down one tapered line of ink. Only the ink moves, voiced by the smoothed local RMS level: the
-/// current sample drives the center of the line, a ~75 ms delayed sample drives its shoulders.
-/// Quiet speech settles to a thin thread. Reduce Motion draws the approved static sample.
+/// 92 × 36 pt obsidian capsule holding Afterquill's live recording signature: a breathing live
+/// dot on the left, a tapered ink ribbon shaped by recent smoothed microphone RMS levels, and a
+/// gently writing quill whose nib stays mathematically locked to the end of the ink line.
+/// In silence the dot breathes, the ink keeps a gentle traveling ripple, and the quill rocks in
+/// a calm writing cadence. Reduce Motion renders one crisp static frame with no timeline ticks.
 struct RecordingIndicatorView: View {
     @ObservedObject var state: AppState
 
-    private static let ground = Color(red: 12.0 / 255.0, green: 13.0 / 255.0, blue: 16.0 / 255.0) // #0C0D10
+    fileprivate static let ground = Color(red: 12.0 / 255.0, green: 13.0 / 255.0, blue: 16.0 / 255.0) // #0C0D10
+    private static let liveDot = Color(red: 1.0, green: 0.341, blue: 0.322) // #FF5752
+    private static let rimGradient = LinearGradient(
+        colors: [Color.white.opacity(0.08), Color.clear],
+        startPoint: .top,
+        endPoint: .bottom
+    )
 
     var body: some View {
         ZStack {
-            Capsule(style: .continuous)
+            Capsule(style: .circular)
                 .fill(Self.ground)
-            Capsule(style: .continuous)
-                .strokeBorder(Color.white.opacity(0.25), lineWidth: 1)
+            Capsule(style: .circular)
+                .fill(Self.rimGradient)
+            Capsule(style: .circular)
+                .strokeBorder(Color.white.opacity(0.28), lineWidth: 1)
             if state.indicatorVisible {
                 let wave = state.appSettings.accent.indicatorWave
-                quillCanvas(ink: wave)
                 if state.effectiveReduceMotion {
-                    waveCanvas(sample: .staticShape, wave: wave)
+                    indicatorCanvas(
+                        sample: .staticShape,
+                        trailingLevel: IndicatorSample.staticShape.delayed,
+                        motion: .staticPose,
+                        wave: wave
+                    )
                 } else {
                     TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !state.indicatorVisible)) { _ in
-                        waveCanvas(
-                            sample: state.indicatorSample(at: ProcessInfo.processInfo.systemUptime),
+                        let now = ProcessInfo.processInfo.systemUptime
+                        let live = state.indicatorSample(at: now)
+                        let trail = state.indicatorSample(at: now - 0.14).current
+                        let motion = IndicatorMotion.live(at: now, sample: live)
+                        indicatorCanvas(
+                            sample: live,
+                            trailingLevel: trail,
+                            motion: motion,
                             wave: wave
                         )
                     }
                 }
             }
         }
-        .frame(width: 64, height: 26)
+        .frame(width: OverlayPanelController.panelSize.width, height: OverlayPanelController.panelSize.height)
         .accessibilityHidden(true)
     }
 
-    private func waveCanvas(sample: IndicatorSample, wave: Color) -> some View {
-        Canvas { context, size in
-            context.fill(IndicatorWaveShape.path(sample: sample, in: size), with: .color(wave))
-        }
-        .frame(width: 62, height: 24)
-    }
-
-    /// Drawn outside the timeline so the quill stays still and is not redrawn per frame. It is
-    /// dimmer than the ink, so the voice remains the brightest thing in the capsule.
-    private func quillCanvas(ink: Color) -> some View {
+    private func indicatorCanvas(
+        sample: IndicatorSample,
+        trailingLevel: Double,
+        motion: IndicatorMotion,
+        wave: Color
+    ) -> some View {
         Canvas { context, size in
             let transform = IndicatorWaveShape.fitTransform(in: size)
-            context.fill(IndicatorQuillShape.feather.applying(transform), with: .color(ink.opacity(0.72)))
-            context.stroke(
-                IndicatorQuillShape.spine.applying(transform),
+            let scale = transform.a
+
+            // Live recording dot with a soft breathing halo on the left.
+            let dotCenter = IndicatorWaveShape.recordingDotCenter.applying(transform)
+            let haloRadius = motion.haloRadius * scale
+            context.fill(
+                Path(ellipseIn: CGRect(
+                    x: dotCenter.x - haloRadius,
+                    y: dotCenter.y - haloRadius,
+                    width: haloRadius * 2,
+                    height: haloRadius * 2
+                )),
+                with: .color(Self.liveDot.opacity(motion.haloOpacity))
+            )
+            let coreRadius: CGFloat = 2.65 * scale
+            context.fill(
+                Path(ellipseIn: CGRect(
+                    x: dotCenter.x - coreRadius,
+                    y: dotCenter.y - coreRadius,
+                    width: coreRadius * 2,
+                    height: coreRadius * 2
+                )),
+                with: .color(Self.liveDot.opacity(motion.dotOpacity))
+            )
+
+            // Tapered cut-nib ink waveform ending exactly at the quill's nib point.
+            context.fill(
+                IndicatorWaveShape.path(
+                    sample: sample,
+                    trailingLevel: trailingLevel,
+                    nib: motion.nib,
+                    wavePhase: motion.wavePhase,
+                    idleAmplitude: motion.idleAmplitude,
+                    in: size
+                ),
+                with: .color(wave)
+            )
+
+            // Tiny wet-ink bead grounding the nib cleanly onto the ribbon endpoint.
+            let nibWorld = motion.nib.applying(transform)
+            let beadRadius = motion.nibBeadRadius * scale
+            context.fill(
+                Path(ellipseIn: CGRect(
+                    x: nibWorld.x - beadRadius,
+                    y: nibWorld.y - beadRadius,
+                    width: beadRadius * 2,
+                    height: beadRadius * 2
+                )),
+                with: .color(wave)
+            )
+
+            // Quill pivoted strictly around its nib (0, 0) in design space.
+            var quillContext = context
+            quillContext.concatenate(transform)
+            quillContext.translateBy(x: motion.nib.x, y: motion.nib.y)
+            quillContext.rotate(by: .radians(motion.rotation))
+            quillContext.fill(
+                IndicatorQuillShape.localFeather,
+                with: .color(wave.opacity(motion.quillOpacity))
+            )
+            quillContext.stroke(
+                IndicatorQuillShape.localSpine,
                 with: .color(Self.ground),
-                style: StrokeStyle(lineWidth: 0.7 * transform.a, lineCap: .round)
+                style: StrokeStyle(lineWidth: 0.95, lineCap: .round)
             )
         }
-        .frame(width: 62, height: 24)
+        .frame(width: OverlayPanelController.panelSize.width, height: OverlayPanelController.panelSize.height)
     }
 }
 
-/// Quill in the 62 × 24 indicator space. The nib rests exactly where the ink line ends, and the
-/// vane carries one notch, echoing the barb of the Afterquill mark.
-enum IndicatorQuillShape {
-    static let nib = CGPoint(x: 41.5, y: 17)
+/// Frame-by-frame motion state for the floating recording indicator in the 92 × 36 design space.
+private struct IndicatorMotion {
+    let nib: CGPoint
+    let rotation: Double
+    let wavePhase: CGFloat
+    let idleAmplitude: CGFloat
+    let quillOpacity: Double
+    let dotOpacity: Double
+    let haloRadius: CGFloat
+    let haloOpacity: Double
+    let nibBeadRadius: CGFloat
 
-    static let feather: Path = {
+    static let staticPose = IndicatorMotion(
+        nib: IndicatorQuillShape.nib,
+        rotation: 0,
+        wavePhase: 0,
+        idleAmplitude: 0.95,
+        quillOpacity: 0.92,
+        dotOpacity: 1.0,
+        haloRadius: 4.2,
+        haloOpacity: 0.18,
+        nibBeadRadius: 0.95
+    )
+
+    static func live(at time: TimeInterval, sample: IndicatorSample) -> IndicatorMotion {
+        let voice = pow(min(1.0, max(0.0, sample.current)), 0.78)
+        let writing = time * 4.4       // ~0.70 Hz gentle writing glide
+        let flourish = time * 7.8 + 0.9 // subtle organic secondary cadence
+        let pulse = 0.5 + 0.5 * sin(time * 5.2) // ~0.83 Hz live breathing dot
+
+        let dx = max(-2.2, min(2.2, 1.65 * sin(writing) + 0.55 * sin(flourish) * voice))
+        let dy = max(-2.5, min(1.4, 1.15 * sin(writing * 2.0 + 0.4) - 2.35 * voice + 0.75 * sin(flourish) * voice))
+        let angle = max(-0.16, min(0.11, 0.085 * sin(writing - 0.55) + 0.025 * sin(flourish) - 0.11 * voice))
+
+        return IndicatorMotion(
+            nib: CGPoint(
+                x: IndicatorQuillShape.nib.x + CGFloat(dx),
+                y: IndicatorQuillShape.nib.y + CGFloat(dy)
+            ),
+            rotation: angle,
+            wavePhase: CGFloat(time * 4.8),
+            idleAmplitude: 1.65,
+            quillOpacity: 0.84 + 0.16 * voice,
+            dotOpacity: 0.86 + 0.14 * pulse,
+            haloRadius: CGFloat(3.6 + 2.1 * pulse + 0.45 * voice),
+            haloOpacity: 0.28 - 0.14 * pulse + 0.10 * voice,
+            nibBeadRadius: CGFloat(0.95 + 0.25 * voice)
+        )
+    }
+}
+
+/// Quill geometry in the 92 × 36 indicator space. Local paths put the sharp nib tip at (0, 0)
+/// so rotation and translation always pivot around the ink contact point.
+enum IndicatorQuillShape {
+    static let nib = CGPoint(x: 60.0, y: 27.0)
+
+    static let localFeather: Path = {
         var path = Path()
-        path.move(to: nib)
-        path.addLine(to: CGPoint(x: 44.5, y: 12.7))
+        path.move(to: .zero)
+        path.addLine(to: CGPoint(x: 4.1, y: -5.2))
         path.addCurve(
-            to: CGPoint(x: 54.6, y: 3.6),
-            control1: CGPoint(x: 44.6, y: 7.8),
-            control2: CGPoint(x: 48.4, y: 4.4)
+            to: CGPoint(x: 18.0, y: -17.0),
+            control1: CGPoint(x: 3.9, y: -11.4),
+            control2: CGPoint(x: 9.0, y: -16.1)
         )
         path.addCurve(
-            to: CGPoint(x: 53.2, y: 8.7),
-            control1: CGPoint(x: 54.6, y: 5.6),
-            control2: CGPoint(x: 54.1, y: 7.3)
+            to: CGPoint(x: 16.0, y: -10.2),
+            control1: CGPoint(x: 18.2, y: -14.2),
+            control2: CGPoint(x: 17.3, y: -12.0)
         )
-        path.addLine(to: CGPoint(x: 50.9, y: 9.2))
-        path.addLine(to: CGPoint(x: 52.2, y: 10))
+        path.addLine(to: CGPoint(x: 13.0, y: -9.5))
+        path.addLine(to: CGPoint(x: 14.8, y: -8.3))
         path.addCurve(
-            to: CGPoint(x: 45.3, y: 13.4),
-            control1: CGPoint(x: 50.4, y: 12),
-            control2: CGPoint(x: 48, y: 13.2)
+            to: CGPoint(x: 5.2, y: -4.2),
+            control1: CGPoint(x: 12.2, y: -5.8),
+            control2: CGPoint(x: 8.6, y: -4.3)
         )
         path.closeSubpath()
         return path
     }()
 
-    static let spine: Path = {
+    static let localSpine: Path = {
         var path = Path()
-        path.move(to: CGPoint(x: 44.9, y: 13.05))
-        path.addQuadCurve(to: CGPoint(x: 51.6, y: 6.3), control: CGPoint(x: 47.6, y: 9))
+        path.move(to: CGPoint(x: 4.65, y: -4.7))
+        path.addQuadCurve(to: CGPoint(x: 15.0, y: -13.6), control: CGPoint(x: 8.8, y: -9.8))
         return path
     }()
+
+    static let feather: Path = localFeather.applying(CGAffineTransform(translationX: nib.x, y: nib.y))
+    static let spine: Path = localSpine.applying(CGAffineTransform(translationX: nib.x, y: nib.y))
 }
 
 enum IndicatorWaveShape {
-    private static let start = CGPoint(x: 8.5, y: 12)
+    static let canvasSize = CGSize(width: 92.0, height: 36.0)
+    static let recordingDotCenter = CGPoint(x: 13.0, y: 18.0)
+
+    private static let start = CGPoint(x: 22.5, y: 18.0)
     private static let segments = 72
 
-    /// Aspect-fit the 62 × 24 indicator space inside `size`.
+    /// Aspect-fit the 92 × 36 indicator space inside `size`.
     static func fitTransform(in size: CGSize) -> CGAffineTransform {
-        let scale = min(size.width / 62.0, size.height / 24.0)
+        let scale = min(size.width / canvasSize.width, size.height / canvasSize.height)
         return CGAffineTransform(
             a: scale,
             b: 0,
             c: 0,
             d: scale,
-            tx: (size.width - 62.0 * scale) / 2.0,
-            ty: (size.height - 24.0 * scale) / 2.0
+            tx: (size.width - canvasSize.width * scale) / 2.0,
+            ty: (size.height - canvasSize.height * scale) / 2.0
         )
     }
 
-    /// Filled outline of one pen stroke running from a hairline entry to the quill's nib. Like a
-    /// cut nib, it is broader on downstrokes and finer on upstrokes. Fill with the nonzero rule.
+    /// Compatibility overload returning the resting-nib waveform path.
     static func path(sample: IndicatorSample, in size: CGSize) -> Path {
-        let line = centerline(sample: sample)
+        path(
+            sample: sample,
+            trailingLevel: sample.delayed,
+            nib: IndicatorQuillShape.nib,
+            wavePhase: 0,
+            idleAmplitude: 0.95,
+            in: size
+        )
+    }
+
+    /// Filled outline of one calligraphic pen stroke running from a hairline entry to `nib`.
+    /// Broader on downstrokes and finer on upstrokes, filled with the nonzero rule.
+    static func path(
+        sample: IndicatorSample,
+        trailingLevel: Double,
+        nib: CGPoint,
+        wavePhase: CGFloat,
+        idleAmplitude: CGFloat,
+        in size: CGSize
+    ) -> Path {
+        let line = centerline(
+            sample: sample,
+            trailingLevel: trailingLevel,
+            end: nib,
+            wavePhase: wavePhase,
+            idleAmplitude: idleAmplitude
+        )
         var upper: [CGPoint] = []
         var lower: [CGPoint] = []
         upper.reserveCapacity(line.count)
@@ -203,8 +361,8 @@ enum IndicatorWaveShape {
             let ty = dy / length
 
             let s = CGFloat(i) / CGFloat(segments)
-            let taper = smoothstep(s / 0.4) * smoothstep((1 - s) / 0.3)
-            let halfWidth = 0.2 + taper * (0.6 + 0.35 * ty)
+            let taper = smoothstep(s / 0.36) * smoothstep((1 - s) / 0.24)
+            let halfWidth = 0.35 + taper * (0.85 + 0.48 * ty)
             let point = line[i]
             upper.append(CGPoint(x: point.x + ty * halfWidth, y: point.y - tx * halfWidth))
             lower.append(CGPoint(x: point.x - ty * halfWidth, y: point.y + tx * halfWidth))
@@ -216,21 +374,40 @@ enum IndicatorWaveShape {
         return path.applying(fitTransform(in: size))
     }
 
-    /// Two and a half waves inside a sine envelope, easing down onto the nib.
-    private static func centerline(sample: IndicatorSample) -> [CGPoint] {
-        let current = CGFloat(sample.current)
-        let delayed = CGFloat(sample.delayed)
-        let end = IndicatorQuillShape.nib
+    /// Traveling ink wave inside a sine envelope, easing smoothly down onto `end` so the
+    /// waveform stays visibly alive in silence and terminates cleanly beneath the nib.
+    private static func centerline(
+        sample: IndicatorSample,
+        trailingLevel: Double,
+        end: CGPoint,
+        wavePhase: CGFloat,
+        idleAmplitude: CGFloat
+    ) -> [CGPoint] {
+        let current = perceptual(sample.current)
+        let delayed = perceptual(sample.delayed)
+        let trail = perceptual(trailingLevel)
+
         return (0...segments).map { i in
             let s = CGFloat(i) / CGFloat(segments)
             let envelope = sin(CGFloat.pi * s)
-            let level = delayed + (current - delayed) * envelope
-            let amplitude = envelope * (0.7 + 6.6 * level)
-            let descent = (end.y - start.y) * smoothstep((s - 0.5) / 0.5)
+            let level: CGFloat
+            if s >= 0.55 {
+                let u = (s - 0.55) / 0.45
+                level = delayed + (current - delayed) * u
+            } else {
+                let u = s / 0.55
+                level = trail + (delayed - trail) * u
+            }
+            let amplitude = envelope * (idleAmplitude + 7.2 * level)
+            let descent = (end.y - start.y) * smoothstep((s - 0.42) / 0.58)
             let x = start.x + (end.x - start.x) * s
-            let y = start.y - amplitude * sin(5 * CGFloat.pi * s) + descent
+            let y = start.y - amplitude * sin(5.0 * CGFloat.pi * s + wavePhase) + descent
             return CGPoint(x: x, y: y)
         }
+    }
+
+    private static func perceptual(_ raw: Double) -> CGFloat {
+        CGFloat(pow(min(1.0, max(0.0, raw)), 0.78))
     }
 
     private static func smoothstep(_ value: CGFloat) -> CGFloat {
