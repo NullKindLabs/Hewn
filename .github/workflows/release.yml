@@ -330,10 +330,12 @@ jobs:
           Offline, local-first desktop dictation by NullKind Labs for macOS (Apple silicon), Windows (x64), and Linux (amd64).
 
           ### Highlights
-          - **Microphone picker & Bluetooth capture resilience on macOS.** Choose a microphone in **Settings → Dictation** (including your Built-in mic so Bluetooth headphones can stay in stereo playback without HFP switching delay). Capture now checks the live hardware sample rate before installing the tap, skips internal aggregate devices, ignores self-triggered configuration notifications, and retries Bluetooth configuration changes with a per-tap converter.
-          - **Smarter stall watchdog on macOS.** Allows extra time during microphone restarts and the initial Bluetooth buffer while keeping steady-state stall detection responsive.
+          - **Make your prompts ambitious on macOS.** Click Prompt after dictation to improve a draft in place with a local model. Undo is available briefly. Turn the feature on or off in Settings → Dictation.
+          - **Choose your prompt model.** Select an installed text model or add a trusted GGUF instruction model in Local models. Your speech model stays separate.
+          - **One listening indicator.** A compact waveform follows your voice on the target display. The Prompt button dismisses when you send or clear the draft.
 
           ### Known limits
+          - In-place editing requires Accessibility access and a compatible editor. Check suggestions before sending, especially with small models.
           - **Read every translation from Kannada.** 15 of 24 spoken test sentences kept their full meaning. Number words are the weakest point: "fifteen hundred" became 115.
           - Kannada needs Whisper Large, and small spelling mistakes are common. Bengali and Telugu are still Beta, and their English is often wrong. Malayalam, Marathi, Gujarati, Punjabi, Urdu and Nepali speech is untested.
           - We tested with synthetic voices only, not with real speakers.

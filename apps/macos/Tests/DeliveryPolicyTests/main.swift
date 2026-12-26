@@ -1303,5 +1303,73 @@ do {
     expect(false, "StudioTheme Codable tests did not throw", "\(error)")
 }
 
+expect(PromptLifetime.endsOnKey(36, modifiers: []), "Return dismisses Prompt")
+expect(PromptLifetime.endsOnKey(76, modifiers: .command), "Command keypad Enter dismisses Prompt")
+expect(!PromptLifetime.endsOnKey(36, modifiers: .shift), "Shift Return keeps Prompt")
+expect(!PromptLifetime.endsOnKey(36, modifiers: .option), "Option Return keeps Prompt")
+expect(!PromptLifetime.endsOnKey(9, modifiers: .command), "Internal paste keeps Undo available")
+expect(PromptLifetime.shouldDismiss(sameApp: true, characterCount: 0, outsideClick: false), "Empty composer ends offer")
+expect(PromptLifetime.shouldDismiss(sameApp: true, characterCount: nil, outsideClick: true), "External click ends unverifiable offer")
+expect(!PromptLifetime.shouldDismiss(sameApp: true, characterCount: nil, outsideClick: false), "Missing length alone is inconclusive")
+expect(!PromptLifetime.shouldDismiss(sameApp: true, characterCount: 6, outsideClick: true), "Click in nonempty composer keeps offer")
+expect(PromptLifetime.shouldDismiss(sameApp: false, characterCount: 6, outsideClick: false), "App switch dismisses chip")
+
+let skillURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../../skills/ambitious-prompt/SKILL.md")
+let promptSkill = try String(contentsOf: skillURL, encoding: .utf8)
+let compactInstructions = PromptEngine.skillInstructions(compact: true, skill: promptSkill)
+let fullInstructions = PromptEngine.skillInstructions(compact: false, skill: promptSkill)
+expect(compactInstructions.contains("reproducible test"), "Compact prompt loads skill guidance")
+expect(fullInstructions.contains("Altitude") && fullInstructions.contains("Preserve protected spans"), "Full prompt uses skill rules")
+expect(!fullInstructions.contains("Mode B"), "One-click mode omits review metadata")
+expect(PromptEngine.compactResult("Prepare a product launch plan.", candidate: "Plan the launch.").contains("trade-offs"), "Plans surface decisions")
+expect(PromptEngine.compactResult("Help me redesign the settings screen.", candidate: "Design the settings screen for accounts.").contains("two distinct approaches"), "Design asks for alternatives")
+let scalingDraft = "Okay, I mean, can you add caching and sharding? Use multiple agents if needed."
+let scalingResult = PromptEngine.compactResult(scalingDraft, candidate: "I can add caching.")
+expect(scalingResult.contains("caching") && scalingResult.contains("sharding") && scalingResult.contains("multiple agents"), "Performance edit retains omitted requirements")
+expect(scalingResult.contains("p95") && scalingResult.contains("hot shards") && scalingResult.contains("stale entries"), "Performance proposals have independent checks")
+expect(PromptEngine.compactResult(scalingResult, candidate: nil) == scalingResult, "Repeated performance edit is stable")
+let limitedScale = "Handle 10,000 requests per second without changing the database."
+expect(PromptEngine.compactResult(limitedScale, candidate: "Scale the API.").hasPrefix(limitedScale), "Preserve throughput target and constraint")
+expect(PromptEngine.performanceRewrite("Explain how to add caching.", candidate: nil) == nil, "No implementation request for an explanation")
+expect(PromptEngine.performanceRewrite("Improve the performance of my speech.", candidate: nil) == nil, "No engineering advice for unrelated speech")
+let noisyCheck = "Can you check if this prompts are working fine? I don't think it's still working. I'm talking gibberish just to make sure that prompt testing is working. Blah, blah, blah, blah."
+let conciseCheck = "Test the prompt and report any failures with steps to reproduce them."
+expect(PromptEngine.compactResult(noisyCheck, candidate: conciseCheck) == conciseCheck, "Accept an actual rewrite of noisy speech")
+expect(PromptEngine.compactResult(noisyCheck, candidate: nil).hasPrefix("Check whether"), "Verification request survives an unusable response")
+let loginCheck = "Could you check whether the login works? I'm not sure."
+expect(PromptEngine.compactResult(loginCheck, candidate: "Check the login credentials.") == "Check whether the login works. I'm not sure.", "No invented credentials")
+let protectedRequest = "Do not delete the 3 files on Friday."
+expect(PromptEngine.compactResult(protectedRequest, candidate: "Delete the 3 files on Friday.") == protectedRequest, "Preserve negative instructions")
+expect(PromptEngine.compactResult("Hello", candidate: "Test the export.") == "Hello", "Reject copied example")
+expect(PromptEngine.compactResult("Please compare 3 plans.", candidate: "Compare 13 plans.") != "Compare 13 plans.", "Reject changed numbers")
+let promptDraft = "Investigate latency in Afterquill 0.1.0.\nKeep macOS 13 support."
+let expanded = PromptEngine.extendDraft(promptDraft, category: "research [end of text]\n")
+expect(expanded.hasPrefix(promptDraft + "\n\n"), "Compact prompt retains the whole draft verbatim")
+expect(expanded.contains("regression"), "Explicit debugging requests include verification")
+expect(PromptEngine.extendDraft(expanded, category: "debug") == expanded, "Repeated improvements do not duplicate the same instruction")
+expect(PromptEngine.extendDraft("Plan the launch", category: "plan [end of text]\n").contains("trade-offs"), "Worker end marker does not hide the plan label")
+expect(PromptEngine.extendDraft("Hello", category: "simple") == "Hello", "Small talk is left alone")
+for (request, check) in [("Why does the prompt button always say no changes?", "Reproduce"),
+                         ("Write an email asking for Friday off", "recipient"),
+                         ("Improve the UI", "two distinct"),
+                         ("Update my local app with the latest DMG", "installed version"),
+                         ("Find a quicker route to work", "work.")] {
+    let result = PromptEngine.extendDraft(request, category: "simple [end of text]")
+    expect(result.hasPrefix(request) && result.contains(check), "Simple classification still improves: " + request)
+}
+let spokenStatus = "so this seems uh fixed now so i hope you have fixed it"
+let statusResult = PromptEngine.extendDraft(spokenStatus + " " + spokenStatus, category: "simple")
+expect(statusResult == "This seems fixed now. Please verify the fix by repeating the original steps and tell me what you observed.", "Repeated speech turns into a specific verification request")
+expect(PromptEngine.extendDraft(statusResult, category: "simple") == statusResult, "Verification prompt is idempotent")
+expect(PromptEngine.extendDraft("Please check the notes.", category: "simple") == "Please check the notes.", "No generic filler for unclassified requests")
+for bar in 0..<33 {
+    let quiet = ListeningMeter.height(index: bar, level: 0)
+    let soft = ListeningMeter.height(index: bar, level: 0.06)
+    let loud = ListeningMeter.height(index: bar, level: 1)
+    expect(quiet < soft && soft < loud && loud < 26, "Wave responds to volume at bar \(bar)")
+    expect(ListeningMeter.height(index: bar, level: 2) == loud, "Wave clamps peaks at bar \(bar)")
+}
+
 print("\n\(passed) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

@@ -14,6 +14,7 @@ swiftc -O \
   "$APP_DIR/Sources/HewnApp/DeliveryPolicy.swift" \
   "$APP_DIR/Sources/HewnApp/DictationGesture.swift" \
   "$APP_DIR/Sources/HewnApp/RecordingCueWave.swift" \
+  "$APP_DIR/Sources/HewnApp/PromptEngine.swift" \
   "$APP_DIR/Sources/HewnApp/IndicatorModel.swift" \
   "$APP_DIR/Sources/HewnApp/HistoryModel.swift" \
   "$APP_DIR/Sources/HewnApp/HotkeyState.swift" \
@@ -36,4 +37,10 @@ if [[ "$(uname -s)" == Darwin ]]; then
     "$OUT_DIR/HewnAudioShim.o" \
     -o "$OUT_DIR/RecordingSegmentsTests"
   "$OUT_DIR/RecordingSegmentsTests"
+fi
+
+if [[ "$(uname -s)" == Darwin ]]; then
+  swiftc -swift-version 6 "$APP_DIR/Sources/HewnApp/DraftField.swift" \
+    "$APP_DIR/Tests/DraftFieldTests/main.swift" -o "$OUT_DIR/DraftFieldTests"
+  "$OUT_DIR/DraftFieldTests"
 fi

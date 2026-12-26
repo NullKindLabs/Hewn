@@ -31,7 +31,9 @@ final class AppState: ObservableObject {
     @Published var glossary: Glossary = .empty
     @Published var history: [HistoryEntry] = []
     @Published var catalog: CatalogPayload?
-    @Published var installedModels: [InstalledModel] = []
+    @Published var installedModels: [InstalledModel] = [] {
+        didSet { promptModels.refresh(installedModels) }
+    }
     @Published var workerStatus = WorkerStatus(whisperCliPath: nil, llamaCliPath: nil, whisperAvailable: false, llamaAvailable: false)
     @Published var permissions = Permissions.current()
     @Published var dataDir = ""
@@ -123,7 +125,13 @@ final class AppState: ObservableObject {
     private var cueGate = RecordingCueGate()
     private let hotkey = HotkeyMonitor()
     private let processingActive = OSAllocatedUnfairLock(initialState: false)
-    private var capturedTarget: CapturedTarget?
+    private(set) var capturedTarget: CapturedTarget?
+    let promptModels = PromptModels()
+    lazy var promptPanel = PromptPanel(models: promptModels) { [weak self] in
+        self?.settingsTab = .models
+        self?.destination = .settings
+        self?.onShowMainWindow?()
+    }
     private var currentSessionId: String?
     private var gesture = DictationGesture()
     private var indicatorSampler = IndicatorSampler()
@@ -178,6 +186,7 @@ final class AppState: ObservableObject {
     }
 
     func shutdown() {
+        promptPanel.dismiss()
         permissionTimer?.invalidate()
         permissionTimer = nil
         stopCaptureWatchdog()
@@ -803,6 +812,7 @@ final class AppState: ObservableObject {
                 recordedHistorySessionId: recordedHistorySessionId
             )
         }
+        promptPanel.dismiss()
         let target = TextInserter.captureCurrentTarget()
         capturedTarget = target
         let resolved = (try? bridge.resolvePreferences(appId: target?.bundleId)) ?? ResolvedPreferences(
@@ -1107,6 +1117,7 @@ final class AppState: ObservableObject {
                         self.activeSession?.errorMessage = receipt.detail
                     }
                     finishLatency(outcome: receipt.outcome.rawValue, confirmationAt: ProcessInfo.processInfo.systemUptime)
+                    self.offerPrompt(receipt, text: text, target: target)
                     self.recordHistoryOnce(sessionId: sessionId, text: text, appName: target?.appName)
                     self.refreshIndicatorVisibility()
                 }
@@ -1516,7 +1527,15 @@ final class AppState: ObservableObject {
         }
     }
 
+    private func offerPrompt(_ receipt: DeliveryReceipt, text: String, target: CapturedTarget?) {
+        guard receipt.outcome == .pasted || receipt.outcome == .unconfirmed,
+              let target, !target.isSecure, !target.isSelfApp, !text.isEmpty,
+              UserDefaults.standard.object(forKey: PromptPanel.enabledKey) as? Bool != false else { return }
+        promptPanel.offer(target: target, pasted: text)
+    }
+
     private func finishReviewCommit(_ receipt: DeliveryReceipt, text: String) {
+        offerPrompt(receipt, text: text, target: capturedTarget)
         activeSession?.receipt = receipt
         activeSession?.stage = receipt.outcome == .manualOnly ? .error : .ready
         if let session = activeSession, receipt.outcome != .manualOnly {

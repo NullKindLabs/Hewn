@@ -108,3 +108,12 @@ struct IndicatorSampler: Sendable {
         return last.level
     }
 }
+
+enum ListeningMeter {
+    // Recent RMS samples move right to left. Keep silence flat and let soft speech register.
+    static func height(index: Int, level: Double) -> CGFloat {
+        let energy = sqrt(min(1, max(0, level - 0.003) / 0.997))
+        let contour = 0.52 + 0.48 * abs(sin(Double(index) * 1.24))
+        return 2.6 + 22 * energy * contour
+    }
+}

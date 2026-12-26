@@ -1,12 +1,12 @@
 <div align="center">
 
-<a href="https://github.com/NullKindLabs/afterquill/releases/latest">
+<a href="https://github.com/NullKindLabs/afterquill/releases">
   <img src="assets/github/hero.svg" alt="Afterquill — Offline, local-first desktop dictation by NullKind Labs." width="100%">
 </a>
 
 <br>
 
-[![Version](https://img.shields.io/badge/version-v0.1.0--alpha.12-89EFDA?style=flat-square&labelColor=0E171F)](https://github.com/NullKindLabs/afterquill/releases/tag/v0.1.0-alpha.12)
+[![Version](https://img.shields.io/badge/version-v0.1.0--alpha.13-89EFDA?style=flat-square&labelColor=0E171F)](https://github.com/NullKindLabs/afterquill/releases/tag/v0.1.0-alpha.13)
 [![Platforms](https://img.shields.io/badge/macOS%20·%20Windows%20·%20Linux-Native%20%2B%20Tauri-B4FBE3?style=flat-square&labelColor=0E171F)](#install)
 [![Privacy](https://img.shields.io/badge/offline-zero%20telemetry-41C5B6?style=flat-square&labelColor=0E171F)](#privacy-boundary)
 [![Languages](https://img.shields.io/badge/languages-22%20%2B%20Hinglish%2FKanglish-90DCD9?style=flat-square&labelColor=0E171F)](#languages--optional-models)
@@ -93,15 +93,15 @@ Offline, local-first desktop dictation by NullKind Labs. Hold one shortcut, spea
 
 > **Unsigned preview notice:** Alpha releases are ad-hoc signed (not Developer ID notarized yet). Model weights are **never** bundled in installers — download them explicitly inside **Setup › Local models** from the Ed25519-signed catalog.
 
-| Platform | Package (`v0.1.0-alpha.12`) | Notes |
+| Platform | Package (`v0.1.0-alpha.13`) | Notes |
 | --- | --- | --- |
-| **macOS** (Apple silicon) | `Afterquill_0.1.0-alpha.12_aarch64.dmg` / `.app.zip` | Native SwiftUI + AppKit · macOS 13+ |
-| **Windows** (x64) | `Afterquill_0.1.0-alpha.12_x64-setup.exe` | Unsigned NSIS per-user installer · Tauri 2 + React |
-| **Linux** (amd64) | `Afterquill_0.1.0-alpha.12_amd64.deb` / `.AppImage` | Requires `bubblewrap` (`.deb` `Depends`); `wl-clipboard` or `xclip` recommended |
+| **macOS** (Apple silicon) | `Afterquill_0.1.0-alpha.13_aarch64.dmg` / `.app.zip` | Native SwiftUI + AppKit · macOS 13+ |
+| **Windows** (x64) | `Afterquill_0.1.0-alpha.13_x64-setup.exe` | Unsigned NSIS per-user installer · Tauri 2 + React |
+| **Linux** (amd64) | `Afterquill_0.1.0-alpha.13_amd64.deb` / `.AppImage` | Requires `bubblewrap` (`.deb` `Depends`); `wl-clipboard` or `xclip` recommended |
 
 ### First-run on macOS
 
-1. Download **`Afterquill_0.1.0-alpha.12_aarch64.dmg`** (and `SHA256SUMS.txt`) from [Releases](https://github.com/NullKindLabs/afterquill/releases/latest).
+1. Download **`Afterquill_0.1.0-alpha.13_aarch64.dmg`** (and `SHA256SUMS.txt`) from [Releases](https://github.com/NullKindLabs/afterquill/releases).
 2. Drag **Afterquill** into **Applications**.
 3. If macOS Gatekeeper blocks the unsigned preview, open **System Settings → Privacy & Security → Open Anyway**, or run:
    ```sh

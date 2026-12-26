@@ -379,17 +379,24 @@ enum TextInserter {
         return valueRef as? String
     }
 
-    private static func postCommandV() {
+    static func selectEditorText(in pid: pid_t) {
+        postCommand(key: 0, to: pid)
+    }
+
+    static func postCommandV(to pid: pid_t? = nil) {
+        postCommand(key: 9, to: pid)
+    }
+
+    private static func postCommand(key: CGKeyCode, to pid: pid_t?) {
         guard let source = CGEventSource(stateID: .hidSystemState)
             ?? CGEventSource(stateID: .combinedSessionState) else { return }
-        let keyV: CGKeyCode = 9
-        let down = CGEvent(keyboardEventSource: source, virtualKey: keyV, keyDown: true)
-        let up = CGEvent(keyboardEventSource: source, virtualKey: keyV, keyDown: false)
+        let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true)
+        let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false)
         // Explicitly set only Command so any lingering Option modifier bit from releasing ⌥ is cleared.
         down?.flags = .maskCommand
         up?.flags = .maskCommand
-        down?.post(tap: .cghidEventTap)
+        if let pid { down?.postToPid(pid) } else { down?.post(tap: .cghidEventTap) }
         Thread.sleep(forTimeInterval: 0.005)
-        up?.post(tap: .cghidEventTap)
+        if let pid { up?.postToPid(pid) } else { up?.post(tap: .cghidEventTap) }
     }
 }

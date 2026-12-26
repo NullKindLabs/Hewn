@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 
 /// Pure routing decision for a completed render: where the transcript should go without
 /// stealing focus from the user's active app.
@@ -174,4 +175,19 @@ func decidePaste(
         return .verifiedPaste
     }
     return .bestEffortPaste
+}
+
+/// A transient offer belongs to one unsent draft. No keystroke text is needed.
+enum PromptLifetime {
+    static func endsOnKey(_ keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> Bool {
+        if keyCode == 53 { return true }
+        guard keyCode == 36 || keyCode == 76 else { return false }
+        return modifiers.intersection([.shift, .option, .control]).isEmpty
+    }
+
+    static func shouldDismiss(sameApp: Bool, characterCount: Int?, outsideClick: Bool) -> Bool {
+        if !sameApp { return true }
+        guard let characterCount else { return outsideClick }
+        return characterCount == 0
+    }
 }

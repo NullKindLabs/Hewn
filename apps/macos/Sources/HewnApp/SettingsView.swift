@@ -9,6 +9,7 @@ struct SettingsView: View {
     @State private var newOverrideLang: SpokenLanguage? = nil
     @State private var newOverrideOutputMode: OutputMode? = nil
     @AppStorage("afterquill.reviewBeforeInsert") private var reviewBeforeInsert = false
+    @AppStorage(PromptPanel.enabledKey) private var promptEnabled = true
     @AppStorage("hewn.recordingStartSound") private var recordingStartSound = true
     @AppStorage(AudioInputDevices.defaultsKey) private var preferredMicrophoneUID = ""
     @State private var inputDevices: [AudioInputDevice] = []
@@ -112,6 +113,17 @@ struct SettingsView: View {
                         .controlSize(.small)
                     }
                 }
+            }
+
+            GlassCard {
+                Toggle(isOn: $promptEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Make your prompts ambitious").font(.system(size: 13.5, weight: .semibold))
+                        Text("Show Prompt after pasting. Click it to sharpen your draft before you send it.")
+                            .font(.system(size: 12)).quietInk().fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .onChange(of: promptEnabled) { if !$0 { state.promptPanel.dismiss() } }
             }
 
             GlassCard {
@@ -587,6 +599,8 @@ struct SettingsView: View {
                 .font(.system(size: 12))
                 .quietInk()
 
+            PromptModelPicker(models: state.promptModels)
+                .onAppear { state.promptModels.refresh(state.installedModels) }
             if let models = state.catalog?.models {
                 ForEach(models) { entry in
                     ModelCardView(
