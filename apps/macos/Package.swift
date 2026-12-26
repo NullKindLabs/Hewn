@@ -14,9 +14,14 @@ let package = Package(
             name: "HewnFFI",
             path: "Sources/HewnFFI"
         ),
+        .target(
+            name: "HewnAudioShim",
+            path: "Sources/HewnAudioShim",
+            publicHeadersPath: "include"
+        ),
         .executableTarget(
             name: "Afterquill",
-            dependencies: ["HewnFFI"],
+            dependencies: ["HewnFFI", "HewnAudioShim"],
             path: "Sources/HewnApp",
             linkerSettings: [
                 .unsafeFlags([

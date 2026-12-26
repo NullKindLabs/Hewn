@@ -330,10 +330,8 @@ jobs:
           Offline, local-first desktop dictation by NullKind Labs for macOS (Apple silicon), Windows (x64), and Linux (amd64).
 
           ### Highlights
-          - **Fixes a macOS 27 icon fault and a brief freeze when changing themes or icons.** Removed `NSWorkspace.setIcon` writes into the app bundle so `codesign --verify --strict` stays clean. Custom Dock icons now apply while Afterquill is running; Finder always shows the packaged Mint icon after quit.
-          - **Configurable warm speech helper timeout on macOS.** Choose **30 seconds**, **90 seconds** (default), **5 minutes**, or **Until memory pressure** in **Settings → Dictation**. The helper still unloads automatically on memory pressure, model change, or quit.
-          - **Smoother recording & Review header fix.** Removed an unused `@Published` `audioLevel` property that triggered unneeded redraws while recording, and fixed the squished vertical **View** label on the Review segmented picker.
-          - **Windows and Linux packages** carry forward the `v0.1.0-alpha.10` binaries (the new UI and icon fixes are macOS-only).
+          - **Microphone picker & Bluetooth capture resilience on macOS.** Choose a microphone in **Settings → Dictation** (including your Built-in mic so Bluetooth headphones can stay in stereo playback without HFP switching delay). Capture now checks the live hardware sample rate before installing the tap, skips internal aggregate devices, ignores self-triggered configuration notifications, and retries Bluetooth configuration changes with a per-tap converter.
+          - **Smarter stall watchdog on macOS.** Allows extra time during microphone restarts and the initial Bluetooth buffer while keeping steady-state stall detection responsive.
 
           ### Known limits
           - **Read every translation from Kannada.** 15 of 24 spoken test sentences kept their full meaning. Number words are the weakest point: "fifteen hundred" became 115.
@@ -342,6 +340,8 @@ jobs:
           - We tested Whisper Large and Gemma 4 on an Apple M4 Pro only. They can be slow on other computers.
           - The Windows and Linux packages pass our automatic checks, but we have not tried them on real computers yet.
           - On Linux with Wayland, Afterquill copies the text and you paste it yourself.
+          - Recording startup still runs on the main thread if you leave a Bluetooth microphone selected as the capture device.
+          - Please re-check Bluetooth headphone capture and the macOS 27 \`IconServices\` fault fix on macOS 27.0.1.
 
           ### Install notes (unsigned preview)
           - **macOS:** ad-hoc signed; right-click **Afterquill.app → Open** if Gatekeeper prompts.

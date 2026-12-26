@@ -6,7 +6,7 @@
 
 <br>
 
-[![Version](https://img.shields.io/badge/version-v0.1.0--alpha.10-89EFDA?style=flat-square&labelColor=0E171F)](https://github.com/NullKindLabs/afterquill/releases/tag/v0.1.0-alpha.10)
+[![Version](https://img.shields.io/badge/version-v0.1.0--alpha.12-89EFDA?style=flat-square&labelColor=0E171F)](https://github.com/NullKindLabs/afterquill/releases/tag/v0.1.0-alpha.12)
 [![Platforms](https://img.shields.io/badge/macOS%20·%20Windows%20·%20Linux-Native%20%2B%20Tauri-B4FBE3?style=flat-square&labelColor=0E171F)](#install)
 [![Privacy](https://img.shields.io/badge/offline-zero%20telemetry-41C5B6?style=flat-square&labelColor=0E171F)](#privacy-boundary)
 [![Languages](https://img.shields.io/badge/languages-22%20%2B%20Hinglish%2FKanglish-90DCD9?style=flat-square&labelColor=0E171F)](#languages--optional-models)
@@ -93,15 +93,15 @@ Offline, local-first desktop dictation by NullKind Labs. Hold one shortcut, spea
 
 > **Unsigned preview notice:** Alpha releases are ad-hoc signed (not Developer ID notarized yet). Model weights are **never** bundled in installers — download them explicitly inside **Setup › Local models** from the Ed25519-signed catalog.
 
-| Platform | Package (`v0.1.0-alpha.10`) | Notes |
+| Platform | Package (`v0.1.0-alpha.12`) | Notes |
 | --- | --- | --- |
-| **macOS** (Apple silicon) | `Afterquill_0.1.0-alpha.10_aarch64.dmg` / `.app.zip` | Native SwiftUI + AppKit · macOS 13+ |
-| **Windows** (x64) | `Afterquill_0.1.0-alpha.10_x64-setup.exe` | Unsigned NSIS per-user installer · Tauri 2 + React |
-| **Linux** (amd64) | `Afterquill_0.1.0-alpha.10_amd64.deb` / `.AppImage` | Requires `bubblewrap` (`.deb` `Depends`); `wl-clipboard` or `xclip` recommended |
+| **macOS** (Apple silicon) | `Afterquill_0.1.0-alpha.12_aarch64.dmg` / `.app.zip` | Native SwiftUI + AppKit · macOS 13+ |
+| **Windows** (x64) | `Afterquill_0.1.0-alpha.12_x64-setup.exe` | Unsigned NSIS per-user installer · Tauri 2 + React |
+| **Linux** (amd64) | `Afterquill_0.1.0-alpha.12_amd64.deb` / `.AppImage` | Requires `bubblewrap` (`.deb` `Depends`); `wl-clipboard` or `xclip` recommended |
 
 ### First-run on macOS
 
-1. Download **`Afterquill_0.1.0-alpha.10_aarch64.dmg`** (and `SHA256SUMS.txt`) from [Releases](https://github.com/NullKindLabs/afterquill/releases/latest).
+1. Download **`Afterquill_0.1.0-alpha.12_aarch64.dmg`** (and `SHA256SUMS.txt`) from [Releases](https://github.com/NullKindLabs/afterquill/releases/latest).
 2. Drag **Afterquill** into **Applications**.
 3. If macOS Gatekeeper blocks the unsigned preview, open **System Settings → Privacy & Security → Open Anyway**, or run:
    ```sh
@@ -253,7 +253,7 @@ python3 scripts/benchmark-dictation-latency.py \
 - **Not yet tested:** real speakers (synthetic voices only so far), optional large/translation models on Windows/Linux, 8 GB Macs, clean-install testing of Windows/Linux packages on physical hardware, and a full warm-helper benchmark sweep.
 - **Linux Wayland:** Afterquill copies the transcript to the clipboard for manual paste.
 - **Light/Dark on macOS:** The Appearance mode toggle was removed from Settings › Appearance; existing users keep their saved mode and new installs default to dark.
-- **macOS `v0.1.0-alpha.10` note:** Windows and Linux packages carry forward the unchanged `v0.1.0-alpha.9` binaries (only macOS code changed in `alpha.10`).
+- **macOS `v0.1.0-alpha.12` note:** Windows and Linux packages carry forward the unchanged `v0.1.0-alpha.10` binaries (only macOS code changed in `alpha.11` and `alpha.12`).
 
 ### Catalog details (SHA-256 prefixes)
 - `whisper-small-q5_1` — `ggml-small-q5_1.bin` (`190,085,487` B, `ae85e4a9…0411bb`)

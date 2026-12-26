@@ -10,6 +10,9 @@ struct SettingsView: View {
     @State private var newOverrideOutputMode: OutputMode? = nil
     @AppStorage("afterquill.reviewBeforeInsert") private var reviewBeforeInsert = false
     @AppStorage("hewn.recordingStartSound") private var recordingStartSound = true
+    @AppStorage(AudioInputDevices.defaultsKey) private var preferredMicrophoneUID = ""
+    @State private var inputDevices: [AudioInputDevice] = []
+    @State private var bluetoothDefaultMic = false
     @State private var showAppOverrides = false
     @State private var compactTabs = false
     @State private var newGlossaryTerm = ""
@@ -125,6 +128,50 @@ struct SettingsView: View {
             }
 
             GlassCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Microphone")
+                                .font(.system(size: 13.5, weight: .semibold))
+                            Text(microphoneHelpText)
+                                .font(.system(size: 12))
+                                .quietInk()
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer()
+                        HStack(spacing: 6) {
+                            Picker("Microphone", selection: Binding(
+                                get: { preferredMicrophoneUID },
+                                set: { uid in
+                                    preferredMicrophoneUID = uid
+                                    state.setPreferredMicrophoneUID(uid)
+                                }
+                            )) {
+                                Text("System default").tag("")
+                                ForEach(inputDevices) { device in
+                                    Text(device.displayLabel).tag(device.uid)
+                                }
+                                if !preferredMicrophoneUID.isEmpty && !inputDevices.contains(where: { $0.uid == preferredMicrophoneUID }) {
+                                    Text("Disconnected device").tag(preferredMicrophoneUID)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(minWidth: 190, maxWidth: 260)
+
+                            Button {
+                                refreshInputDevices()
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                            .help("Refresh microphones")
+                            .accessibilityLabel("Refresh microphones")
+                        }
+                    }
+                }
+                .onAppear { refreshInputDevices() }
+            }
+
+            GlassCard {
                 Toggle(isOn: Binding(
                     get: { state.appSettings.rewriteEnabled },
                     set: { enabled in
@@ -201,6 +248,31 @@ struct SettingsView: View {
     }
 
     // MARK: - Languages
+
+    private var microphoneHelpText: String {
+        let selected = inputDevices.first { $0.uid == preferredMicrophoneUID }
+        let hasBuiltIn = inputDevices.contains { $0.isBuiltIn }
+        if !preferredMicrophoneUID.isEmpty && selected == nil {
+            return "Selected microphone is disconnected — using System default until it reconnects."
+        }
+        if selected?.isBuiltIn == true {
+            return "Using your Built-in mic — Bluetooth headphones stay in stereo playback without switching delay."
+        }
+        if bluetoothDefaultMic && preferredMicrophoneUID.isEmpty {
+            return hasBuiltIn
+                ? "Bluetooth is your system mic — pick your Built-in mic to keep headphone playback clear and avoid switching delay."
+                : "Bluetooth is your system mic — pick a wired or USB mic to keep headphone playback clear and avoid switching delay."
+        }
+        return hasBuiltIn
+            ? "Pick your Built-in mic to keep Bluetooth headphones in stereo playback without switching delay."
+            : "Choose which microphone Afterquill uses for dictation."
+    }
+
+    private func refreshInputDevices() {
+        let devices = AudioInputDevices.available()
+        inputDevices = devices
+        bluetoothDefaultMic = AudioInputDevices.isBluetoothDefault(in: devices)
+    }
 
     private func saveOutputToggle(_ toggle: OutputModeToggle, _ isOn: Bool) {
         let next = applyingOutputModeToggle(state.preferences, toggle: toggle, isOn: isOn)

@@ -169,6 +169,7 @@ final class AppState: ObservableObject {
             }
         }
         self.bridge = initBridge
+        recorder.setPreferredDeviceUID(UserDefaults.standard.string(forKey: AudioInputDevices.defaultsKey))
 
         wireCallbacks()
         loadBootstrap()
@@ -513,6 +514,16 @@ final class AppState: ObservableObject {
         var next = appSettings
         next.warmHelperIdleSecs = secs
         saveAppSettings(next)
+    }
+
+    func setPreferredMicrophoneUID(_ uid: String) {
+        if uid.isEmpty {
+            UserDefaults.standard.removeObject(forKey: AudioInputDevices.defaultsKey)
+            recorder.setPreferredDeviceUID(nil)
+        } else {
+            UserDefaults.standard.set(uid, forKey: AudioInputDevices.defaultsKey)
+            recorder.setPreferredDeviceUID(uid)
+        }
     }
 
     func setLatencyDiagnostics(_ enabled: Bool) {
@@ -1305,12 +1316,14 @@ final class AppState: ObservableObject {
     }
 
     private func checkCaptureHealth() {
-        guard activeSession?.stage == .recording, recorder.isRecording() else {
+        let health = recorder.captureHealth()
+        guard activeSession?.stage == .recording, health.isRecording else {
             stopCaptureWatchdog()
             return
         }
+        let timeout: TimeInterval = health.isRestarting ? 5.0 : (health.hasReceivedBuffer ? 2.0 : 4.0)
         let now = ProcessInfo.processInfo.systemUptime
-        if now - recorder.lastBufferTime() > 2.0 {
+        if now - health.lastBufferTime > timeout {
             handleCaptureFailure("Microphone stopped delivering audio.")
         }
     }

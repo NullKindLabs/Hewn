@@ -24,8 +24,16 @@ swiftc -O \
 "$BIN"
 
 if [[ "$(uname -s)" == Darwin ]]; then
-  swiftc -O -swift-version 6 "$APP_DIR/Sources/HewnApp/RecordingSegments.swift" \
+  clang -O2 -fobjc-arc -fmodules -c \
+    "$APP_DIR/Sources/HewnAudioShim/HewnAudioShim.m" \
+    -I"$APP_DIR/Sources/HewnAudioShim/include" \
+    -o "$OUT_DIR/HewnAudioShim.o"
+  swiftc -O -swift-version 6 \
+    -import-objc-header "$APP_DIR/Sources/HewnAudioShim/include/HewnAudioShim.h" \
+    "$APP_DIR/Sources/HewnApp/RecordingSegments.swift" \
     "$APP_DIR/Sources/HewnApp/AudioRecorder.swift" \
-    "$APP_DIR/Tests/RecordingSegmentsTests/main.swift" -o "$OUT_DIR/RecordingSegmentsTests"
+    "$APP_DIR/Tests/RecordingSegmentsTests/main.swift" \
+    "$OUT_DIR/HewnAudioShim.o" \
+    -o "$OUT_DIR/RecordingSegmentsTests"
   "$OUT_DIR/RecordingSegmentsTests"
 fi
