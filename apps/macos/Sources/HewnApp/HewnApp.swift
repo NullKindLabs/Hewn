@@ -207,7 +207,7 @@ struct RootView: View {
 
     private func refreshIcon() {
         if !logo.applyToDock(theme.iconPalette) {
-            state.showToast("Icon applies while running", detail: "Afterquill needs a writable copy in Applications to keep the icon after quitting.")
+            NSLog("Afterquill: failed to render runtime Dock icon (%@)", logo.rawValue)
         }
     }
 

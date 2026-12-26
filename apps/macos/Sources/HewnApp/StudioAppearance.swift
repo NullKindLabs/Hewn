@@ -130,7 +130,7 @@ struct StudioPicker: View {
                         .accessibilityAddTraits(finish == option ? .isSelected : [])
                 }
             }
-            Text("Mint, Lagoon and Foam follow your theme in the sidebar and Dock. Original stays black and white.").font(.caption).quietInk()
+            Text("Mint, Lagoon and Foam follow your theme in the sidebar and Dock while running. Original stays black and white.").font(.caption).quietInk()
         }
     }
 }

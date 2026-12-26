@@ -154,20 +154,48 @@ struct SettingsView: View {
             }
 
             GlassCard {
-                Toggle(isOn: Binding(
-                    get: { state.appSettings.warmSpeechHelper },
-                    set: { state.setWarmSpeechHelper($0) }
-                )) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Warm speech helper (experimental)")
-                            .font(.system(size: 13.5, weight: .semibold))
-                        Text("Keeps the local speech model loaded between dictations to reduce release-to-text time. On by default. It uses the same pinned whisper.cpp build and weights and falls back once to whisper-cli on failure.")
-                            .font(.system(size: 12))
-                            .quietInk()
-                            .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 10) {
+                    Toggle(isOn: Binding(
+                        get: { state.appSettings.warmSpeechHelper },
+                        set: { state.setWarmSpeechHelper($0) }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Warm speech helper (experimental)")
+                                .font(.system(size: 13.5, weight: .semibold))
+                            Text("Keeps the local speech model loaded between dictations to reduce release-to-text time. On by default. It uses the same pinned whisper.cpp build and weights and falls back once to whisper-cli on failure.")
+                                .font(.system(size: 12))
+                                .quietInk()
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .disabled(state.speechModelInstalled == nil)
+
+                    if state.appSettings.warmSpeechHelper {
+                        Divider().opacity(0.45)
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Keep model loaded")
+                                    .font(.system(size: 13, weight: .medium))
+                                Text("Unloads automatically on memory pressure, model change, or quit.")
+                                    .font(.system(size: 11.5))
+                                    .quietInk()
+                            }
+                            Spacer()
+                            Picker("Keep model loaded", selection: Binding(
+                                get: { state.appSettings.effectiveWarmHelperIdleSecs },
+                                set: { state.setWarmHelperIdleSecs($0) }
+                            )) {
+                                Text("30 seconds").tag(30)
+                                Text("90 seconds").tag(90)
+                                Text("5 minutes").tag(300)
+                                Text("Until memory pressure").tag(0)
+                            }
+                            .labelsHidden()
+                            .fixedSize()
+                        }
+                        .disabled(state.speechModelInstalled == nil)
                     }
                 }
-                .disabled(state.speechModelInstalled == nil)
             }
         }
     }

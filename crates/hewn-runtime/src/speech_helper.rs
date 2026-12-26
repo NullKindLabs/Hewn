@@ -12,7 +12,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
 use std::thread::{self, JoinHandle};
@@ -565,7 +565,7 @@ fn prepare_locked(
     helper_bin: &Path,
     model: &ModelIdentity,
     tmp_dir: Option<&Path>,
-    idle_timeout: Duration,
+    idle_timeout: Option<Duration>,
     deadline: Instant,
     cancel: &AtomicBool,
 ) -> Result<PrepareOutcome, WorkerError> {
@@ -579,7 +579,9 @@ fn prepare_locked(
         }
     };
     if let Some(proc) = slot.as_mut() {
-        let expired = proc.last_used.elapsed() >= idle_timeout;
+        let expired = idle_timeout
+            .map(|timeout| proc.last_used.elapsed() >= timeout)
+            .unwrap_or(false);
         let tmp_matches = match (proc.tmp_dir.as_deref(), tmp_dir) {
             (Some(existing), Some(requested)) => existing == requested,
             (None, Some(_)) => false,
@@ -630,7 +632,8 @@ fn prepare_locked(
 struct Inner {
     slot: Mutex<Option<HelperProcess>>,
     shutdown: AtomicBool,
-    idle_timeout: Duration,
+    /// Idle expiry in milliseconds; `0` keeps the helper loaded until memory pressure or quit.
+    idle_timeout_ms: AtomicU64,
     temp_dir: Option<PathBuf>,
 }
 
@@ -656,14 +659,31 @@ impl WarmSpeechManager {
     }
 
     fn with_temp_dir_opt(idle_timeout: Duration, temp_dir: Option<PathBuf>) -> Self {
+        let idle_ms = idle_timeout.as_millis().min(u64::MAX as u128) as u64;
         let inner = Arc::new(Inner {
             slot: Mutex::new(None),
             shutdown: AtomicBool::new(false),
-            idle_timeout,
+            idle_timeout_ms: AtomicU64::new(idle_ms),
             temp_dir,
         });
         spawn_idle_monitor(Arc::downgrade(&inner));
         Self { inner }
+    }
+
+    pub fn set_idle_timeout(&self, timeout: Option<Duration>) {
+        let ms = timeout
+            .map(|d| d.as_millis().min(u64::MAX as u128) as u64)
+            .unwrap_or(0);
+        self.inner.idle_timeout_ms.store(ms, Ordering::Relaxed);
+    }
+
+    fn current_idle_timeout(&self) -> Option<Duration> {
+        let ms = self.inner.idle_timeout_ms.load(Ordering::Relaxed);
+        if ms == 0 {
+            None
+        } else {
+            Some(Duration::from_millis(ms))
+        }
     }
 
     pub fn release(&self) -> bool {
@@ -721,7 +741,7 @@ impl WarmSpeechManager {
             helper_bin,
             &model,
             self.inner.temp_dir.as_deref(),
-            self.inner.idle_timeout,
+            self.current_idle_timeout(),
             deadline,
             cancel,
         )?;
@@ -773,7 +793,7 @@ impl WarmSpeechManager {
             helper_bin,
             &model,
             tmp_dir_owned.as_deref(),
-            self.inner.idle_timeout,
+            self.current_idle_timeout(),
             deadline,
             cancel,
         )?;
@@ -894,10 +914,16 @@ fn spawn_idle_monitor(weak: Weak<Inner>) {
             }
             let expired = match inner.slot.try_lock() {
                 Ok(mut guard) => {
-                    let idle = guard
-                        .as_ref()
-                        .map(|proc| proc.last_used.elapsed() >= inner.idle_timeout)
-                        .unwrap_or(false);
+                    let ms = inner.idle_timeout_ms.load(Ordering::Relaxed);
+                    let idle = if ms == 0 {
+                        false
+                    } else {
+                        let timeout = Duration::from_millis(ms);
+                        guard
+                            .as_ref()
+                            .map(|proc| proc.last_used.elapsed() >= timeout)
+                            .unwrap_or(false)
+                    };
                     if idle {
                         guard.take()
                     } else {

@@ -277,11 +277,16 @@ pub struct AppSettings {
     pub shortcut: String,
     /// Experimental warm speech helper. Enabled by default.
     pub warm_speech_helper: bool,
+    /// Idle timeout in seconds before unloading the warm speech helper.
+    /// `None` defaults to 90 s; `Some(0)` keeps it warm until memory pressure, model change, or quit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warm_helper_idle_secs: Option<u64>,
     /// Opt-in local numeric latency diagnostics (no audio, transcript, app names or paths).
     pub latency_diagnostics: bool,
 }
 
 pub const CURRENT_APP_SETTINGS_SCHEMA: u32 = 1;
+pub const DEFAULT_WARM_HELPER_IDLE_SECS: u64 = 90;
 
 impl Default for AppSettings {
     fn default() -> Self {
@@ -295,12 +300,18 @@ impl Default for AppSettings {
             history_retention: None,
             shortcut: if cfg!(target_os = "macos") { "Option" } else { "Control+Shift+Space" }.to_string(),
             warm_speech_helper: true,
+            warm_helper_idle_secs: None,
             latency_diagnostics: false,
         }
     }
 }
 
 impl AppSettings {
+    /// Seconds to keep the warm speech helper idle before unloading (`0` = until memory pressure).
+    pub fn effective_warm_helper_idle_secs(&self) -> u64 {
+        self.warm_helper_idle_secs.unwrap_or(DEFAULT_WARM_HELPER_IDLE_SECS)
+    }
+
     /// Existing users who already opted in before retention existed keep all entries. New
     /// opt-ins set `history_retention = Some(HistoryRetention::SevenDays)` explicitly. While
     /// history is off, the default shown for a fresh opt-in is seven days.
@@ -404,15 +415,20 @@ mod tests {
         )
         .unwrap();
         assert!(legacy.warm_speech_helper);
+        assert_eq!(legacy.warm_helper_idle_secs, None);
+        assert_eq!(legacy.effective_warm_helper_idle_secs(), 90);
         assert!(!legacy.latency_diagnostics);
         let mut explicit_settings = defaults.clone();
         explicit_settings.warm_speech_helper = false;
+        explicit_settings.warm_helper_idle_secs = Some(0);
         explicit_settings.latency_diagnostics = true;
         let wire = serde_json::to_string(&explicit_settings).unwrap();
         assert!(wire.contains("\"warmSpeechHelper\":false"), "{wire}");
+        assert!(wire.contains("\"warmHelperIdleSecs\":0"), "{wire}");
         assert!(wire.contains("\"latencyDiagnostics\":true"), "{wire}");
         let decoded: AppSettings = serde_json::from_str(&wire).unwrap();
         assert_eq!(decoded, explicit_settings);
+        assert_eq!(decoded.effective_warm_helper_idle_secs(), 0);
     }
 
     #[test]

@@ -461,6 +461,9 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
             if !settings.warm_speech_helper {
                 handle.speech_helper.release_in_background();
             }
+            handle
+                .speech_helper
+                .set_idle_timeout(idle_timeout_from_settings(&settings));
             Ok(serde_json::to_value(settings).map_err(|e| e.to_string())?)
         }
 
@@ -647,6 +650,9 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
 
         "prepare_transcription" => {
             let settings = load_app_settings(&handle.paths).unwrap_or_default();
+            handle
+                .speech_helper
+                .set_idle_timeout(idle_timeout_from_settings(&settings));
             if !settings.warm_speech_helper {
                 return Ok(json!({ "prepared": false, "worker": "cli", "reason": "disabled" }));
             }
@@ -707,7 +713,11 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
             let whisper_cli = handle
                 .find_worker(WHISPER_BIN)
                 .ok_or_else(|| "Bundled whisper-cli worker is missing".to_string())?;
-            let warm = load_app_settings(&handle.paths).unwrap_or_default().warm_speech_helper;
+            let settings = load_app_settings(&handle.paths).unwrap_or_default();
+            handle
+                .speech_helper
+                .set_idle_timeout(idle_timeout_from_settings(&settings));
+            let warm = settings.warm_speech_helper;
             let workers = DictationWorkers {
                 paths: &handle.paths,
                 whisper_cli,
@@ -937,6 +947,15 @@ fn dispatch(handle: &HewnHandle, method: &str, args: Value) -> Result<Value, Str
 }
 
 #[no_mangle]
+fn idle_timeout_from_settings(settings: &AppSettings) -> Option<Duration> {
+    let secs = settings.effective_warm_helper_idle_secs();
+    if secs == 0 {
+        None
+    } else {
+        Some(Duration::from_secs(secs))
+    }
+}
+
 pub extern "C" fn hewn_version() -> *mut c_char {
     to_c_string(hewn_core::APP_VERSION.to_string())
 }
@@ -954,6 +973,8 @@ pub extern "C" fn hewn_init(data_dir: *const c_char, worker_dir: *const c_char) 
             .map(PathBuf::from);
         // Prepare and transcribe must agree on the helper's audio directory.
         let speech_helper = WarmSpeechManager::with_temp_dir(HELPER_IDLE_TIMEOUT, paths.tmp_dir());
+        let initial_settings = load_app_settings(&paths).unwrap_or_default();
+        speech_helper.set_idle_timeout(idle_timeout_from_settings(&initial_settings));
         let handle = Box::new(HewnHandle {
             paths,
             worker_dir,

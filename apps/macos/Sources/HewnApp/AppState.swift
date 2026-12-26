@@ -40,7 +40,7 @@ final class AppState: ObservableObject {
     @Published var bootstrapError: String?
 
     @Published var activeSession: ActiveSession?
-    @Published var audioLevel: Double = 0
+    var audioLevel: Double = 0
     @Published private(set) var indicatorVisible = false
     @Published var hotkeyActive = false
     @Published var reduceMotionPref: Bool = UserDefaults.standard.bool(forKey: "hewn.reduceMotion")
@@ -505,6 +505,13 @@ final class AppState: ObservableObject {
         guard appSettings.warmSpeechHelper != enabled else { return }
         var next = appSettings
         next.warmSpeechHelper = enabled
+        saveAppSettings(next)
+    }
+
+    func setWarmHelperIdleSecs(_ secs: Int) {
+        guard appSettings.effectiveWarmHelperIdleSecs != secs else { return }
+        var next = appSettings
+        next.warmHelperIdleSecs = secs
         saveAppSettings(next)
     }
 

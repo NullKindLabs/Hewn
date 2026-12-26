@@ -52,6 +52,7 @@ struct ReviewView: View {
                             Text(tab.title).tag(tab)
                         }
                     }
+                    .labelsHidden()
                     .pickerStyle(.segmented)
                     .frame(width: 260)
                 }

@@ -47,32 +47,39 @@ enum LogoFinish: String, CaseIterable {
         }
     }
 
-    // Dock uses the running process image until quit, then Finder's icon for the bundle.
-    // Set Finder metadata only on installed copies, never edit Contents/Resources.
+    // Update only the running process Dock image; never write Icon\r / Finder metadata into the
+    // signed app bundle (EXC_GUARD faults inside NSWorkspace.setIcon were observed on macOS 27.0.1,
+    // and custom bundle icons break strict codesign verification).
+    @MainActor private static var lastAppliedKey: String?
+
     @MainActor @discardableResult
-    func applyToDock(_ palette: IconPalette, bundle: URL = Bundle.main.bundleURL) -> Bool {
+    func applyToDock(_ palette: IconPalette) -> Bool {
+        let savedKey = "afterquill.savedFinderIcon"
+        if UserDefaults.standard.object(forKey: savedKey) != nil {
+            UserDefaults.standard.removeObject(forKey: savedKey)
+        }
+        let effectiveKey = self == .original ? rawValue : "\(rawValue)|\(palette.bright)"
+        if Self.lastAppliedKey == effectiveKey { return true }
+        if self == .standard && palette == .seaGlass {
+            // Load the packaged icon explicitly so any leftover Icon\r from alpha.10 is not shown.
+            if let url = Bundle.main.url(forResource: "icon", withExtension: "icns"),
+               let packaged = NSImage(contentsOf: url) {
+                NSApp.applicationIconImage = packaged
+            } else {
+                NSApp.applicationIconImage = nil
+            }
+            Self.lastAppliedKey = effectiveKey
+            return true
+        }
         let renderer = ImageRenderer(content: BrandMark(size: 412, finish: self, palette: palette).frame(width: 512, height: 512))
         renderer.scale = 2
-        guard let image = renderer.nsImage else { return false }
+        guard let cg = renderer.cgImage else { return false }
+        let rep = NSBitmapImageRep(cgImage: cg)
+        rep.size = NSSize(width: 512, height: 512)
+        let image = NSImage(size: NSSize(width: 512, height: 512))
+        image.addRepresentation(rep)
         NSApp.applicationIconImage = image
-        guard bundle.pathExtension == "app" else { return true }
-        let folder = bundle.deletingLastPathComponent().standardizedFileURL.path
-        let installed = FileManager.default.urls(for: .applicationDirectory, in: [.localDomainMask, .userDomainMask])
-        guard installed.contains(where: { folder == $0.standardizedFileURL.path || folder.hasPrefix($0.standardizedFileURL.path + "/") }) else {
-            return self == .standard && palette == .seaGlass
-        }
-        let packaged = self == .standard && palette == .seaGlass
-        let customIcon = bundle.appendingPathComponent("Icon\r")
-        let key = "afterquill.savedFinderIcon"
-        let saved = UserDefaults.standard.string(forKey: key)
-        let choice = "\(bundle.path)|\(rawValue)|\(palette.bright)"
-        let exists = FileManager.default.fileExists(atPath: customIcon.path)
-        if packaged && (!exists || saved == nil) { return true }
-        if !packaged && exists && saved == choice { return true }
-        guard NSWorkspace.shared.setIcon(packaged ? nil : image, forFile: bundle.path, options: []) else {
-            return false
-        }
-        UserDefaults.standard.set(packaged ? nil : choice, forKey: key)
+        Self.lastAppliedKey = effectiveKey
         return true
     }
 }

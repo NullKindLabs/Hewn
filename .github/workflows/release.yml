@@ -330,10 +330,10 @@ jobs:
           Offline, local-first desktop dictation by NullKind Labs for macOS (Apple silicon), Windows (x64), and Linux (amd64).
 
           ### Highlights
-          - **Sea Glass for macOS.** The dictation screen adapts to your window, with a new writing quill, frosted controls and a moving highlight that settles when you click.
-          - **Recording feedback on every Mac display.** The larger floating quill responds to your voice, stays visible over other apps and lets clicks pass through.
-          - **Less waiting after longer English dictation on Mac.** With English selected and the speech helper kept warm, Afterquill can transcribe at pauses while you speak. It still inserts the finished text once. Continuous speech, automatic detection and translation may take longer.
-          - Windows and Linux packages are included. The new interface and recording features are specific to macOS.
+          - **Fixes a macOS 27 icon fault and a brief freeze when changing themes or icons.** Removed `NSWorkspace.setIcon` writes into the app bundle so `codesign --verify --strict` stays clean. Custom Dock icons now apply while Afterquill is running; Finder always shows the packaged Mint icon after quit.
+          - **Configurable warm speech helper timeout on macOS.** Choose **30 seconds**, **90 seconds** (default), **5 minutes**, or **Until memory pressure** in **Settings → Dictation**. The helper still unloads automatically on memory pressure, model change, or quit.
+          - **Smoother recording & Review header fix.** Removed an unused `@Published` `audioLevel` property that triggered unneeded redraws while recording, and fixed the squished vertical **View** label on the Review segmented picker.
+          - **Windows and Linux packages** carry forward the `v0.1.0-alpha.10` binaries (the new UI and icon fixes are macOS-only).
 
           ### Known limits
           - **Read every translation from Kannada.** 15 of 24 spoken test sentences kept their full meaning. Number words are the weakest point: "fifteen hundred" became 115.

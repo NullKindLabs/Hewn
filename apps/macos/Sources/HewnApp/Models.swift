@@ -272,6 +272,8 @@ struct AppSettings: Codable, Equatable, Sendable {
     var accent: AccentPreference = .graphite
     var historyRetention: HistoryRetention? = nil
     var warmSpeechHelper: Bool = true
+    /// Idle seconds before unloading the warm speech helper (`nil` → 90 s, `0` → until memory pressure).
+    var warmHelperIdleSecs: Int? = nil
     var latencyDiagnostics: Bool = false
 
     static let `default` = AppSettings(
@@ -284,8 +286,13 @@ struct AppSettings: Codable, Equatable, Sendable {
         accent: .graphite,
         historyRetention: nil,
         warmSpeechHelper: true,
+        warmHelperIdleSecs: nil,
         latencyDiagnostics: false
     )
+
+    var effectiveWarmHelperIdleSecs: Int {
+        warmHelperIdleSecs ?? 90
+    }
 
     /// Existing opted-in records without an explicit choice keep all existing entries so an
     /// upgrade never silently purges them. New opt-ins explicitly store `.sevenDays`.
@@ -304,6 +311,7 @@ struct AppSettings: Codable, Equatable, Sendable {
         accent: AccentPreference = .graphite,
         historyRetention: HistoryRetention? = nil,
         warmSpeechHelper: Bool = true,
+        warmHelperIdleSecs: Int? = nil,
         latencyDiagnostics: Bool = false
     ) {
         self.schemaVersion = schemaVersion
@@ -315,12 +323,13 @@ struct AppSettings: Codable, Equatable, Sendable {
         self.accent = accent
         self.historyRetention = historyRetention
         self.warmSpeechHelper = warmSpeechHelper
+        self.warmHelperIdleSecs = warmHelperIdleSecs
         self.latencyDiagnostics = latencyDiagnostics
     }
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion, theme, onboardingComplete, rewriteEnabled, saveHistory, shortcut, accent, historyRetention
-        case warmSpeechHelper, latencyDiagnostics
+        case warmSpeechHelper, warmHelperIdleSecs, latencyDiagnostics
     }
 
     init(from decoder: Decoder) throws {
@@ -334,6 +343,7 @@ struct AppSettings: Codable, Equatable, Sendable {
         accent = try container.decodeIfPresent(AccentPreference.self, forKey: .accent) ?? .graphite
         historyRetention = try container.decodeIfPresent(HistoryRetention.self, forKey: .historyRetention)
         warmSpeechHelper = try container.decodeIfPresent(Bool.self, forKey: .warmSpeechHelper) ?? true
+        warmHelperIdleSecs = try container.decodeIfPresent(Int.self, forKey: .warmHelperIdleSecs)
         latencyDiagnostics = try container.decodeIfPresent(Bool.self, forKey: .latencyDiagnostics) ?? false
     }
 }
