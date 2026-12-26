@@ -91,6 +91,7 @@ struct LanguagePicker<Value: Equatable>: View {
             }
         }
         .padding(8).frame(width: 278, height: 324)
+        .glassTracking()
         .opacity(appeared || reduceMotion ? 1 : 0)
         .offset(y: appeared || reduceMotion ? 0 : -5)
         .onAppear { withAnimation(animation) { appeared = true } }
@@ -118,7 +119,7 @@ struct LanguagePicker<Value: Equatable>: View {
             .animation(animation, value: active)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(QuillControlStyle())
         .accessibilityAddTraits(selected ? .isSelected : [])
         .onHover { inside in
             if inside { hovered = index }

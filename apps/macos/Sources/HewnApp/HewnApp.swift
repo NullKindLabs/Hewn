@@ -218,7 +218,15 @@ struct RootView: View {
                         .overlay(isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.08))
                     detailContent
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(HewnPalette.contentBackground(isDark: isDark))
+                        .background {
+                            ZStack {
+                                Color(red: isDark ? 0.055 : 0.94, green: isDark ? 0.09 : 0.97, blue: isDark ? 0.12 : 0.97)
+                                RadialGradient(colors: [
+                                    Color(red: 0.19, green: 0.61, blue: 0.59).opacity(isDark ? 0.22 : 0.14),
+                                    .clear
+                                ], center: .topTrailing, startRadius: 0, endRadius: 900)
+                            }
+                        }
                 }
             }
 
@@ -233,6 +241,8 @@ struct RootView: View {
                     .transition(.move(edge: inSetup ? .top : .bottom).combined(with: .opacity))
             }
         }
+        .buttonStyle(GlassButtonStyle())
+        .glassTracking()
         .background(Color.clear)
         .ignoresSafeArea(.container, edges: .top)
         .environment(\.hewnAccent, state.appSettings.accent)
@@ -337,10 +347,7 @@ struct RootView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
-            .background(
-                selected ? Color.primary.opacity(0.11) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-            )
+            .background { if selected { GlassLens() } }
             .contentShape(Rectangle())
         }
         .buttonStyle(QuillControlStyle())

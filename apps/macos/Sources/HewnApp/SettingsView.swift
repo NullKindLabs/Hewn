@@ -29,10 +29,8 @@ struct SettingsView: View {
                             .font(.system(size: 12.5, weight: state.settingsTab == tab ? .semibold : .regular))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
-                            .background(
-                                state.settingsTab == tab ? Color.primary.opacity(0.11) : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            )
+                            .contentShape(Rectangle())
+                            .background { if state.settingsTab == tab { GlassLens() } }
                     }
                     .buttonStyle(QuillControlStyle())
                     .accessibilityLabel(tab.title)

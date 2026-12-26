@@ -1246,5 +1246,28 @@ expect(SpokenLanguage.kn.pickerLabel(withLargeModel: false) == "Kannada (experim
 expect(SpokenLanguage.kn.pickerLabel(withLargeModel: true) == "Kannada", "Kannada is not experimental on the large model")
 expect(SpokenLanguage.te.isExperimental(withLargeModel: true), "Telugu stays experimental on the large model")
 
+do {
+    var prefix = TranscriptPrefix()
+    func response(_ text: String, model: String = "large") -> TranscriptionResponse {
+        TranscriptionResponse(text: text, elapsedMs: 1, modelId: model)
+    }
+    expect(prefix.append(response(" First sentence. "), samples: 100), "stable segment accepted")
+    let merged = try prefix.finalize { offset in response(offset == 100 ? "Then this." : "wrong offset") }
+    expect(merged.text == "First sentence. Then this.", "tail joined once in order")
+    var warning = response("incomplete")
+    warning.reviewReason = "missing words"
+    for bad in [warning, response(" "), response("other", model: "small")] {
+        let recovered = try prefix.finalize { $0 == 0 ? response("whole") : bad }
+        expect(recovered.text == "whole", "unsafe tail falls back to full recording")
+    }
+    let retry = try prefix.finalize { offset in
+        if offset > 0 { throw CocoaError(.fileReadUnknown) }
+        return response("retried")
+    }
+    expect(retry.text == "retried", "worker failure retries full recording")
+    let failed = try? prefix.finalize { _ in throw CancellationError() }
+    expect(failed == nil, "never deliver prefix alone")
+}
+
 print("\n\(passed) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

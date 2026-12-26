@@ -330,11 +330,10 @@ jobs:
           Offline, local-first desktop dictation by NullKind Labs for macOS (Apple silicon), Windows (x64), and Linux (amd64).
 
           ### Highlights
-          - **Simpler Mac interface:** Dictation and Languages are less cluttered, with setup details and advanced settings tucked away until you need them.
-          - **Searchable, animated controls:** Language pickers, dropdowns, and buttons across macOS, Windows, and Linux now animate smoothly while respecting Reduce Motion.
-          - **Live floating quill and tape-recorder start sound:** The floating quill moves with your voice even when Afterquill is minimized, paired with a short mechanical cassette-recorder start cue (toggleable in Settings).
-          - **Fixed language switching:** Switching from Hindi → Hinglish → English now resets the output properly and repairs previously saved invalid combinations on launch.
-          - **Includes all alpha.7 capabilities:** Windows and Linux packages, long dictation accuracy improvements, Kannada dictation with Whisper Large (1.08 GB), and Kannada → English / draft translation with Gemma 4 (2.84 GB).
+          - **Sea Glass for macOS.** The dictation screen adapts to your window, with a new writing quill, frosted controls and a moving highlight that settles when you click.
+          - **Recording feedback on every Mac display.** The larger floating quill responds to your voice, stays visible over other apps and lets clicks pass through.
+          - **Less waiting after longer English dictation on Mac.** With English selected and the speech helper kept warm, Afterquill can transcribe at pauses while you speak. It still inserts the finished text once. Continuous speech, automatic detection and translation may take longer.
+          - Windows and Linux packages are included. The new interface and recording features are specific to macOS.
 
           ### Known limits
           - **Read every translation from Kannada.** 15 of 24 spoken test sentences kept their full meaning. Number words are the weakest point: "fifteen hundred" became 115.

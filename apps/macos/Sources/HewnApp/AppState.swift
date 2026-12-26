@@ -118,6 +118,7 @@ final class AppState: ObservableObject {
 
     private let bridge: HewnBridge?
     private let recorder = AudioRecorder()
+    private var liveTranscription: LiveTranscription?
     private let recordingCue = RecordingCue()
     private var cueGate = RecordingCueGate()
     private let hotkey = HotkeyMonitor()
@@ -183,6 +184,8 @@ final class AppState: ObservableObject {
         hotkey.stop()
         cueGate.cancel()
         recordingCue.stop()
+        liveTranscription?.cancel()
+        liveTranscription = nil
         recorder.cancel()
         memoryPressureSource?.cancel()
         memoryPressureSource = nil
@@ -860,6 +863,13 @@ final class AppState: ObservableObject {
             )
             refreshIndicatorVisibility()
             prepareSpeechHelperIfEnabled(language: resolved.spokenLanguage, task: task)
+            // Keep automatic detection, translation and scripts without word spaces
+            // on the full-context path. Start with the measured English path.
+            if resolved.spokenLanguage == .en, task == .transcribe, appSettings.warmSpeechHelper {
+                liveTranscription = LiveTranscription(recorder: recorder, bridge: bridge,
+                    directory: URL(fileURLWithPath: tmpDir.isEmpty ? NSTemporaryDirectory() : tmpDir),
+                    language: resolved.spokenLanguage)
+            }
         } catch {
             activeSession = errorSession(error.localizedDescription)
             refreshIndicatorVisibility()
@@ -905,26 +915,25 @@ final class AppState: ObservableObject {
         refreshIndicatorVisibility()
 
         let recorder = self.recorder
+        let live = liveTranscription
         let processingActive = self.processingActive
         Task { [weak self] in
-            defer { processingActive.withLock { $0 = false } }
+            defer { self?.liveTranscription = nil; processingActive.withLock { $0 = false } }
             let work = await Task.detached { () -> DictationPipelineWork in
-                var wavURL: URL?
                 var metrics = TranscriptionMetrics()
-                defer {
-                    if let wavURL {
-                        try? FileManager.default.removeItem(at: wavURL)
-                    }
-                }
                 do {
-                    wavURL = try recorder.stopAndWriteWav(in: tmpDirURL)
-                    metrics.wavDoneAt = ProcessInfo.processInfo.systemUptime
-                    metrics.workerStartAt = ProcessInfo.processInfo.systemUptime
-                    let transcription = try bridge.transcribeWav(
-                        path: wavURL!.path,
-                        language: language,
-                        task: task
-                    )
+                    let captured = recorder.stopCapture()
+                    let prefix = try await live?.finish() ?? TranscriptPrefix()
+                    func transcribe(from offset: Int) throws -> TranscriptionResponse {
+                        try live?.checkCancellation()
+                        let url = try recorder.writeRecording(captured, in: tmpDirURL, droppingFirst: offset)
+                        defer { try? FileManager.default.removeItem(at: url) }
+                        metrics.wavDoneAt = ProcessInfo.processInfo.systemUptime
+                        metrics.workerStartAt = metrics.wavDoneAt
+                        try live?.checkCancellation()
+                        return try bridge.transcribeWav(path: url.path, language: language, task: task)
+                    }
+                    let transcription = try prefix.finalize(transcribe: transcribe)
                     metrics.workerDoneAt = ProcessInfo.processInfo.systemUptime
                     metrics.timings = transcription.timings
                     // A failed translation is a plain transcript, and must be rendered as one.
@@ -1098,6 +1107,8 @@ final class AppState: ObservableObject {
         // Do not clear processingActive here: the owning pipeline clears it in its defer once
         // the cancelled worker/delivery has actually unwound, keeping new captures blocked.
         stopCaptureWatchdog()
+        liveTranscription?.cancel()
+        liveTranscription = nil
         recorder.cancel()
         bridge?.cancelWorker()
         audioLevel = 0
@@ -1137,6 +1148,8 @@ final class AppState: ObservableObject {
 
     private func discardTentativeCapture() {
         stopCaptureWatchdog()
+        liveTranscription?.cancel()
+        liveTranscription = nil
         recorder.cancel()
         bridge?.cancelWorker()
         audioLevel = 0
@@ -1219,6 +1232,8 @@ final class AppState: ObservableObject {
         guard activeSession?.stage == .recording else { return }
         _ = gesture.handle(.interrupt(atMs: DictationClock.nowMs()))
         stopCaptureWatchdog()
+        liveTranscription?.cancel()
+        liveTranscription = nil
         recorder.cancel()
         bridge?.cancelWorker()
         audioLevel = 0

@@ -952,6 +952,8 @@ pub extern "C" fn hewn_init(data_dir: *const c_char, worker_dir: *const c_char) 
         let worker_dir = cstr_to_string(worker_dir)
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
+        // Prepare and transcribe must agree on the helper's audio directory.
+        let speech_helper = WarmSpeechManager::with_temp_dir(HELPER_IDLE_TIMEOUT, paths.tmp_dir());
         let handle = Box::new(HewnHandle {
             paths,
             worker_dir,
@@ -959,7 +961,7 @@ pub extern "C" fn hewn_init(data_dir: *const c_char, worker_dir: *const c_char) 
             download_cancel: Arc::new(AtomicBool::new(false)),
             worker_cancel: Arc::new(AtomicBool::new(false)),
             prepare_cancel: Arc::new(AtomicBool::new(false)),
-            speech_helper: WarmSpeechManager::new(HELPER_IDLE_TIMEOUT),
+            speech_helper,
             history_lock: Mutex::new(()),
             history_epoch: AtomicU64::new(0),
             history_revision: AtomicU64::new(0),

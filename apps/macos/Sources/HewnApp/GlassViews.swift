@@ -215,37 +215,6 @@ private struct NibMark: Shape {
     }
 }
 
-/// Crisp rectangle with its lower trailing corner cut on the slant, like a trimmed quill.
-private struct QuillCutShape: Shape {
-    var cut: CGFloat = 6
-
-    func path(in rect: CGRect) -> Path {
-        let radius = min(2, rect.width / 2, rect.height / 2)
-        let cut = min(self.cut, rect.width / 2, rect.height / 2)
-        var path = Path()
-        path.move(to: CGPoint(x: rect.minX + radius, y: rect.minY))
-        path.addArc(
-            tangent1End: CGPoint(x: rect.maxX, y: rect.minY),
-            tangent2End: CGPoint(x: rect.maxX, y: rect.maxY),
-            radius: radius
-        )
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - cut))
-        path.addLine(to: CGPoint(x: rect.maxX - cut, y: rect.maxY))
-        path.addArc(
-            tangent1End: CGPoint(x: rect.minX, y: rect.maxY),
-            tangent2End: CGPoint(x: rect.minX, y: rect.minY),
-            radius: radius
-        )
-        path.addArc(
-            tangent1End: CGPoint(x: rect.minX, y: rect.minY),
-            tangent2End: CGPoint(x: rect.maxX, y: rect.minY),
-            radius: radius
-        )
-        path.closeSubpath()
-        return path
-    }
-}
-
 /// Real native macOS behind-the-window glass using `NSVisualEffectView`.
 /// Blurs the user's actual desktop wallpaper and windows — no fake wallpaper gradients.
 struct VisualEffectView: NSViewRepresentable {
@@ -360,24 +329,6 @@ struct KeyCap: View {
     }
 }
 
-private struct ControlMotion: ViewModifier {
-    let pressed: Bool
-    @Environment(\.hewnReduceMotion) private var reduceMotion
-    @Environment(\.isEnabled) private var enabled
-    @State private var hovered = false
-
-    func body(content: Content) -> some View {
-        let down = enabled && pressed
-        let over = enabled && hovered
-        return content
-            .brightness(over && !down ? 0.035 : 0)
-            .scaleEffect(reduceMotion ? 1 : down ? 0.975 : over ? 1.012 : 1)
-            .animation(reduceMotion ? nil : .easeOut(duration: down ? 0.08 : 0.16), value: down)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: over)
-            .onHover { hovered = $0 }
-    }
-}
-
 struct QuillControlStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -407,7 +358,7 @@ private struct HewnPrimaryButtonStyle: ButtonStyle {
             .padding(.horizontal, metrics.horizontalPadding)
             .padding(.vertical, metrics.verticalPadding)
             .background(
-                QuillCutShape(cut: metrics.verticalPadding)
+                RoundedRectangle(cornerRadius: metrics.verticalPadding + 2, style: .continuous)
                     .fill(fill.opacity(configuration.isPressed ? 0.82 : 1))
             )
             .overlay(
@@ -425,7 +376,7 @@ private struct HewnPrimaryButtonStyle: ButtonStyle {
 
 /// Shared principal action button. Uses the persisted Graphite/Petrol/Purple accent
 /// independently of Light/Dark while keeping native Button keyboard activation, focus,
-/// disabled state and accessibility semantics. Secondary and destructive controls stay native.
+/// disabled state and accessibility semantics. Secondary controls use GlassButtonStyle.
 struct HewnPrimaryButton: View {
     let title: String
     let shortcut: KeyboardShortcut?

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Dictation home. A compact quill crosses beneath the headline and primary action.
+/// Dictation home. The quill sits above the current status and primary action.
 /// Language stays directly at hand; healthy setup details and typed testing tuck quietly
 /// below, while problems, errors, receipts, and copy fallback stay in plain view.
 struct DictationView: View {
@@ -10,6 +10,9 @@ struct DictationView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
 
+    @Environment(\.accessibilityReduceTransparency) private var solidSurfaces
+    @State private var scrollProgress: CGFloat = 0
+    private var scrolled: Bool { scrollProgress > 0.01 }
     @State private var showSetupDetails = false
     @State private var showTypedTest = false
 
@@ -19,35 +22,88 @@ struct DictationView: View {
             let readiness = readinessItems
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    navigation
-                    hero(layout)
-                    actionRow(layout)
-                        .padding(.top, 10)
-                    notice
-                    hairline
-                        .padding(.top, 24)
-                    languageRow(layout)
-                        .padding(.top, 20)
-                    if !showSetupDetails && !readiness.attention.isEmpty {
-                        attentionSection(readiness.attention)
-                            .padding(.top, 20)
+                Group {
+                    if layout.wide {
+                        HStack(alignment: .top, spacing: 36) {
+                            primary(layout)
+                            controls(layout, readiness)
+                                .padding(22)
+                                .frame(width: 360)
+                                .background {
+                                    if solidSurfaces {
+                                        RoundedRectangle(cornerRadius: 20).fill(Color(nsColor: .controlBackgroundColor))
+                                    } else {
+                                        RoundedRectangle(cornerRadius: 20).fill(.thinMaterial)
+                                    }
+                                }
+                                .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.primary.opacity(0.13)))
+                                .padding(.top, 54)
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: 22) {
+                            primary(layout)
+                            hairline
+                            controls(layout, readiness)
+                        }
                     }
-                    VStack(alignment: .leading, spacing: 0) {
-                        hairline
-                        setupDisclosure(readiness)
-                        hairline
-                        typedTestDisclosure
-                        hairline
-                    }
-                    .padding(.top, 20)
                 }
-                .frame(width: layout.contentWidth, alignment: .leading)
-                .padding(.horizontal, layout.margin)
-                .padding(.top, 18)
+                .frame(width: layout.totalWidth, alignment: .leading)
+                .padding(.top, layout.wide ? max(68, min(196, (proxy.size.height - 420) * 0.38)) : 54)
                 .padding(.bottom, 28)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity)
+                .background(GeometryReader { content in
+                    Color.clear.preference(key: HomeScrollKey.self,
+                        value: min(1, max(0, -content.frame(in: .named("homePane")).minY / max(1, content.size.height - proxy.size.height))))
+                })
             }
+            .coordinateSpace(name: "homePane")
+            .onPreferenceChange(HomeScrollKey.self) { scrollProgress = $0 }
+            .overlay(alignment: .topTrailing) {
+                if !solidSurfaces && !state.effectiveReduceMotion {
+                    LinearGradient(colors: [.clear, Color.mint.opacity(0.7), .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(width: 2, height: 98)
+                        .shadow(color: .mint.opacity(0.5), radius: 7)
+                        .offset(x: -13, y: 58 + (0.18 + 0.82 * scrollProgress) * max(0, proxy.size.height - 162))
+                        .animation(.easeOut(duration: 0.16), value: scrollProgress)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .overlay(alignment: .top) {
+                navigation
+                    .frame(width: layout.totalWidth, height: 46)
+                    .frame(maxWidth: .infinity)
+                    .background {
+                        if scrolled {
+                            if solidSurfaces { Color(nsColor: .windowBackgroundColor) }
+                            else { Rectangle().fill(.ultraThinMaterial) }
+                        }
+                    }
+                    .overlay(alignment: .bottom) { if scrolled { hairline } }
+                    .animation(state.effectiveReduceMotion ? nil : .easeOut(duration: 0.18), value: scrolled)
+            }
+        }
+    }
+
+    private func primary(_ layout: HomeLayout) -> some View {
+        VStack(spacing: 0) {
+            hero(layout)
+            actionRow.padding(.top, 20)
+            notice
+        }
+        .frame(width: layout.contentWidth, alignment: .leading)
+    }
+
+    private func controls(_ layout: HomeLayout, _ readiness: ReadinessSummary) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            languageRow(layout)
+            if !showSetupDetails && !readiness.attention.isEmpty {
+                attentionSection(readiness.attention).padding(.top, 20)
+            }
+            hairline.padding(.top, 20)
+            setupDisclosure(readiness)
+            hairline
+            typedTestDisclosure
         }
     }
 
@@ -61,17 +117,17 @@ struct DictationView: View {
             }
             Button("History") { state.destination = .history }
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(QuillControlStyle())
         .font(.system(size: 13))
     }
 
     // MARK: - Hero
 
     private func hero(_ layout: HomeLayout) -> some View {
-        ZStack(alignment: .topLeading) {
+        VStack(spacing: 16) {
             QuillWaveform(
                 pose: pose,
-                ink: accent.palette(isDark: colorScheme == .dark).primaryFill,
+                ink: (accent == .graphite ? AccentPreference.petrol : accent).palette(isDark: colorScheme == .dark).primaryFill,
                 reduceMotion: state.effectiveReduceMotion,
                 voiceLevel: { state.indicatorSample(at: $0).current }
             )
@@ -79,45 +135,25 @@ struct DictationView: View {
                 state.effectiveReduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.82),
                 value: pose
             )
+            .frame(width: layout.contentWidth * 0.92, height: layout.heroHeight)
+            .shadow(color: Color.mint.opacity(0.15), radius: 15)
             .accessibilityHidden(true)
 
-            headline(size: layout.headlineSize)
+            Text(headlineLines.joined(separator: " "))
+                .font(HewnTypography.display(layout.headlineSize))
+                .tracking(-0.7)
+                .multilineTextAlignment(.center)
+                .accessibilityAddTraits(.isHeader)
         }
-        .frame(width: layout.contentWidth, height: layout.heroHeight)
-    }
-
-    private func headline(size: CGFloat) -> some View {
-        let lines = headlineLines
-        return VStack(alignment: .leading, spacing: -size * 0.14) {
-            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                Text(line)
-                    .font(HewnTypography.display(size))
-                    .tracking(-0.7)
-                    .lineLimit(1)
-                    .padding(.leading, CGFloat(index) * size * 0.95)
-            }
-        }
-        .fixedSize()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(lines.joined(separator: " "))
-        .accessibilityAddTraits(.isHeader)
     }
 
     // MARK: - Primary action & shortcut
 
     @ViewBuilder
-    private func actionRow(_ layout: HomeLayout) -> some View {
-        if layout.isCompact {
-            VStack(alignment: .leading, spacing: 12) {
-                actionButtons
-                shortcutSummary
-            }
-        } else {
-            HStack(alignment: .center, spacing: 18) {
-                actionButtons
-                shortcutSummary
-                Spacer(minLength: 0)
-            }
+    private var actionRow: some View {
+        VStack(spacing: 14) {
+            actionButtons
+            shortcutSummary
         }
     }
 
@@ -128,7 +164,7 @@ struct DictationView: View {
                 Button("Stop & transcribe") {
                     state.stopAndProcessDictation()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(GlassButtonStyle(recording: true))
                 .tint(.red)
                 .controlSize(.large)
                 .fixedSize()
@@ -211,7 +247,7 @@ struct DictationView: View {
         switch state.activeSession?.stage {
         case .error: return ["Dictation", "stopped."]
         case .cancelled: return ["Cancelled."]
-        default: return [state.hotkeyActive ? "Hold Option" : "Press Start", "and speak."]
+        default: return ["Ready to listen."]
         }
     }
 
@@ -332,12 +368,12 @@ struct DictationView: View {
             state.settingsTab = .languages
             state.destination = .settings
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(QuillControlStyle())
         .font(.system(size: 12.5))
         .fixedSize()
         .accessibilityLabel("Open language settings")
 
-        if layout.isCompact {
+        if layout.isCompact || layout.wide {
             VStack(alignment: .leading, spacing: 8) {
                 picker
                 HStack(spacing: 12) {
@@ -505,7 +541,7 @@ struct DictationView: View {
                     .padding(.vertical, 12)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(QuillControlStyle())
                 .accessibilityLabel("Setup details, \(summary)")
                 .accessibilityValue(showSetupDetails ? "Expanded" : "Collapsed")
 
@@ -612,7 +648,7 @@ struct DictationView: View {
                 .padding(.vertical, 12)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(QuillControlStyle())
             .accessibilityLabel("Test with typed text")
             .accessibilityValue(showTypedTest ? "Expanded" : "Collapsed")
 
@@ -654,17 +690,25 @@ struct DictationView: View {
     }
 }
 
+private struct HomeScrollKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
 private struct HomeLayout {
-    let margin: CGFloat
+    let totalWidth: CGFloat
+    let wide: Bool
     let contentWidth: CGFloat
     let isCompact: Bool
     let heroHeight: CGFloat
     let headlineSize: CGFloat
 
     init(paneWidth: CGFloat) {
-        isCompact = paneWidth < 680
-        margin = isCompact ? 26 : 44
-        contentWidth = min(880, max(280, paneWidth - margin * 2))
+        let margin: CGFloat = paneWidth < 680 ? 26 : 44
+        totalWidth = min(1280, max(280, paneWidth - margin * 2))
+        wide = totalWidth >= 980
+        contentWidth = totalWidth - (wide ? 396 : 0)
+        isCompact = contentWidth < 600
         heroHeight = min(196, max(142, contentWidth * 0.225))
         headlineSize = min(44, max(28, contentWidth * 0.05))
     }
@@ -726,6 +770,7 @@ private struct QuillWaveform: View, Animatable {
                 context.fill(feather.vane(.leading), with: .color(ink))
                 context.fill(feather.vane(.trailing), with: .color(ink.opacity(0.62)))
                 context.fill(feather.shaft(), with: .color(ink))
+                feather.drawNib(in: &context, ink: ink)
             }
         }
     }
@@ -761,7 +806,7 @@ private struct FeatherGeometry {
     let gains: [Double]
 
     /// Share of the shaft left bare below the vane.
-    private static let quillLength = 0.17
+    private static let quillLength = 0.26
 
     private var controlPoints: (CGPoint, CGPoint, CGPoint, CGPoint) {
         let w = size.width
@@ -855,13 +900,38 @@ private struct FeatherGeometry {
         return path
     }
 
-    /// Fine at the nib, thickest where the vane begins, then thinning to the tip.
+    // Split metal nib with a breather hole, fitted along the shaft tangent.
+    func drawNib(in context: inout GraphicsContext, ink: Color) {
+        let tip = point(0), collar = point(0.115)
+        let length = hypot(collar.x - tip.x, collar.y - tip.y)
+        var pen = context
+        pen.translateBy(x: tip.x, y: tip.y)
+        pen.rotate(by: .radians(atan2(collar.y - tip.y, collar.x - tip.x)))
+        pen.scaleBy(x: length / 64, y: min(1.18, length / 55))
+        var nib = Path()
+        nib.move(to: .zero)
+        nib.addQuadCurve(to: CGPoint(x: 33, y: -12), control: CGPoint(x: 18, y: -3))
+        nib.addLine(to: CGPoint(x: 54, y: -5))
+        nib.addLine(to: CGPoint(x: 54, y: 5))
+        nib.addLine(to: CGPoint(x: 33, y: 12))
+        nib.addQuadCurve(to: .zero, control: CGPoint(x: 18, y: 3))
+        nib.closeSubpath()
+        nib.addEllipse(in: CGRect(x: 28, y: -3.4, width: 6.8, height: 6.8))
+        nib.addRect(CGRect(x: 3, y: -0.85, width: 25.1, height: 1.7))
+        pen.fill(nib, with: .linearGradient(Gradient(colors: [ink, ink.opacity(0.65), ink]),
+            startPoint: CGPoint(x: 0, y: -10), endPoint: CGPoint(x: 0, y: 10)), style: FillStyle(eoFill: true))
+        for x in [56, 62] {
+            pen.fill(Path(roundedRect: CGRect(x: x, y: -6, width: 4, height: 12), cornerRadius: 1.5), with: .color(ink))
+        }
+    }
+
+    /// Start inside the collar and taper toward the end of the vane.
     func shaft() -> Path {
         let steps = 60
         var upper: [CGPoint] = []
         var lower: [CGPoint] = []
         for step in 0...steps {
-            let t = CGFloat(step) / CGFloat(steps)
+            let t = 0.112 + 0.888 * CGFloat(step) / CGFloat(steps)
             let center = point(t)
             let along = tangent(t)
             let nib: CGFloat = min(1, t / 0.10 + 0.06)

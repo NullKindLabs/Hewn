@@ -6,37 +6,53 @@ import SwiftUI
 /// and is hidden synchronously when visibility turns off.
 @MainActor
 final class OverlayPanelController {
-    static let panelSize = NSSize(width: 92, height: 36)
+    static let panelSize = NSSize(width: 138, height: 54)
 
-    private var panel: NSPanel?
+    // A window can join every Space, but cannot occupy two physical displays.
+    private var panels: [NSPanel] = []
     private let state: AppState
+    private var visible = false
 
     init(state: AppState) {
         self.state = state
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshDisplays),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(refreshDisplays),
+            name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(refreshDisplays),
+            name: NSWorkspace.screensDidWakeNotification, object: nil)
     }
 
     func setVisible(_ visible: Bool) {
+        self.visible = visible
         if visible {
-            show()
+            refreshDisplays()
         } else {
-            panel?.orderOut(nil)
+            for panel in panels { panel.orderOut(nil) }
         }
     }
 
     func updateAppearance(_ appearance: NSAppearance?) {
-        panel?.appearance = appearance
+        for panel in panels { panel.appearance = appearance }
     }
 
-    private func show() {
-        let p = ensurePanel()
-        p.appearance = state.effectiveNSAppearance
-        position(p)
-        p.orderFrontRegardless()
+    @objc private func refreshDisplays() {
+        guard visible else { return }
+        let screens = NSScreen.screens
+        while panels.count > screens.count { panels.removeLast().close() }
+        for (index, screen) in screens.enumerated() {
+            let area = screen.visibleFrame
+            let origin = NSPoint(x: (area.midX - Self.panelSize.width / 2).rounded(),
+                                 y: area.minY + 34)
+            let frame = NSRect(origin: origin, size: Self.panelSize)
+            if index == panels.count { panels.append(makePanel(frame: frame)) }
+            let panel = panels[index]
+            panel.setFrame(frame, display: true)
+            panel.orderFrontRegardless()
+        }
     }
 
-    private func ensurePanel() -> NSPanel {
-        if let panel { return panel }
-        let frame = NSRect(origin: .zero, size: Self.panelSize)
+    private func makePanel(frame: NSRect) -> NSPanel {
         let p = NSPanel(
             contentRect: frame,
             styleMask: [.borderless, .nonactivatingPanel],
@@ -47,7 +63,8 @@ final class OverlayPanelController {
         p.backgroundColor = .clear
         p.hasShadow = true
         p.ignoresMouseEvents = true
-        p.level = .floating
+        p.level = .statusBar
+        p.canHide = false
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         p.hidesOnDeactivate = false
         p.isMovable = false
@@ -57,49 +74,48 @@ final class OverlayPanelController {
         p.appearance = state.effectiveNSAppearance
 
         let host = NSHostingView(rootView: RecordingIndicatorView(state: state))
-        host.frame = frame
+        host.frame = NSRect(origin: .zero, size: frame.size)
         host.wantsLayer = true
         host.layer?.backgroundColor = NSColor.clear.cgColor
         p.contentView = host
-        self.panel = p
         return p
-    }
-
-    private func position(_ p: NSPanel) {
-        let screen = NSScreen.main ?? NSScreen.screens.first
-        guard let visible = screen?.visibleFrame else { return }
-        let x = visible.midX - p.frame.width / 2
-        let y = visible.minY + 34
-        p.setFrameOrigin(NSPoint(x: x, y: y))
     }
 }
 
-/// 92 × 36 pt obsidian capsule holding Afterquill's live recording signature: a breathing live
-/// dot on the left, a tapered ink ribbon shaped by recent smoothed microphone RMS levels, and a
+/// Sea Glass recording capsule. The live canvas uses a 92 × 36 coordinate system.
+/// A breathing dot on the left, a tapered ink ribbon shaped by recent smoothed microphone RMS levels, and a
 /// gently writing quill whose nib stays mathematically locked to the end of the ink line.
 /// In silence the dot breathes, the ink keeps a gentle traveling ripple, and the quill rocks in
 /// a calm writing cadence. Reduce Motion renders one crisp static frame with no timeline ticks.
 struct RecordingIndicatorView: View {
     @ObservedObject var state: AppState
 
-    fileprivate static let ground = Color(red: 12.0 / 255.0, green: 13.0 / 255.0, blue: 16.0 / 255.0) // #0C0D10
+    @Environment(\.accessibilityReduceTransparency) private var solid
+    private static let ground = Color(red: 0.035, green: 0.10, blue: 0.135)
     private static let liveDot = Color(red: 1.0, green: 0.341, blue: 0.322) // #FF5752
     private static let rimGradient = LinearGradient(
-        colors: [Color.white.opacity(0.08), Color.clear],
+        colors: [Color.white.opacity(0.13), Color.clear, Color.mint.opacity(0.07)],
         startPoint: .top,
         endPoint: .bottom
     )
 
     var body: some View {
+        let wave = state.appSettings.accent == .graphite
+            ? AccentPreference.petrol.indicatorWave : state.appSettings.accent.indicatorWave
         ZStack {
+            if !solid {
+                VisualEffectView(material: .hudWindow, blendingMode: .behindWindow,
+                    state: .active, appearance: NSAppearance(named: .darkAqua))
+                    .clipShape(Capsule())
+            }
             Capsule(style: .circular)
-                .fill(Self.ground)
+                .fill(Self.ground.opacity(solid ? 1 : 0.85))
             Capsule(style: .circular)
                 .fill(Self.rimGradient)
             Capsule(style: .circular)
-                .strokeBorder(Color.white.opacity(0.28), lineWidth: 1)
+                .strokeBorder(LinearGradient(colors: [wave.opacity(0.85), Color.white.opacity(0.22),
+                    wave.opacity(0.56)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
             if state.indicatorVisible {
-                let wave = state.appSettings.accent.indicatorWave
                 if state.effectiveReduceMotion {
                     indicatorCanvas(
                         sample: .staticShape,
@@ -108,7 +124,7 @@ struct RecordingIndicatorView: View {
                         wave: wave
                     )
                 } else {
-                    TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !state.indicatorVisible)) { _ in
+                    TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !state.indicatorVisible)) { _ in
                         let now = ProcessInfo.processInfo.systemUptime
                         let live = state.indicatorSample(at: now)
                         let trail = state.indicatorSample(at: now - 0.14).current
@@ -149,7 +165,7 @@ struct RecordingIndicatorView: View {
                 )),
                 with: .color(Self.liveDot.opacity(motion.haloOpacity))
             )
-            let coreRadius: CGFloat = 2.65 * scale
+            let coreRadius: CGFloat = 3.1 * scale
             context.fill(
                 Path(ellipseIn: CGRect(
                     x: dotCenter.x - coreRadius,
@@ -193,7 +209,8 @@ struct RecordingIndicatorView: View {
             quillContext.rotate(by: .radians(motion.rotation))
             quillContext.fill(
                 IndicatorQuillShape.localFeather,
-                with: .color(wave.opacity(motion.quillOpacity))
+                with: .linearGradient(Gradient(colors: [wave, .white.opacity(motion.quillOpacity), wave]),
+                    startPoint: .zero, endPoint: CGPoint(x: 18, y: -17))
             )
             quillContext.stroke(
                 IndicatorQuillShape.localSpine,
@@ -264,6 +281,8 @@ enum IndicatorQuillShape {
     static let localFeather: Path = {
         var path = Path()
         path.move(to: .zero)
+        path.addLine(to: CGPoint(x: 1.1, y: -3.6))
+        path.addLine(to: CGPoint(x: 3.7, y: -4.2))
         path.addLine(to: CGPoint(x: 4.1, y: -5.2))
         path.addCurve(
             to: CGPoint(x: 18.0, y: -17.0),
@@ -275,19 +294,23 @@ enum IndicatorQuillShape {
             control1: CGPoint(x: 18.2, y: -14.2),
             control2: CGPoint(x: 17.3, y: -12.0)
         )
-        path.addLine(to: CGPoint(x: 13.0, y: -9.5))
+        path.addLine(to: CGPoint(x: 11.6, y: -10.0))
         path.addLine(to: CGPoint(x: 14.8, y: -8.3))
         path.addCurve(
             to: CGPoint(x: 5.2, y: -4.2),
             control1: CGPoint(x: 12.2, y: -5.8),
             control2: CGPoint(x: 8.6, y: -4.3)
         )
+        path.addLine(to: CGPoint(x: 4.3, y: -3.4))
+        path.addLine(to: CGPoint(x: 3.7, y: -1.2))
         path.closeSubpath()
         return path
     }()
 
     static let localSpine: Path = {
         var path = Path()
+        path.move(to: CGPoint(x: 0.6, y: -0.6))
+        path.addLine(to: CGPoint(x: 2.5, y: -2.5))
         path.move(to: CGPoint(x: 4.65, y: -4.7))
         path.addQuadCurve(to: CGPoint(x: 15.0, y: -13.6), control: CGPoint(x: 8.8, y: -9.8))
         return path

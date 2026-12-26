@@ -9,6 +9,7 @@ mkdir -p "$OUT_DIR"
 BIN="$OUT_DIR/DeliveryPolicyTests"
 
 swiftc -O \
+  "$APP_DIR/Sources/HewnApp/TranscriptPrefix.swift" \
   "$APP_DIR/Sources/HewnApp/Models.swift" \
   "$APP_DIR/Sources/HewnApp/DeliveryPolicy.swift" \
   "$APP_DIR/Sources/HewnApp/DictationGesture.swift" \
@@ -21,3 +22,10 @@ swiftc -O \
   -o "$BIN"
 
 "$BIN"
+
+if [[ "$(uname -s)" == Darwin ]]; then
+  swiftc -O -swift-version 6 "$APP_DIR/Sources/HewnApp/RecordingSegments.swift" \
+    "$APP_DIR/Sources/HewnApp/AudioRecorder.swift" \
+    "$APP_DIR/Tests/RecordingSegmentsTests/main.swift" -o "$OUT_DIR/RecordingSegmentsTests"
+  "$OUT_DIR/RecordingSegmentsTests"
+fi
