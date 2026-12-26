@@ -30,7 +30,11 @@ Offline, local-first desktop dictation by NullKind Labs. Hold one shortcut, spea
 <img src="assets/github/wave-divider.svg" alt="" width="100%">
 
 <div align="center">
-  <img src="assets/github/showcase.svg" alt="Afterquill Sea Glass dictation, multi-display floating quill indicator, and five color themes with theme-aware Mint, Lagoon, Foam, and Original icons" width="100%">
+  <a href="https://github.com/NullKindLabs/afterquill/releases/download/v0.1.0-alpha.10/afterquill-demo-1080p.mp4">
+    <img src="assets/github/demo-preview.gif" alt="Afterquill 30-second tour: multi-display floating quill indicator, pause transcription, 22 languages, five color themes with theme-aware icons, and OS-sandboxed privacy" width="100%">
+  </a>
+  <br>
+  <sub>30 s · 1080p · 30 fps · H.264 + AAC · <a href="https://github.com/NullKindLabs/afterquill/releases/download/v0.1.0-alpha.10/afterquill-demo-1080p.mp4">Watch / download full-resolution MP4 with audio (10.8 MB)</a></sub>
 </div>
 
 <br>
@@ -125,7 +129,7 @@ Offline, local-first desktop dictation by NullKind Labs. Hold one shortcut, spea
 
 ## Languages & Optional Models
 
-Choose **Auto** or one of **22 spoken languages** in **Settings → Languages**, with **Same language** or **Translate to English** output (and independent **Hinglish / Kanglish** switches).
+Choose **Auto** or one of **22 spoken languages** in **Settings → Languages**, with **Same language** or **Translate to English** output (**Hinglish** on macOS, **Hinglish / Kanglish** on Windows & Linux).
 
 `English` · `Spanish` · `French` · `Hindi` · `Kannada` · `Bengali` · `Tamil` · `Telugu` · `Malayalam` · `Marathi` · `Gujarati` · `Punjabi` · `Urdu` · `Nepali` · `German` · `Italian` · `Portuguese` · `Japanese` · `Korean` · `Chinese` · `Arabic` · `Russian`
 
@@ -270,7 +274,7 @@ catalog/                Ed25519-signed model catalog & provenance notes
 apps/macos/             Native SwiftUI + AppKit app (Sea Glass, themes, icons, multi-display HUD)
 apps/desktop/           Tauri 2 + React shell (Windows & Linux), icons & preview fixtures
 scripts/                Static worker builders, brand/contrast/release tests & benchmark script
-assets/github/          README hero, divider & showcase SVGs
+assets/github/          README hero, divider & 30 s demo preview GIF
 docs/                   Privacy, verification, cross-platform parity & language benchmarks
 .github/workflows/      Branch CI (`ci.yml`) and tag-driven releases (`release.yml`)
 ```
