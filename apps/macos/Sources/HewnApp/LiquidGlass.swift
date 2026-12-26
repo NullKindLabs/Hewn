@@ -89,7 +89,7 @@ struct GlassLens: View {
     @Environment(\.hewnAccent) private var accent
 
     var body: some View {
-        let tint = (accent == .purple ? AccentPreference.purple : .petrol).palette(isDark: scheme == .dark).primaryFill
+        let tint = accent.theme.ink(scheme == .dark)
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !moving || solid)) { time in
             let phase = moving && !solid ? time.date.timeIntervalSinceReferenceDate * 4.2 : 0
             let wave = sin(phase)

@@ -770,3 +770,9 @@ func formatBytes(_ bytes: UInt64) -> String {
     formatter.countStyle = .file
     return formatter.string(fromByteCount: Int64(bytes))
 }
+
+enum StudioTheme: String, CaseIterable, Codable, Sendable {
+    case seaGlass, graphite, iris, ember, tide
+
+    static func resolve(_ raw: String) -> Self { Self(rawValue: raw) ?? .seaGlass }
+}

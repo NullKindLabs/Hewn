@@ -200,6 +200,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 }
 
 struct RootView: View {
+    @AppStorage(StudioTheme.key) private var raw = ""
+    @AppStorage(StudioTheme.overrideKey) private var custom = false
+    @AppStorage(LogoFinish.key) private var logo = LogoFinish.standard
+    private var theme: StudioTheme { .resolve(raw) }
+
+    private func refreshIcon() {
+        if !logo.applyToDock(theme.iconPalette) {
+            state.showToast("Icon applies while running", detail: "Afterquill needs a writable copy in Applications to keep the icon after quitting.")
+        }
+    }
+
     @ObservedObject var state: AppState
 
     @Environment(\.colorScheme) private var colorScheme
@@ -219,13 +230,7 @@ struct RootView: View {
                     detailContent
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background {
-                            ZStack {
-                                Color(red: isDark ? 0.055 : 0.94, green: isDark ? 0.09 : 0.97, blue: isDark ? 0.12 : 0.97)
-                                RadialGradient(colors: [
-                                    Color(red: 0.19, green: 0.61, blue: 0.59).opacity(isDark ? 0.22 : 0.14),
-                                    .clear
-                                ], center: .topTrailing, startRadius: 0, endRadius: 900)
-                            }
+                            theme.base(isDark).overlay(theme.background(isDark))
                         }
                 }
             }
@@ -245,7 +250,10 @@ struct RootView: View {
         .glassTracking()
         .background(Color.clear)
         .ignoresSafeArea(.container, edges: .top)
-        .environment(\.hewnAccent, state.appSettings.accent)
+        .environment(\.hewnAccent, StudioInk(theme: theme, override: custom || raw.isEmpty ? state.appSettings.accent : nil))
+        .onAppear { refreshIcon() }
+        .onChange(of: logo) { _ in refreshIcon() }
+        .onChange(of: theme) { _ in refreshIcon() }
         .environment(\.hewnReduceMotion, state.effectiveReduceMotion)
         .preferredColorScheme(state.effectiveColorScheme)
         .animation(state.effectiveReduceMotion ? nil : .easeOut(duration: 0.18), value: state.toast)
@@ -260,7 +268,7 @@ struct RootView: View {
                 state.destination = .dictation
             } label: {
                 HStack(spacing: 9) {
-                    BrandMark(size: 24)
+                    BrandMark(size: 24, finish: logo, palette: theme.iconPalette)
                     Text("Afterquill")
                         .font(.system(size: 15, weight: .semibold))
                 }
@@ -306,7 +314,7 @@ struct RootView: View {
                     state: .active,
                     appearance: state.effectiveNSAppearance
                 )
-                HewnPalette.sidebarTint(isDark: (state.effectiveColorScheme ?? colorScheme) == .dark)
+                theme.base((state.effectiveColorScheme ?? colorScheme) == .dark).opacity(0.89)
             }
             .ignoresSafeArea()
         )

@@ -90,18 +90,21 @@ final class OverlayPanelController {
 struct RecordingIndicatorView: View {
     @ObservedObject var state: AppState
 
+    @AppStorage(StudioTheme.key) private var raw = ""
+    @AppStorage(StudioTheme.overrideKey) private var custom = false
     @Environment(\.accessibilityReduceTransparency) private var solid
     private static let ground = Color(red: 0.035, green: 0.10, blue: 0.135)
     private static let liveDot = Color(red: 1.0, green: 0.341, blue: 0.322) // #FF5752
-    private static let rimGradient = LinearGradient(
-        colors: [Color.white.opacity(0.13), Color.clear, Color.mint.opacity(0.07)],
+    private func rimGradient(_ wave: Color) -> LinearGradient { LinearGradient(
+        colors: [Color.white.opacity(0.13), Color.clear, wave.opacity(0.07)],
         startPoint: .top,
         endPoint: .bottom
-    )
+    ) }
 
     var body: some View {
-        let wave = state.appSettings.accent == .graphite
-            ? AccentPreference.petrol.indicatorWave : state.appSettings.accent.indicatorWave
+        let theme = StudioTheme.resolve(raw)
+        let wave = custom || (raw.isEmpty && state.appSettings.accent != .graphite)
+            ? state.appSettings.accent.indicatorWave : theme.ink(true)
         ZStack {
             if !solid {
                 VisualEffectView(material: .hudWindow, blendingMode: .behindWindow,
@@ -109,9 +112,9 @@ struct RecordingIndicatorView: View {
                     .clipShape(Capsule())
             }
             Capsule(style: .circular)
-                .fill(Self.ground.opacity(solid ? 1 : 0.85))
+                .fill(theme.base(true).opacity(solid ? 1 : 0.85))
             Capsule(style: .circular)
-                .fill(Self.rimGradient)
+                .fill(rimGradient(wave))
             Capsule(style: .circular)
                 .strokeBorder(LinearGradient(colors: [wave.opacity(0.85), Color.white.opacity(0.22),
                     wave.opacity(0.56)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)

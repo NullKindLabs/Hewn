@@ -60,9 +60,9 @@ struct DictationView: View {
             .onPreferenceChange(HomeScrollKey.self) { scrollProgress = $0 }
             .overlay(alignment: .topTrailing) {
                 if !solidSurfaces && !state.effectiveReduceMotion {
-                    LinearGradient(colors: [.clear, Color.mint.opacity(0.7), .clear], startPoint: .top, endPoint: .bottom)
+                    LinearGradient(colors: [.clear, accent.theme.ink(colorScheme == .dark).opacity(0.7), .clear], startPoint: .top, endPoint: .bottom)
                         .frame(width: 2, height: 98)
-                        .shadow(color: .mint.opacity(0.5), radius: 7)
+                        .shadow(color: accent.theme.ink(colorScheme == .dark).opacity(0.5), radius: 7)
                         .offset(x: -13, y: 58 + (0.18 + 0.82 * scrollProgress) * max(0, proxy.size.height - 162))
                         .animation(.easeOut(duration: 0.16), value: scrollProgress)
                         .allowsHitTesting(false)
@@ -127,7 +127,7 @@ struct DictationView: View {
         VStack(spacing: 16) {
             QuillWaveform(
                 pose: pose,
-                ink: (accent == .graphite ? AccentPreference.petrol : accent).palette(isDark: colorScheme == .dark).primaryFill,
+                ink: accent.theme.ink(colorScheme == .dark),
                 reduceMotion: state.effectiveReduceMotion,
                 voiceLevel: { state.indicatorSample(at: $0).current }
             )
@@ -136,7 +136,7 @@ struct DictationView: View {
                 value: pose
             )
             .frame(width: layout.contentWidth * 0.92, height: layout.heroHeight)
-            .shadow(color: Color.mint.opacity(0.15), radius: 15)
+            .shadow(color: accent.theme.ink(colorScheme == .dark).opacity(0.15), radius: 15)
             .accessibilityHidden(true)
 
             Text(headlineLines.joined(separator: " "))

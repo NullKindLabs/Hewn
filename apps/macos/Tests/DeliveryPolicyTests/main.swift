@@ -1269,5 +1269,39 @@ do {
     expect(failed == nil, "never deliver prefix alone")
 }
 
+// MARK: - StudioTheme
+
+do {
+    let expected: [(raw: String, theme: StudioTheme)] = [
+        ("seaGlass", .seaGlass),
+        ("graphite", .graphite),
+        ("iris", .iris),
+        ("ember", .ember),
+        ("tide", .tide),
+    ]
+    expect(
+        StudioTheme.allCases == expected.map(\.theme),
+        "StudioTheme exposes seaGlass, graphite, iris, ember, tide"
+    )
+
+    for (raw, theme) in expected {
+        expect(theme.rawValue == raw, "StudioTheme.\(raw) rawValue matches \(raw)")
+        expect(StudioTheme.resolve(raw) == theme, "StudioTheme.resolve(\"\(raw)\") returns \(raw)")
+
+        let encoded = try encoder.encode([theme])
+        let decoded = try decoder.decode([StudioTheme].self, from: encoded)
+        expect(decoded == [theme], "StudioTheme Codable roundtrips \(raw)")
+    }
+
+    for raw in ["", "unknown", "legacy-theme"] {
+        expect(
+            StudioTheme.resolve(raw) == .seaGlass,
+            "StudioTheme.resolve(\"\(raw)\") falls back to seaGlass"
+        )
+    }
+} catch {
+    expect(false, "StudioTheme Codable tests did not throw", "\(error)")
+}
+
 print("\n\(passed) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

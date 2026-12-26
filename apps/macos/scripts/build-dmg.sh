@@ -12,7 +12,7 @@ ZIP_NAME="Afterquill-${VERSION}-macos-arm64-unsigned.zip"
 DMG_PATH="$BUILD_DIR/$DMG_NAME"
 ZIP_PATH="$BUILD_DIR/$ZIP_NAME"
 WORKER_SRC="$ROOT/apps/desktop/src-tauri/resources/worker"
-ICON_SRC="$ROOT/apps/desktop/src-tauri/icons/icon.icns"
+
 
 echo "==> Building hewn-ffi static library (release, macOS 13.0+)..."
 if [[ -f "$HOME/.cargo/env" ]]; then
@@ -38,9 +38,14 @@ if [[ -n "${HEWN_VERSION:-}" ]]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$APP_BUNDLE/Contents/Info.plist"
 fi
 
-if [[ -f "$ICON_SRC" ]]; then
-  cp "$ICON_SRC" "$APP_BUNDLE/Contents/Resources/icon.icns"
-fi
+echo "==> Rendering the app icon..."
+ICON_TEMP="$(mktemp -d)"
+trap 'rm -rf "$ICON_TEMP"' EXIT
+mkdir "$ICON_TEMP/Afterquill.iconset"
+swiftc -target arm64-apple-macosx13.0 Sources/HewnApp/{AfterquillMark,AppIcon}.swift \
+  scripts/RenderIcon.swift -o "$ICON_TEMP/render"
+"$ICON_TEMP/render" "$ICON_TEMP/Afterquill.iconset"
+iconutil -c icns "$ICON_TEMP/Afterquill.iconset" -o "$APP_BUNDLE/Contents/Resources/icon.icns"
 
 if [[ -d "$WORKER_SRC" ]]; then
   cp -R "$WORKER_SRC/"* "$APP_BUNDLE/Contents/Resources/worker/"

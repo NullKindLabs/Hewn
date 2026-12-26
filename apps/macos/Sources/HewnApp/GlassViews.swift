@@ -62,7 +62,7 @@ extension AccentPreference {
 }
 
 private struct HewnAccentKey: EnvironmentKey {
-    static let defaultValue: AccentPreference = .graphite
+    static let defaultValue = StudioInk()
 }
 
 private struct HewnReduceMotionKey: EnvironmentKey {
@@ -75,7 +75,7 @@ extension EnvironmentValues {
         set { self[HewnReduceMotionKey.self] = newValue }
     }
 
-    var hewnAccent: AccentPreference {
+    var hewnAccent: StudioInk {
         get { self[HewnAccentKey.self] }
         set { self[HewnAccentKey.self] = newValue }
     }
@@ -259,50 +259,6 @@ struct VisualEffectView: NSViewRepresentable {
     }
 }
 
-/// Afterquill app mark: approved quill-A tile (#191B20 with #F5F6F9 mark, 768 × 768
-/// design with the 552 × 448 mark at translate(108 160)). Inline vector keeps the sidebar,
-/// Setup and Review independent of remote or generated assets.
-struct BrandMark: View {
-    var size: CGFloat = 24
-    var showTile: Bool = true
-
-    var body: some View {
-        let side = max(1, size)
-        let scale = side / 768.0
-        let markRect = showTile
-            ? CGRect(x: 108 * scale, y: 160 * scale, width: 552 * scale, height: 448 * scale)
-            : aspectFitRect(in: CGRect(x: 0, y: 0, width: side, height: side))
-        ZStack(alignment: .topLeading) {
-            if showTile {
-                RoundedRectangle(cornerRadius: 172 * scale, style: .continuous)
-                    .fill(Color(red: 25.0 / 255.0, green: 27.0 / 255.0, blue: 32.0 / 255.0))
-                    .frame(width: side, height: side)
-            }
-            AfterquillMarkShape()
-                .fill(showTile ? markColor : Color.primary, style: FillStyle(eoFill: true))
-                .frame(width: markRect.width, height: markRect.height)
-                .offset(x: markRect.minX, y: markRect.minY)
-            AfterquillMarkDotShape()
-                .fill(showTile ? markColor : Color.primary)
-                .frame(width: markRect.width, height: markRect.height)
-                .offset(x: markRect.minX, y: markRect.minY)
-        }
-        .frame(width: side, height: side)
-        .accessibilityHidden(true)
-    }
-
-    private var markColor: Color {
-        Color(red: 245.0 / 255.0, green: 246.0 / 255.0, blue: 249.0 / 255.0)
-    }
-
-    private func aspectFitRect(in rect: CGRect) -> CGRect {
-        let scale = min(rect.width / AfterquillMark.viewBox.width, rect.height / AfterquillMark.viewBox.height)
-        let width = AfterquillMark.viewBox.width * scale
-        let height = AfterquillMark.viewBox.height * scale
-        return CGRect(x: rect.midX - width / 2, y: rect.midY - height / 2, width: width, height: height)
-    }
-}
-
 /// Matte key: one fine outline with a slightly heavier foot.
 struct KeyCap: View {
     let text: String
@@ -374,7 +330,7 @@ private struct HewnPrimaryButtonStyle: ButtonStyle {
     }
 }
 
-/// Shared principal action button. Uses the persisted Graphite/Petrol/Purple accent
+/// Shared principal action button. Uses the active theme or a saved accent override
 /// independently of Light/Dark while keeping native Button keyboard activation, focus,
 /// disabled state and accessibility semantics. Secondary controls use GlassButtonStyle.
 struct HewnPrimaryButton: View {

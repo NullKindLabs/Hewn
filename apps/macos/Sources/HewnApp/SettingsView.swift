@@ -513,67 +513,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 18) {
             Text("Appearance").font(.system(size: 24, weight: .semibold))
 
-            GlassCard {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Primary accent")
-                        .font(.system(size: 14, weight: .semibold))
-                    Text("Colors primary action buttons and the recording indicator. Independent of Light and Dark; standard controls keep your macOS accent.")
-                        .font(.system(size: 12))
-                        .quietInk()
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    Picker("Primary accent", selection: Binding(
-                        get: { state.appSettings.accent },
-                        set: { state.setAccent($0) }
-                    )) {
-                        ForEach(AccentPreference.allCases) { accent in
-                            Text(accent.displayName).tag(accent)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(maxWidth: 360)
-
-                    HStack(spacing: 14) {
-                        ForEach(AccentPreference.allCases) { accent in
-                            let palette = accent.palette(isDark: (state.effectiveColorScheme ?? .dark) == .dark)
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(palette.primaryFill)
-                                    .frame(width: 12, height: 12)
-                                Circle()
-                                    .fill(accent.indicatorWave)
-                                    .frame(width: 12, height: 12)
-                                Text(accent.displayName)
-                                    .font(.system(size: 11.5))
-                                    .quietInk(state.appSettings.accent != accent)
-                            }
-                        }
-                    }
-                    .accessibilityHidden(true)
-                }
-            }
-
-            GlassCard {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Window glass theme")
-                        .font(.system(size: 14, weight: .semibold))
-
-                    Picker("Theme", selection: Binding(
-                        get: { state.appSettings.theme },
-                        set: { theme in
-                            var next = state.appSettings
-                            next.theme = theme
-                            state.saveAppSettings(next)
-                        }
-                    )) {
-                        ForEach(ThemePreference.allCases) { theme in
-                            Text("\(theme.displayName) — \(theme.description)").tag(theme)
-                        }
-                    }
-                    .pickerStyle(.radioGroup)
-                }
-            }
+            GlassCard { StudioPicker(state: state) }
 
             GlassCard {
                 VStack(alignment: .leading, spacing: 8) {
