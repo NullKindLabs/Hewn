@@ -17,6 +17,7 @@ Offline, local-first desktop dictation by NullKind Labs. Hold one shortcut, spea
 
 <p>
   <a href="#install"><strong>Install</strong></a> ·
+  <a href="#watch-afterquill-in-30-seconds"><strong>Video</strong></a> ·
   <a href="#features"><strong>Features</strong></a> ·
   <a href="#shortcuts--gestures"><strong>Shortcuts</strong></a> ·
   <a href="#languages--optional-models"><strong>Languages</strong></a> ·
@@ -29,13 +30,15 @@ Offline, local-first desktop dictation by NullKind Labs. Hold one shortcut, spea
 
 <img src="assets/github/wave-divider.svg" alt="" width="100%">
 
+## Watch Afterquill in 30 Seconds
+
 <div align="center">
   <a href="https://github.com/NullKindLabs/afterquill/releases/download/v0.1.0-alpha.10/afterquill-demo-1080p.mp4">
     <img src="assets/github/demo-preview.gif" alt="Afterquill 30-second tour: multi-display floating quill indicator, pause transcription, 22 languages, five color themes with theme-aware icons, and OS-sandboxed privacy" width="100%">
   </a>
-  <br>
-  <sub>30 s · 1080p · 30 fps · H.264 + AAC · <a href="https://github.com/NullKindLabs/afterquill/releases/download/v0.1.0-alpha.10/afterquill-demo-1080p.mp4">Watch / download full-resolution MP4 with audio (10.8 MB)</a></sub>
 </div>
+
+<sub>1080p · 30 fps · H.264 + AAC · Full-bitrate download on the <a href="https://github.com/NullKindLabs/afterquill/releases/tag/v0.1.0-alpha.10">v0.1.0-alpha.10 release</a></sub>
 
 <br>
 
